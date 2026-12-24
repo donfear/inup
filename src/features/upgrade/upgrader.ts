@@ -4,21 +4,10 @@ import { dirname, join } from 'node:path'
 import chalk from 'chalk'
 import { createSpinner } from 'nanospinner'
 import { executeCommand } from '../../shared/exec'
-import {
-  detectJsonFormat,
-  findWorkspaceRoot,
-  stringifyWithFormat,
-  stripBom,
-  writeFileAtomic,
-} from '../../shared/fs'
+import { findWorkspaceRoot, replaceDependencyVersions, writeFileAtomic } from '../../shared/fs'
 import { globalAddCommand } from '../../shared/global-packages'
 import { writeCatalogUpdates } from '../../shared/pnpm-catalogs'
-import type {
-  DependencyType,
-  PackageJson,
-  PackageManagerInfo,
-  PackageUpgradeChoice,
-} from '../../shared/types'
+import type { DependencyType, PackageManagerInfo, PackageUpgradeChoice } from '../../shared/types'
 
 /** A choice known to target a pnpm catalog entry (its `catalog` is always set). */
 type CatalogUpgradeChoice = PackageUpgradeChoice & { catalog: string }
@@ -68,19 +57,21 @@ export class PackageUpgrader {
     )
     const fileChoices = choices.filter((choice) => choice.catalog === undefined)
 
+    const skipped = new Set<PackageUpgradeChoice>()
+
     // Group choices by package.json path, then dependency type
     for (const [packageJsonPath, byType] of this.groupChoicesByFileAndType(fileChoices)) {
       // groupChoicesByFileAndType only creates a group once it has a member,
       // so choiceList is always non-empty here.
       for (const [type, choiceList] of byType) {
         this.log(`Processing ${type} in ${packageJsonPath}`)
-        await this.upgradeChoiceGroup(choiceList, packageJsonPath, type)
+        for (const choice of await this.upgradeChoiceGroup(choiceList, packageJsonPath, type)) {
+          skipped.add(choice)
+        }
       }
     }
 
-    const skipped = new Set<PackageUpgradeChoice>(
-      catalogChoices.length > 0 ? await this.upgradeCatalogChoices(catalogChoices) : []
-    )
+    for (const choice of await this.upgradeCatalogChoices(catalogChoices)) skipped.add(choice)
 
     // Install before claiming success: if it fails, the lockfile no longer matches the manifests.
     await this.runInstall(choices)
@@ -286,17 +277,21 @@ export class PackageUpgrader {
     return groups
   }
 
+  /**
+   * Write one dependency section of one package.json, changing only the versions. Returns the
+   * choices that were not written, because the file or their entry in it is gone.
+   */
   private async upgradeChoiceGroup(
     choices: PackageUpgradeChoice[],
     packageJsonPath: string,
     type: DependencyType
-  ): Promise<void> {
+  ): Promise<PackageUpgradeChoice[]> {
     // Validate that package.json exists
     if (!existsSync(packageJsonPath)) {
       this.log(
         chalk.yellow(`⚠️  Skipping ${type} in ${packageJsonPath} - package.json file not found`)
       )
-      return
+      return choices
     }
 
     // dirname, not string replace: Windows paths use backslashes, so a '/package.json'
@@ -308,39 +303,35 @@ export class PackageUpgrader {
       : createSpinner(`Upgrading ${type} in ${packageDir}...`).start()
 
     try {
-      // Read the current package.json — keep the raw text so we can round-trip its formatting
-      const rawContent = readFileSync(packageJsonPath, 'utf-8')
-      const packageJson = JSON.parse(stripBom(rawContent)) as PackageJson
-
+      const raw = readFileSync(packageJsonPath, 'utf-8')
       // Range and latest upgrades write the same way; 'none' choices leave the entry alone.
-      const upgrades = choices.filter((c) => c.upgradeType !== 'none')
-      if (upgrades.length > 0) {
-        const section = packageJson[type] ?? {}
-        packageJson[type] = section
-        upgrades.forEach((choice) => {
-          section[choice.name] = choice.targetVersion
-        })
-      }
+      const versions = new Map(
+        choices
+          .filter((choice) => choice.upgradeType !== 'none')
+          .map((choice) => [choice.name, choice.targetVersion])
+      )
+      const { content, missing } = replaceDependencyVersions(raw, type, versions)
+      // Atomic, so a failed write can't leave a truncated package.json.
+      if (content !== raw) writeFileAtomic(packageJsonPath, content)
 
-      // Write back the modified package.json, preserving the original indentation,
-      // line-ending, and trailing-newline style. Skip the write entirely when nothing
-      // actually changed. Atomic, so a failed write can't leave a truncated package.json.
-      const format = detectJsonFormat(rawContent)
-      const nextContent = stringifyWithFormat(packageJson, format)
-      if (nextContent !== rawContent) {
-        writeFileAtomic(packageJsonPath, nextContent)
-      }
+      const skipped = choices.filter((choice) => missing.includes(choice.name))
+      const message = `Upgraded ${choices.length - skipped.length} ${type} in ${packageDir}`
+      if (spinner) spinner.success({ text: message })
+      else this.log(chalk.green(`✔ ${message}`))
 
-      if (spinner) spinner.success({ text: `Upgraded ${choices.length} ${type} in ${packageDir}` })
-      else this.log(chalk.green(`✔ Upgraded ${choices.length} ${type} in ${packageDir}`))
-
-      // Show which packages were upgraded
       choices.forEach((choice) => {
+        if (skipped.includes(choice)) {
+          this.log(
+            chalk.yellow(`⚠️  Skipped ${choice.name} (${type}) - no longer in ${packageJsonPath}`)
+          )
+          return
+        }
         const upgradeTypeColor = choice.upgradeType === 'range' ? chalk.yellow : chalk.red
         this.log(
           `  ${chalk.green('✓')} ${chalk.cyan(choice.name)} → ${upgradeTypeColor(choice.targetVersion)}`
         )
       })
+      return skipped
     } catch (error) {
       if (spinner) spinner.error({ text: `Failed to upgrade ${type} in ${packageDir}` })
       else this.log(chalk.red(`✖ Failed to upgrade ${type} in ${packageDir}`))
