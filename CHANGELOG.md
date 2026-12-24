@@ -12,6 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A `package.json` that can't be read (a stray comma, a merge conflict marker) is named in a warning, with the reason. inup used to skip it without a word, so its dependencies looked up to date.
 - A `package.json` holding `null` or a list no longer stops the whole run.
 - `exclude` patterns in the config file are matched from the config file's directory. When inup ran in a subdirectory of the repo, a pattern such as `^packages/legacy` matched nothing and the excluded packages were reported and upgraded.
+- One registry that can't answer the security-advisory request no longer wipes out the audit for every package. Before, a scoped registry that was down or had no advisory endpoint (common for private registries) made inup report no vulnerabilities at all, even for public packages. Now only that registry's packages go unchecked: the warning names the registry and its packages, the picker marks just those rows as failed, and `--json` flags each one with `auditFailed: true` and counts them in `summary.auditFailed`.
+- `--json` reports `summary.vulnerable` as `null`, not `0`, when none of the outdated packages could be audited, so a failed audit no longer reads as a clean one.
 
 ## [1.9.1] - 2026-11-14
 

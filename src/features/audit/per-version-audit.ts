@@ -1,5 +1,12 @@
 import { fetchVulnerabilities, type PackageVulnerabilities } from './vulnerability-checker'
 
+/** A registry whose advisory request failed, with the (name, declared version) pairs it held. */
+export interface AuditFailure {
+  registry: string
+  packages: AuditPackageInput[]
+  message: string
+}
+
 export interface AuditPackageInput {
   name: string
   version: string
@@ -16,12 +23,12 @@ export function auditKey(name: string, version: string): string {
 /**
  * Advisories for every (name, declared version) pair, keyed by `auditKey`. The bulk endpoint takes
  * one version per name, so the pairs go out in rounds with unique names: a single request when no
- * name repeats, one more per extra version of the most-duplicated name. Rejects when any round
- * fails if `rejectOnFailure` is set; otherwise best-effort like `fetchVulnerabilities`.
+ * name repeats, one more per extra version of the most-duplicated name. Never rejects: a failed
+ * registry keeps the others' results and is reported through `onFailure` by the keys it held.
  */
 export async function fetchVulnerabilitiesPerVersion(
   packages: AuditPackageInput[],
-  options: { rejectOnFailure?: boolean } = {}
+  { onFailure }: { onFailure?: (failure: AuditFailure) => void } = {}
 ): Promise<Map<string, PackageVulnerabilities>> {
   const rounds: Array<Map<string, string>> = []
   for (const { name, version } of packages) {
@@ -31,7 +38,18 @@ export async function fetchVulnerabilitiesPerVersion(
     else rounds.push(new Map([[name, version]]))
   }
 
-  const responses = await Promise.all(rounds.map((round) => fetchVulnerabilities(round, options)))
+  const responses = await Promise.all(
+    rounds.map((round) =>
+      fetchVulnerabilities(round, {
+        onFailure: ({ registry, packages: names, message }) =>
+          onFailure?.({
+            registry,
+            packages: names.map((name) => ({ name, version: round.get(name) as string })),
+            message,
+          }),
+      })
+    )
+  )
 
   const results = new Map<string, PackageVulnerabilities>()
   rounds.forEach((round, index) => {

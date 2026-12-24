@@ -13,7 +13,8 @@ The payload carries a `schemaVersion` so scripts and agents can pin to a known s
     total: number         // packages scanned
     outdated: number      // packages with an available update
     major: number         // of the outdated, how many have a `latest` beyond the in-range target
-    vulnerable: number | null // of the outdated, how many have ≥1 known advisory on the installed version; null with --no-audit (not checked)
+    vulnerable: number | null // of the outdated, how many have ≥1 known advisory on the installed version; null with --no-audit, or when no outdated package could be audited (not checked)
+    auditFailed: number   // of the outdated, UNIQUE packages whose registry did not answer the advisory request
     heldByCooldown: number // UNIQUE packages with a withheld version (0 when the cooldown is off)
     failed: number        // UNIQUE packages whose registry lookup failed
   }
@@ -46,7 +47,18 @@ and the optional `cooldown` block were added, along with the optional `heldByCoo
 `PackageEntry`. Nothing was removed or renamed, so a `schemaVersion: 1` consumer keeps working.
 
 `summary.failed` and the top-level `failed` array were added later without a bump, because they
-are additions only.
+are additions only. So were `summary.auditFailed` and the optional `auditFailed` field on
+`PackageEntry`.
+
+### When the advisory request fails
+
+Advisories are requested from the registry that serves each package. If one registry can't
+answer (it is down, or has no advisory endpoint, like many private registries), only its own
+packages go unaudited: every outdated package it serves carries `auditFailed: true`, and the
+other registries' advisories are kept. A package with `auditFailed` and no `vulnerability` was
+**not checked** — it is not known to be clean. `summary.vulnerable` counts the packages that were
+checked, and is `null` when none of the outdated packages could be. inup also writes a warning to
+stderr naming each registry that failed.
 
 ## `PackageEntry`
 
@@ -65,6 +77,7 @@ One entry per outdated package.
 | `deprecated` | `string?` | npm deprecation message for `latest`, if the package is deprecated. |
 | `enginesNode` | `string?` | Declared `engines.node` range for `latest`, if any. |
 | `vulnerability` | `Vulnerability?` | Present only when the installed version has ≥1 known advisory. |
+| `auditFailed` | `true?` | Present only when the advisory request to this package's registry failed: the package was not checked, so a missing `vulnerability` means unknown, not clean. |
 | `heldByCooldown` | `CooldownHold?` | Present when `minimumReleaseAge` withheld a newer version of this package. |
 | `heldByPatch` | `string?` | Present only with `--apply`: the pnpm `patchedDependencies` key (e.g. `next@16.3.5`) pinned to the installed version. The package was **not** upgraded. |
 
@@ -132,7 +145,7 @@ Advisories affecting the **currently-installed** version, each cross-referenced 
 ```json
 {
   "schemaVersion": 2,
-  "summary": { "total": 42, "outdated": 3, "major": 1, "vulnerable": 1, "heldByCooldown": 1, "failed": 0 },
+  "summary": { "total": 42, "outdated": 3, "major": 1, "vulnerable": 1, "heldByCooldown": 1, "failed": 0, "auditFailed": 0 },
   "outdated": [
     {
       "name": "undici",
