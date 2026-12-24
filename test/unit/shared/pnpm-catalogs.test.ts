@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -239,6 +240,118 @@ describe('pnpm-catalogs', () => {
       const raw = readFileSync(path, 'utf8')
       expect(raw).not.toContain('ghost')
       expect(raw).toContain('react: ^18.3.1')
+    })
+
+    it('changes nothing but the version text, whatever the file looks like', () => {
+      const content = [
+        '# four-space indent, inline comments, long flow lists: all of it stays',
+        'packages:',
+        '    - "packages/*"   # members',
+        'catalogs:',
+        '    legacy:',
+        "        lodash:   '^4.17.0'   # keep quotes",
+        '        react: &react "^18.0.0"',
+        '        preact: { compat: x }',
+        '    flow: {vue: ^3.0.0, "@vue/compiler-sfc": ~3.0.0}',
+        'onlyBuiltDependencies: [esbuild, "@swc/core", a-very-long-package-name-number-one, a-very-long-package-name-number-two]',
+        '',
+        '',
+      ].join('\n')
+      const path = writeWorkspaceFile(content)
+
+      const skipped = writeCatalogUpdates(path, [
+        { catalog: 'flow', name: '@vue/compiler-sfc', range: '~3.0.11' },
+        { catalog: 'legacy', name: 'lodash', range: '^4.17.21' },
+        { catalog: 'legacy', name: 'react', range: '^18.3.1' },
+        { catalog: 'flow', name: 'vue', range: '^3.5.0' },
+      ])
+
+      expect(skipped).toEqual([])
+      expect(readFileSync(path, 'utf8')).toBe(
+        content
+          .replace("'^4.17.0'", "'^4.17.21'")
+          .replace('"^18.0.0"', '"^18.3.1"')
+          .replace('vue: ^3.0.0', 'vue: ^3.5.0')
+          .replace('~3.0.0', '~3.0.11')
+      )
+    })
+
+    it('keeps CRLF line endings and a byte order mark', () => {
+      const content = '\uFEFFcatalog:\r\n  react: ^18.0.0 # pinned\r\n  vue: ^3.0.0\r\n'
+      const path = writeWorkspaceFile(content)
+
+      writeCatalogUpdates(path, [{ catalog: 'default', name: 'react', range: '^18.3.1' }])
+
+      expect(readFileSync(path, 'utf8')).toBe(content.replace('^18.0.0', '^18.3.1'))
+    })
+
+    it('writes catalogs whose name YAML reads as a number', () => {
+      // `18:` is the number 18 to a YAML parser; pnpm resolves "catalog:18" against it.
+      const content = 'catalogs:\n  18:\n    react: ^18.0.0\n  1.5:\n    vue: ^3.0.0\n'
+      const path = writeWorkspaceFile(content)
+      expect(PnpmCatalogs.load(testDir)?.resolve('react', 'catalog:18')).not.toBeNull()
+
+      const skipped = writeCatalogUpdates(path, [
+        { catalog: '18', name: 'react', range: '^18.3.1' },
+        { catalog: '1.5', name: 'vue', range: '^3.5.0' },
+      ])
+
+      expect(skipped).toEqual([])
+      expect(readFileSync(path, 'utf8')).toBe(
+        'catalogs:\n  18:\n    react: ^18.3.1\n  1.5:\n    vue: ^3.5.0\n'
+      )
+    })
+
+    it('replaces an alias with the version, leaving the anchor it pointed at alone', () => {
+      const path = writeWorkspaceFile(
+        'catalogs:\n  a:\n    react: &r ^18.0.0\n  b:\n    react: *r\n'
+      )
+
+      writeCatalogUpdates(path, [{ catalog: 'b', name: 'react', range: '^19.0.0' }])
+
+      expect(readFileSync(path, 'utf8')).toBe(
+        'catalogs:\n  a:\n    react: &r ^18.0.0\n  b:\n    react: ^19.0.0\n'
+      )
+    })
+
+    it('replaces a block scalar without joining the line after it', () => {
+      const path = writeWorkspaceFile('catalog:\n  react: |-\n    ^18.0.0\n  vue: ^3.0.0\n')
+
+      writeCatalogUpdates(path, [{ catalog: 'default', name: 'react', range: '^18.3.1' }])
+
+      expect(readFileSync(path, 'utf8')).toBe('catalog:\n  react: ^18.3.1\n  vue: ^3.0.0\n')
+    })
+
+    it('quotes a range YAML would not read back as plain text', () => {
+      // `>` opens a block scalar, so `>=1.0.0` is only a string inside quotes.
+      const path = writeWorkspaceFile('catalog:\n  a: |-\n    >=1.0.0\n  b: ">=1.0.0"\n')
+
+      writeCatalogUpdates(path, [
+        { catalog: 'default', name: 'a', range: '>=1.2.0' },
+        { catalog: 'default', name: 'b', range: '>=1.3.0' },
+      ])
+
+      expect(readFileSync(path, 'utf8')).toBe('catalog:\n  a: ">=1.2.0"\n  b: ">=1.3.0"\n')
+    })
+
+    it('returns the entries that no longer exist, so nothing claims they were written', () => {
+      const path = writeWorkspaceFile(FIXTURE)
+      const gone = { catalog: 'default', name: 'zod', range: '^4.0.0' }
+
+      expect(
+        writeCatalogUpdates(path, [gone, { catalog: 'default', name: 'react', range: '^18.3.1' }])
+      ).toEqual([gone])
+      expect(readFileSync(path, 'utf8')).toContain('react: ^18.3.1')
+    })
+
+    it('does not touch the file when no entry is left to write', () => {
+      const path = writeWorkspaceFile('packages: [a]\n')
+      const before = statSync(path).ino
+
+      writeCatalogUpdates(path, [{ catalog: 'default', name: 'react', range: '^18.3.1' }])
+
+      // An atomic write replaces the inode, so the same one means no write at all.
+      expect(statSync(path).ino).toBe(before)
     })
 
     it('leaves pnpm-workspace.yaml intact when the disk fills up mid-write', () => {
