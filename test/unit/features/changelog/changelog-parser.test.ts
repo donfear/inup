@@ -208,6 +208,30 @@ describe('extractVersionSection', () => {
     expect(extractVersionSection(text, version)).toBe(expected)
   })
 
+  // node-lru-cache and others leave out the patch number of a .0 release.
+  it('finds a .0 release under a heading without the patch number', () => {
+    const short =
+      '## 11.6\n\n- six\n\n## 9.1.2\n\n- patch\n\n## 9.0\n\n- named export only\n\n## 8\n\n- old\n'
+
+    expect(extractVersionSection(short, '9.0.0')).toBe('- named export only')
+    expect(extractVersionSection(short, '11.6.0')).toBe('- six')
+    expect(extractVersionSection(short, '9.1.2')).toBe('- patch')
+    expect(extractVersionSection(short, '9.1.0')).toBeNull()
+    expect(extractVersionSection(short, '11.6.6')).toBeNull()
+    expect(extractVersionSection(short, '1.6.0')).toBeNull()
+  })
+
+  it('prefers the full version to the short one', () => {
+    const both = '## 2.0\n\n- overview\n\n## 2.0.0\n\n- the release\n'
+    expect(extractVersionSection(both, '2.0.0')).toBe('- the release')
+  })
+
+  it('ends a short section set as ### at the next one, not at a subheading', () => {
+    const nested = '### 2.1\n\n### Fixes\n\n- one\n\n### 2.0\n\n- zero\n'
+    expect(extractVersionSection(nested, '2.1.0')).toBe('### Fixes\n\n- one')
+    expect(extractVersionSection(nested, '2.0.0')).toBe('- zero')
+  })
+
   it('returns null for an empty section body', () => {
     const empty = '## 1.0.0\n\n## 0.9.0\n\n- old\n'
 

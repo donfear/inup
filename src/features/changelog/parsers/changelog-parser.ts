@@ -22,14 +22,17 @@ export function extractVersionSection(
   version: string,
   maxLines = 100
 ): string | null {
-  const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  // The version has to end there, so 1.2.3 never picks up 1.2.30 or 1.2.3-beta.1.
-  const sectionRegex = new RegExp(
-    `^${RELEASE_HEADING_PREFIX}${escapedVersion}(?=[\\s\\])]|$)[^\\n]*\\n`,
-    'm'
-  )
+  const headingOf = (text: string) =>
+    // The version has to end there, so 1.2.3 never picks up 1.2.30 or 1.2.3-beta.1.
+    new RegExp(
+      `^${RELEASE_HEADING_PREFIX}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\s\\])]|$)[^\\n]*\\n`,
+      'm'
+    ).exec(changelog)
 
-  const match = sectionRegex.exec(changelog)
+  // Some projects head the notes of 9.0.0 with `## 9.0`.
+  const short = /^(\d+\.\d+)\.0$/.exec(version)?.[1]
+  const full = headingOf(version)
+  const match = full ?? (short ? headingOf(short) : null)
   if (!match) return null
 
   // The section ends at the next release heading, or at any `#`/`##` heading at or above
@@ -39,7 +42,7 @@ export function extractVersionSection(
   const level = Math.min(match[1].length, 2)
   const startIndex = match.index + match[0].length
   const nextSectionMatch = new RegExp(
-    `^(?:#{1,${level}}[ \\t]|${RELEASE_HEADING_PREFIX}\\d+\\.\\d+\\.\\d+)`,
+    `^(?:#{1,${level}}[ \\t]|${RELEASE_HEADING_PREFIX}\\d+\\.\\d+${full ? '\\.\\d+' : ''})`,
     'm'
   ).exec(changelog.slice(startIndex))
   const endIndex = nextSectionMatch ? startIndex + nextSectionMatch.index : changelog.length
