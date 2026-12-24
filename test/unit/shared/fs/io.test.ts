@@ -7,7 +7,6 @@ import {
   collectDependenciesAsync,
   detectJsonFormat,
   readPackageJson,
-  readPackageJsonAsync,
   stringifyWithFormat,
   stripBom,
 } from '../../../../src/shared/fs/io'
@@ -134,8 +133,12 @@ describe('reading a package.json with a UTF-8 byte order mark', () => {
     expect(readPackageJson(writeBomManifest())).toMatchObject({ name: 'bom' })
   })
 
-  it('parses it asynchronously', async () => {
-    await expect(readPackageJsonAsync(writeBomManifest())).resolves.toMatchObject({ name: 'bom' })
+  it('collects its dependencies and name', async () => {
+    const localNames = new Set<string>()
+    const onUnreadable = vi.fn()
+    await collectDependenciesAsync(writeBomManifest(), localNames, onUnreadable)
+    expect([...localNames]).toEqual(['bom'])
+    expect(onUnreadable).not.toHaveBeenCalled()
   })
 
   it('still rejects a manifest that is malformed after the mark', () => {

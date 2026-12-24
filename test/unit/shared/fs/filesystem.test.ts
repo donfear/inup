@@ -16,7 +16,6 @@ import {
   findPackageJson,
   findWorkspaceRoot,
   readPackageJson,
-  readPackageJsonAsync,
 } from '../../../../src/shared/fs'
 
 describe('filesystem utils', () => {
@@ -73,27 +72,6 @@ describe('filesystem utils', () => {
       const path = join(testDir, 'non-existent.json')
 
       expect(() => readPackageJson(path)).toThrow('Failed to read package.json')
-    })
-  })
-
-  describe('readPackageJsonAsync()', () => {
-    it('should read and parse valid package.json asynchronously', async () => {
-      const packageJson = {
-        name: 'test-package',
-        version: '1.0.0',
-      }
-      const path = join(testDir, 'package.json')
-      writeFileSync(path, JSON.stringify(packageJson))
-
-      const result = await readPackageJsonAsync(path)
-      expect(result).toEqual(packageJson)
-    })
-
-    it('should reject for invalid JSON', async () => {
-      const path = join(testDir, 'package.json')
-      writeFileSync(path, 'invalid json{')
-
-      await expect(readPackageJsonAsync(path)).rejects.toThrow('Failed to read package.json')
     })
   })
 
