@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- One registry that can't answer the security-advisory request no longer wipes out the audit for every package. Before, a scoped registry that was down or had no advisory endpoint (common for private registries) made inup report no vulnerabilities at all, even for public packages. Now only that registry's packages go unchecked: the warning names the registry and its packages, the picker marks just those rows as failed, and `--json` flags each one with `auditFailed: true` and counts them in `summary.auditFailed`.
+- `--json` reports `summary.vulnerable` as `null`, not `0`, when none of the outdated packages could be audited, so a failed audit no longer reads as a clean one.
+
 ## [1.9.1] - 2026-11-14
 
 ### Added

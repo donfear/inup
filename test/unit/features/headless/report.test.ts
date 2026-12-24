@@ -30,6 +30,7 @@ describe('buildHeadlessReport', () => {
       vulnerable: 1,
       heldByCooldown: 0,
       failed: 0,
+      auditFailed: 0,
     })
     expect(report.outdated[0]).toMatchObject({
       name: 'test-pkg',
@@ -360,5 +361,72 @@ describe('failed lookup reporting', () => {
 
     expect(output.split('\n')[0]).toBe('No updates found, but 1 package(s) could not be checked.')
     expect(output).toContain('Held by release-age cooldown (1):')
+  })
+})
+
+describe('failed audit reporting', () => {
+  const axios = makePackageInfo({ name: 'axios' })
+  const scoped = makePackageInfo({ name: '@acme/client' })
+  // The same package declared in a second workspace: a second entry, one package.
+  const axiosElsewhere = makePackageInfo({
+    name: 'axios',
+    packageJsonPath: '/repo/apps/web/package.json',
+  })
+
+  it('reports nothing unaudited by default', () => {
+    const report = buildHeadlessReport([axios], [axios], new Map())
+
+    expect(report.summary).toMatchObject({ vulnerable: 0, auditFailed: 0 })
+    expect(report.outdated[0]).not.toHaveProperty('auditFailed')
+  })
+
+  it('flags only the unaudited entries and keeps the count of the audited ones', () => {
+    const vulns = new Map([[axios, vulnerability()]])
+
+    const report = buildHeadlessReport(
+      [axios, scoped],
+      [axios, scoped],
+      vulns,
+      null,
+      new Set([scoped])
+    )
+
+    expect(report.summary).toMatchObject({ vulnerable: 1, auditFailed: 1 })
+    expect(report.outdated[0]).not.toHaveProperty('auditFailed')
+    expect(report.outdated[0]).toHaveProperty('vulnerability')
+    expect(report.outdated[1]).toMatchObject({ name: '@acme/client', auditFailed: true })
+  })
+
+  it('reports vulnerable as null when no outdated package was audited', () => {
+    const report = buildHeadlessReport(
+      [axios, scoped],
+      [axios, scoped],
+      new Map(),
+      null,
+      new Set([axios, scoped])
+    )
+
+    expect(report.summary).toMatchObject({ vulnerable: null, auditFailed: 2 })
+  })
+
+  it('counts unique package names, not per-workspace entries', () => {
+    const report = buildHeadlessReport(
+      [axios, axiosElsewhere, scoped],
+      [axios, axiosElsewhere, scoped],
+      new Map(),
+      null,
+      new Set([axios, axiosElsewhere])
+    )
+
+    expect(report.summary).toMatchObject({ vulnerable: 0, auditFailed: 1 })
+    expect(report.outdated.map((entry) => entry.auditFailed)).toEqual([true, true, undefined])
+  })
+
+  it('keeps vulnerable at 0 with nothing outdated, whatever failed', () => {
+    const fresh = makePackageInfo({ name: 'fresh', isOutdated: false })
+
+    const report = buildHeadlessReport([fresh], [], new Map(), null, new Set())
+
+    expect(report.summary).toMatchObject({ vulnerable: 0, auditFailed: 0 })
   })
 })

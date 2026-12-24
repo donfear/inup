@@ -41,7 +41,7 @@ describe('fetchVulnerabilitiesPerVersion', () => {
         ['lodash', '^4.17.21'],
         ['react', '^19.0.0'],
       ]),
-      {}
+      { onFailure: expect.any(Function) }
     )
     expect(Array.from(results.keys())).toEqual(['lodash@^4.17.21', 'react@^19.0.0'])
   })
@@ -76,22 +76,61 @@ describe('fetchVulnerabilitiesPerVersion', () => {
     expect(results.size).toBe(0)
   })
 
-  it('passes rejectOnFailure through and rejects when any round fails', async () => {
-    mocks.fetchVulnerabilities
-      .mockResolvedValueOnce(new Map())
-      .mockRejectedValueOnce(new Error('network'))
+  it('reports each failed registry with the declared versions it held, across rounds', async () => {
+    // Round 1 (lodash@^3, @acme/x) loses its acme registry; round 2 (lodash@^4) loses npmjs.
+    mocks.fetchVulnerabilities.mockImplementation(
+      async (
+        packages: Map<string, string>,
+        { onFailure }: { onFailure: (failure: unknown) => void }
+      ) => {
+        if (packages.has('@acme/x')) {
+          onFailure({ registry: 'https://npm.acme.example', packages: ['@acme/x'], message: '401' })
+          return new Map([['lodash', advisoryFor('lodash', packages.get('lodash')!)]])
+        }
+        onFailure({ registry: 'https://registry.npmjs.org', packages: ['lodash'], message: 'down' })
+        return new Map()
+      }
+    )
+    const failures: unknown[] = []
+
+    const results = await fetchVulnerabilitiesPerVersion(
+      [
+        { name: 'lodash', version: '^3.10.1' },
+        { name: '@acme/x', version: '^1.0.0' },
+        { name: 'lodash', version: '^4.17.21' },
+      ],
+      { onFailure: (failure) => failures.push(failure) }
+    )
+
+    expect(failures).toEqual([
+      {
+        registry: 'https://npm.acme.example',
+        packages: [{ name: '@acme/x', version: '^1.0.0' }],
+        message: '401',
+      },
+      {
+        registry: 'https://registry.npmjs.org',
+        packages: [{ name: 'lodash', version: '^4.17.21' }],
+        message: 'down',
+      },
+    ])
+    // The round that partly succeeded keeps what it got.
+    expect(Array.from(results.keys())).toEqual(['lodash@^3.10.1'])
+  })
+
+  it('works without an onFailure callback when a registry fails', async () => {
+    mocks.fetchVulnerabilities.mockImplementation(
+      async (
+        _packages: Map<string, string>,
+        { onFailure }: { onFailure: (f: unknown) => void }
+      ) => {
+        onFailure({ registry: 'https://registry.npmjs.org', packages: ['lodash'], message: 'x' })
+        return new Map()
+      }
+    )
 
     await expect(
-      fetchVulnerabilitiesPerVersion(
-        [
-          { name: 'lodash', version: '^3.10.1' },
-          { name: 'lodash', version: '^4.17.21' },
-        ],
-        { rejectOnFailure: true }
-      )
-    ).rejects.toThrow('network')
-    expect(mocks.fetchVulnerabilities).toHaveBeenCalledWith(expect.any(Map), {
-      rejectOnFailure: true,
-    })
+      fetchVulnerabilitiesPerVersion([{ name: 'lodash', version: '^4.17.21' }])
+    ).resolves.toEqual(new Map())
   })
 })
