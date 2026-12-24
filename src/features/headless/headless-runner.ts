@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { formatAge } from '../../shared/duration'
 import { PackageManagerDetector } from '../../shared/package-manager'
 import { findBlockingPatch } from '../../shared/pnpm-patches'
 import { ConsoleUtils } from '../../shared/terminal'
@@ -43,6 +44,14 @@ export class HeadlessRunner {
       // react-dom`) turns a name into the filter. stderr keeps `--json` stdout a pure document.
       const only = this.options?.onlyPackages ?? []
       if (only.length > 0) console.error(chalk.gray(`Checking only ${only.join(', ')}`))
+
+      // Said every run too: it may come from the package manager's config rather than inup's, and
+      // a version it holds back would otherwise look like one inup missed.
+      const cooldown = this.detector.getCooldownDiagnostics()
+      if (cooldown) {
+        const age = formatAge(cooldown.minimumReleaseAge)
+        console.error(chalk.gray(`Release-age cooldown: ${age}, from ${cooldown.source}`))
+      }
 
       // --no-audit: no advisory request at all, and the report says vulnerabilities are unknown.
       const audit = this.options?.audit ?? true
@@ -108,15 +117,15 @@ export class HeadlessRunner {
         this.holdPatchedPackages(outdated, options.target ?? 'minor')
       }
 
-      const cooldown = this.detector.getCooldownDiagnostics()
+      const cooldownResult = this.detector.getCooldownDiagnostics()
 
       // A cooldown that could not act must say so. It fails open on missing publish times, so
       // staying quiet here would present an inert control as a satisfied one — and this is the
       // path CI gates on. stderr keeps `--json` stdout a pure document.
-      if (cooldown && !cooldown.publishTimesAvailable) {
+      if (cooldownResult && !cooldownResult.publishTimesAvailable) {
         console.error(
           chalk.yellow(
-            `Warning: --minimum-release-age ${cooldown.minimumReleaseAge} had no effect — the registry did not return publish times for any package.`
+            `Warning: the release-age cooldown (${cooldownResult.minimumReleaseAge} minutes, from ${cooldownResult.source}) had no effect — the registry did not return publish times for any package.`
           )
         )
       }
@@ -150,7 +159,7 @@ export class HeadlessRunner {
           packages,
           outdated,
           audit ? vulnerabilities : null,
-          cooldown,
+          cooldownResult,
           unaudited
         )
         console.log(JSON.stringify(report, null, 2))

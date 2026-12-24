@@ -14,7 +14,8 @@ inputs:
     description: >-
       Supply-chain cooldown in minutes: only upgrade to versions published at least this long ago.
       Freshly published versions are the ones most likely to be a compromised release nobody has
-      caught yet. Empty or 0 disables it. Example: 10080 = 7 days.
+      caught yet. Empty = the cooldown set in the inup config or in the package manager's own, if
+      any; 0 turns it off. Example: 10080 = 7 days.
     required: false
     default: ''
   directory:

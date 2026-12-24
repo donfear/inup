@@ -87,5 +87,6 @@ export interface HeadlessReport {
  */
 export interface HeadlessCooldownStatus {
   minimumReleaseAge: number // The configured window, in minutes
+  source: string // Where it was set: "--minimum-release-age", "the inup config file", or the package manager's file
   publishTimesAvailable: boolean // false = the registry returned no `time`; the cooldown did nothing
 }

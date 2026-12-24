@@ -138,7 +138,8 @@ export interface UpgradeOptions extends VulnerabilityDisplayOptions {
   adaptive?: boolean
   concurrency?: number // Pin registry fetch parallelism (1..24) and disable adaptation
   minimumReleaseAge?: number // Minutes a version must have been public before it's offered. 0/absent disables.
-  minimumReleaseAgeExclude?: string[] // Package names/patterns exempt from minimumReleaseAge
+  minimumReleaseAgeExclude?: string[] // Package names/patterns exempt from minimumReleaseAge, optionally only at some versions (name@1.2.3)
+  minimumReleaseAgeSource?: string // Where minimumReleaseAge was set, for reports: a flag, inup's config file or the package manager's
   global?: boolean // `inup -g`: the packages are global installs listed in a throwaway manifest
   audit?: boolean // Check vulnerabilities on every run; false skips it (--no-audit). Defaults to true
   verify?: string // Command the upgrades must keep passing (--verify or the config file); the ones it fails are reverted

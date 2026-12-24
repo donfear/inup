@@ -173,7 +173,7 @@ A version published an hour ago is the one most likely to be a compromised relea
 npx inup --minimum-release-age 10080   # nothing published in the last 7 days
 ```
 
-Keep it in [the config file](docs/guide/configuration.md) as `minimumReleaseAge` (minutes, the same name and unit pnpm uses), with `minimumReleaseAgeExclude` for your own packages.
+Already have one set in pnpm, Yarn, npm or Bun? inup [picks it up](docs/guide/configuration.md#minimumreleaseage), so it never offers a version your install would refuse. Otherwise keep it in [the config file](docs/guide/configuration.md) as `minimumReleaseAge` (minutes, the same name and unit pnpm uses), with `minimumReleaseAgeExclude` for your own packages.
 
 inup tells you what it held back rather than quietly showing you fewer updates, so a package waiting out its cooldown never looks the same as a package that is up to date.
 

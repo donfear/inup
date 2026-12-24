@@ -9,6 +9,7 @@ import {
   findConfigFilesIn,
   findProjectConfigDir,
   INIT_CONFIG_FILENAME,
+  type InupProjectConfig,
   isValidConcurrency,
   isValidMinimumReleaseAge,
   loadProjectConfig,
@@ -19,8 +20,9 @@ import {
 } from './shared/config'
 import { enableDebugLogging } from './shared/debug-logger'
 import { type GitWorkingTreeState, getGitWorkingTreeState } from './shared/git'
-import { PACKAGE_MANAGER_NAMES } from './shared/package-manager'
+import { PACKAGE_MANAGER_NAMES, PackageManagerDetector } from './shared/package-manager'
 import { checkForUpdateAsync, type VersionCheckResult } from './shared/registry/version-checker'
+import { readPackageManagerReleaseAge } from './shared/release-age-config'
 import { applyColorSetting, isInteractiveTerminal, TerminalInput } from './shared/terminal'
 import type { PackageManager, UpgradeOptions } from './shared/types'
 
@@ -129,6 +131,45 @@ function loadProjectConfigOrExit(cwd: string) {
   } catch (error) {
     console.error(chalk.red((error as Error).message))
     process.exit(2)
+  }
+}
+
+/**
+ * The release-age cooldown for this run: flag > inup's config file > the package manager's own
+ * setting, so a project that already asks pnpm, Yarn, npm or Bun for one gets it here too. Whatever
+ * inup offered past it, the install would refuse. An explicit 0 in either of the first two turns
+ * it off.
+ */
+function resolveReleaseAge(
+  flag: number | undefined,
+  config: InupProjectConfig,
+  packageManager: () => PackageManager,
+  projectDir: string | null
+): Pick<
+  UpgradeOptions,
+  'minimumReleaseAge' | 'minimumReleaseAgeExclude' | 'minimumReleaseAgeSource'
+> {
+  const exclude = config.minimumReleaseAgeExclude
+  if (flag !== undefined) {
+    return {
+      minimumReleaseAge: flag,
+      minimumReleaseAgeExclude: exclude,
+      minimumReleaseAgeSource: '--minimum-release-age',
+    }
+  }
+  if (config.minimumReleaseAge !== undefined) {
+    return {
+      minimumReleaseAge: config.minimumReleaseAge,
+      minimumReleaseAgeExclude: exclude,
+      minimumReleaseAgeSource: 'the inup config file',
+    }
+  }
+  const native = readPackageManagerReleaseAge(packageManager(), projectDir)
+  if (!native) return { minimumReleaseAge: 0, minimumReleaseAgeExclude: exclude }
+  return {
+    minimumReleaseAge: native.minutes,
+    minimumReleaseAgeExclude: [...native.exclude, ...(exclude ?? [])],
+    minimumReleaseAgeSource: native.source,
   }
 }
 
@@ -293,9 +334,13 @@ export async function runCli(options: CliOptions): Promise<void> {
     showOptionalDependencyVulnerabilities:
       projectConfig.showOptionalDependencyVulnerabilities ?? false,
     saveExact: options.saveExact ?? false,
-    // CLI wins over the config file for the scalar; the exclusion list only comes from config.
-    minimumReleaseAge: cliMinimumReleaseAge ?? projectConfig.minimumReleaseAge ?? 0,
-    minimumReleaseAgeExclude: projectConfig.minimumReleaseAgeExclude,
+    ...resolveReleaseAge(
+      cliMinimumReleaseAge,
+      projectConfig,
+      () => packageManager ?? PackageManagerDetector.detectQuietly(cwd),
+      // Global installs answer to the user's own config, not to the directory inup runs in.
+      options.global ? null : cwd
+    ),
     // Pinned parallelism: flag > the config file; undefined lets the controller adapt.
     concurrency: concurrency ?? projectConfig.concurrency,
     // Commander sets false for --no-audit; a caller that builds CliOptions itself may omit it.
