@@ -30,6 +30,8 @@ export interface HeadlessRunFindings {
   unaudited?: ReadonlySet<PackageInfo>
   unreadable?: UnreadableManifest[]
   changelogs?: ReleaseHistory[]
+  /** The version found in node_modules for each package, where there is one. */
+  installed?: ReadonlyMap<PackageInfo, string | undefined>
 }
 
 /**
@@ -40,7 +42,13 @@ export function buildHeadlessReport(
   all: PackageInfo[],
   outdated: PackageInfo[],
   vulnerabilities: VulnerabilityMap | null,
-  { cooldown, unaudited = new Set(), unreadable = [], changelogs }: HeadlessRunFindings = {}
+  {
+    cooldown,
+    unaudited = new Set(),
+    unreadable = [],
+    changelogs,
+    installed,
+  }: HeadlessRunFindings = {}
 ): HeadlessReport {
   const nothingAudited = outdated.length > 0 && outdated.every((pkg) => unaudited.has(pkg))
   // Drawn from `all`, not `outdated`: a package whose only newer versions are inside the
@@ -93,6 +101,8 @@ export function buildHeadlessReport(
         packageJsonPath: pkg.packageJsonPath,
         hasMajorUpdate: pkg.hasMajorUpdate,
       }
+      const installedVersion = installed?.get(pkg)
+      if (installedVersion) entry.installed = installedVersion
       if (pkg.majorIgnored) entry.majorIgnored = true
       if (pkg.catalog) entry.catalog = pkg.catalog
       if (pkg.deprecated) entry.deprecated = pkg.deprecated

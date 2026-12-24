@@ -1,5 +1,6 @@
 import { type StdioOptions, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { stripVTControlCharacters } from 'node:util'
 import chalk from 'chalk'
 import type { PackageUpgradeChoice } from '../../shared/types'
 import type { PackageUpgrader } from './upgrader'
@@ -11,7 +12,15 @@ export interface VerifyOptions {
   cwd: string
   /** Log to stderr and send the command's stdout there too, keeping stdout for `--json`. */
   quiet?: boolean
+  /**
+   * Keep what the command prints to ourselves, and show the end of it only when it fails: a
+   * passing test suite can be thousands of lines, and an agent reads and pays for all of them.
+   */
+  captureOutput?: boolean
 }
+
+/** How much of each stream of a failed command is shown when its output is captured. */
+const OUTPUT_TAIL_CHARS = 1500
 
 export interface VerifyResult {
   /** Packages upgraded with the command still passing. */
@@ -39,12 +48,13 @@ export class VerifiedUpgrade {
 
   constructor(
     private readonly upgrader: PackageUpgrader,
-    { command, cwd, quiet = false }: VerifyOptions
+    { command, cwd, quiet = false, captureOutput = false }: VerifyOptions
   ) {
     this.command = command
     this.cwd = cwd
     // As for the install: in quiet mode the command's stdout goes to stderr.
     this.stdio = quiet ? ['inherit', 2, 'inherit'] : 'inherit'
+    if (captureOutput) this.stdio = ['inherit', 'pipe', 'pipe']
     this.log = quiet ? (message) => console.error(message) : (message) => console.log(message)
   }
 
@@ -99,8 +109,22 @@ export class VerifiedUpgrade {
 
   private passes(label: string): boolean {
     this.log(chalk.cyan(`\n🧪 Running ${this.command} ${label}...\n`))
-    const result = spawnSync(this.command, { cwd: this.cwd, stdio: this.stdio, shell: true })
-    return result.status === 0
+    const { status, stdout, stderr } = spawnSync(this.command, {
+      cwd: this.cwd,
+      stdio: this.stdio,
+      shell: true,
+      encoding: 'utf-8',
+      // Past the default of 1 MB, spawnSync kills the command: a pass would look like a failure.
+      maxBuffer: Number.POSITIVE_INFINITY,
+    })
+    if (status === 0) return true
+    // Both are null unless captured.
+    for (const output of [stdout, stderr]) {
+      const text = stripVTControlCharacters(output ?? '').trim()
+      if (text)
+        this.log(text.length > OUTPUT_TAIL_CHARS ? `…${text.slice(-OUTPUT_TAIL_CHARS)}` : text)
+    }
+    return false
   }
 
   private snapshot(choices: PackageUpgradeChoice[]): Snapshot {

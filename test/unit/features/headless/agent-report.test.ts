@@ -75,7 +75,7 @@ describe('renderAgentReport', () => {
 
     expect(report).toBe(`# inup report
 
-Scanned 3 dependencies: 2 with a compatible update, 2 with a breaking one, 0 vulnerable.
+Scanned 3 declared dependencies. Packages with a compatible update: 2, with a breaking one: 2, vulnerable: 0.
 Versions are the lowest each manifest allows; the lockfile may already have newer ones. Transitive dependencies are not checked.
 
 ## Next steps
@@ -147,7 +147,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
     it('come first, by what fixes them and then by severity', () => {
       const report = render([easy, hard, stuck, worse, ...many(10)], {}, { vulnerabilities })
 
-      expect(report).toContain('4 vulnerable.')
+      expect(report).toContain('vulnerable: 4.')
       expect(section(report, 'Vulnerable: a compatible update fixes it')).toEqual([
         '- worse ^1.0.0 → 1.1.0: critical, 2 advisories, worst: Hole 2 https://github.com/advisories/GHSA-2',
         '- easy ^1.0.0 → 1.1.0: low, Hole 1 https://github.com/advisories/GHSA-1',
@@ -204,6 +204,84 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
     )
   })
 
+  describe('installed versions', () => {
+    const zod = pkg('zod', { packageJsonPath: '/repo/a/package.json' })
+    const other = pkg('zod', { packageJsonPath: '/repo/b/package.json' })
+    const hole = vulnerable(advisory(1, '<1.0.5'), advisory(2, '<1.0.9'))
+    const zodLine = (...versions: Array<string | undefined>) => {
+      const outdated = [zod, other].slice(0, versions.length)
+      const installed = new Map(outdated.map((entry, i) => [entry, versions[i]]))
+      const vulnerabilities = new Map(outdated.map((entry) => [entry, hole]))
+      const report = render(outdated, {}, { vulnerabilities, installed })
+      return section(report, 'Vulnerable: a compatible')?.filter(
+        (line) => !/^ {2}- high/.test(line)
+      )
+    }
+
+    it('say when only the declared range is vulnerable', () => {
+      expect(zodLine('1.0.9')).toEqual([
+        '- zod ^1.0.0 → 1.1.0: high, 2 advisories, but the installed 1.0.9 is not affected',
+        '  - declared in a/package.json',
+      ])
+      expect(zodLine('1.0.9', '1.1.0')?.[0]).toContain('but the installed 1.0.9, 1.1.0 is not')
+    })
+
+    it('are shown without that when one is affected or unknown', () => {
+      expect(zodLine('1.0.7')).toEqual([
+        '- zod ^1.0.0 → 1.1.0: high, 2 advisories',
+        '  - installed 1.0.7, declared in a/package.json',
+      ])
+      expect(zodLine('1.0.9', '1.0.0')?.[1]).toBe(
+        '  - installed 1.0.9, 1.0.0, declared in a/package.json, b/package.json'
+      )
+      expect(zodLine('1.0.9', undefined)?.[0]).toBe('- zod ^1.0.0 → 1.1.0: high, 2 advisories')
+      expect(zodLine(undefined)).toEqual([
+        '- zod ^1.0.0 → 1.1.0: high, 2 advisories',
+        '  - declared in a/package.json',
+      ])
+    })
+  })
+
+  it('offers the security fixes on their own when there is more to update', () => {
+    const [bad, worse, held] = [pkg('undici'), pkg('@x/y'), pkg('patched', { heldByPatch: 'p' })]
+    const vulnerabilities = new Map(
+      [bad, worse, held].map((entry) => [entry, vulnerable(advisory(1, '<1.1.0'))])
+    )
+    const steps = (outdated: PackageInfo[]) =>
+      section(render(outdated, {}, { vulnerabilities }), 'Next steps')?.filter((line) =>
+        line.includes('vulnerabilit')
+      )
+
+    expect(steps([bad, worse, held, pkg('zod')])).toEqual([
+      '- `inup undici @x/y --apply --agent` writes only the updates that fix a vulnerability.',
+    ])
+    expect(steps([bad, worse])).toEqual([])
+    expect(steps([held, pkg('zod')])).toEqual([])
+    const lots = Array.from({ length: 21 }, (_, i) => pkg(`p${i}`))
+    for (const entry of lots) vulnerabilities.set(entry, vulnerable(advisory(1, '<1.1.0')))
+    expect(steps([...lots, pkg('zod')])).toEqual([
+      '- `inup <names> --apply --agent` writes only the updates you name, such as the 21 that fix a vulnerability.',
+    ])
+  })
+
+  it('names the Node.js version the newest release needs, even when this one will do', () => {
+    const report = render([
+      breaking('fine', { enginesNode: '>=20 \u001b[31m||\u001b[0m >=22' }),
+      pkg('ignored', { enginesNode: '>=20', majorIgnored: true }),
+    ])
+    expect(section(report, 'Compatible')).toEqual([
+      '- ignored ^1.0.0 → 1.1.0: 1.1.0 is held back by ignoreMajor in the config',
+      '  - declared in package.json',
+    ])
+    expect(section(report, 'Breaking')).toEqual([
+      '- fine ^1.0.0 → 2.0.0',
+      '  - 2.0.0 needs Node.js >=20 || >=22',
+      '  - declared in package.json',
+    ])
+    const long = render([...many(11), breaking('fine', { enginesNode: '>=20' })])
+    expect(long).not.toContain('needs Node.js')
+  })
+
   it('cuts a message that goes on and on', () => {
     const report = render([breaking('gone', { deprecated: 'word '.repeat(100) })])
     const message = /is deprecated: "(.+)"/.exec(report)?.[1]
@@ -213,7 +291,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
   it('keeps peer ranges apart and out of the counts', () => {
     const report = render([pkg('zod'), breaking('react', { type: 'peerDependencies' })])
 
-    expect(report).toContain('1 with a compatible update, 0 with a breaking one')
+    expect(report).toContain('with a compatible update: 1, with a breaking one: 0')
     expect(section(report, 'Peer ranges, which inup never writes')?.[0]).toBe(
       '- react ^1.0.0 → 2.0.0'
     )
@@ -279,7 +357,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
 
   it('is one line when there is nothing to do', () => {
     expect(render([], {}, { all: [pkg('zod')] })).toBe(
-      '# inup report\n\nScanned 1 dependency: no updates.'
+      '# inup report\n\nScanned 1 declared dependency: no updates.'
     )
   })
 
@@ -335,7 +413,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       expect(report).toBe(`# inup report
 
 Upgraded 2 packages in 2 files and installed.
-Left: 0 with a compatible update, 1 with a breaking one, 0 vulnerable.
+Left to do. Packages with a compatible update: 0, with a breaking one: 1, vulnerable: 0.
 Versions are the lowest each manifest allows; the lockfile may already have newer ones. Transitive dependencies are not checked.
 
 ## Next steps
@@ -386,7 +464,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       const report = render([fixed, partly], { apply: true }, { vulnerabilities })
 
       expect(report).toContain(
-        'Left: 0 with a compatible update, 0 with a breaking one, 1 vulnerable.'
+        'Left to do. Packages with a compatible update: 0, with a breaking one: 0, vulnerable: 1.'
       )
       expect(section(report, 'Vulnerable: no update fixes everything')?.[0]).toBe(
         '- partly ^1.1.0: high, 1 advisory'
@@ -395,7 +473,9 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
 
     it('says so when nothing was written', () => {
       const report = render([breaking('vite')], { apply: true })
-      expect(report).toContain('\nNothing was written.\nLeft: 0 with a compatible update, 1 with')
+      expect(report).toContain(
+        '\nNothing was written.\nLeft to do. Packages with a compatible update: 0, with a breaking one: 1,'
+      )
       expect(report).not.toContain('commit')
     })
 

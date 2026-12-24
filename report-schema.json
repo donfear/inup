@@ -275,6 +275,10 @@
           "type": "boolean",
           "description": "true when `latest` is newer than `range`: a new major, a new 0.y under ^0.y.z, or a new minor under ~x.y.z."
         },
+        "installed": {
+          "type": "string",
+          "description": "The version in node_modules for this manifest when the run ended. Absent when none is installed, or with Yarn Plug'n'Play."
+        },
         "majorIgnored": {
           "const": true,
           "description": "The config file's ignoreMajor suppresses the newer major, so hasMajorUpdate is false."

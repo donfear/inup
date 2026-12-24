@@ -54,6 +54,7 @@ export interface HeadlessReportEntry {
   packageJsonPath: string // pnpm-workspace.yaml for catalog entries
   catalog?: string // pnpm catalog the range is defined in ('default' or a named catalog)
   hasMajorUpdate: boolean
+  installed?: string // Version in node_modules for this manifest when the run ended (absent: not installed, or Yarn PnP)
   majorIgnored?: boolean // Major update exists but the config file ignoreMajor suppresses it (hasMajorUpdate is false)
   deprecated?: string // npm deprecation message for the latest version, if any
   enginesNode?: string // declared engines.node range for the latest version, if any

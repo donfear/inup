@@ -8,7 +8,7 @@ license: MIT
 
 `inup` checks every `package.json` in a repo at once, workspaces and pnpm catalogs included. It
 knows the newest versions, the known vulnerabilities and the release notes, and it writes upgrades
-without disturbing the files. Needs Node.js 22.19 or newer, and nothing installed.
+that change nothing in a file but the version. Needs Node.js 22.19 or newer, and nothing installed.
 
 Take every version number from inup, never from memory. Let inup write it too: editing manifests by
 hand misses workspaces and catalogs.
@@ -22,14 +22,18 @@ npx inup@latest --agent
 This changes nothing. It prints one line per package, vulnerable ones first, and the commands to run
 next. Add package names to look at a few only: `npx inup@latest react "@babel/*" --agent`.
 
-Match the work to the request. "Fix the vulnerabilities" is not "update everything".
+Match the work to the request. "Fix the vulnerabilities" is not "update everything": name the
+vulnerable packages in the commands below, and only those are updated. A package can be listed as
+vulnerable because of the range it declares while the installed version is safe. The report says so.
 
 ## 2. Compatible updates
 
-These stay in the ranges the project already declares.
+These don't cross a breaking version: `^1.2.0` moves to the newest 1.x, and a pinned `1.2.0` does too
+and stays pinned.
 
 ```bash
-npx inup@latest --apply --verify "npm test" --agent
+npx inup@latest --apply --verify "npm test" --agent              # all of them
+npx inup@latest undici zod --apply --verify "npm test" --agent   # only these
 ```
 
 `--apply` writes the manifests and runs the project's install. `--verify` runs a command before and
@@ -44,9 +48,13 @@ Without `--verify`, run the build and the tests yourself afterwards.
 One package at a time, or one group that belongs together (`react react-dom @types/react`).
 
 1. Read what changed: `npx inup@latest vite --agent --changelog`
-2. Search the project for what was removed or renamed, config files included.
+2. Search the project for what was removed or renamed, config files included. Look at every option
+   passed to the package: many ignore one they no longer know, and the tests still pass.
 3. Upgrade: `npx inup@latest vite --apply --target latest --agent`
 4. Fix the code, then run the build and the tests.
+
+The report names the Node.js version a release needs. Compare it with the one the project supports
+(`engines`, `.nvmrc`, CI), not with the one on this machine.
 
 Finish one before you start the next, so a failure has one cause. `--target latest` without names
 takes every breaking update in the repo at once: only do that when asked to.

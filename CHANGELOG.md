@@ -15,6 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - `--apply --json` says what it wrote: each upgraded entry has the new specifier in `applied`, and `summary.applied` counts them. Before, only a second run could tell.
 - The `--json` report lists every `package.json` it couldn't read, with the reason, in `unreadable`.
 - `inup --agent` prints a report made for AI agents: one line per package however many files declare it, vulnerable ones first, with the commands to run next. In a monorepo with 1,400 outdated entries it is 50 times shorter than `--json`. With `--apply` it says what was written and what is left.
+- Each `--json` entry has the version in `node_modules` in `installed`. A vulnerable range often has a safe version installed, and `--agent` says so.
 - A skill that teaches coding agents to update dependencies with inup: `npx skills add donfear/inup`, or `/plugin install inup --marketplace donfear/inup` in Claude Code. ([guide](docs/guide/agents.md))
 - `inup vite react --agent --changelog` (or `--json`) adds the release notes of every version between the one you declare and the latest, breaking releases first.
 - `report-schema.json`, a JSON Schema of the `--json` report, ships with the package.
@@ -23,6 +24,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - One registry that can't answer the security-advisory request no longer wipes out the audit for every package. Before, a scoped registry that was down or had no advisory endpoint (common for private registries) made inup report no vulnerabilities at all, even for public packages. Now only that registry's packages go unchecked: the warning names the registry and its packages, the picker marks just those rows as failed, and `--json` flags each one with `auditFailed: true` and counts them in `summary.auditFailed`.
 - `--json` reports `summary.vulnerable` as `null`, not `0`, when none of the outdated packages could be audited, so a failed audit no longer reads as a clean one.
+- Release notes are found when a changelog heads 9.0.0 with `## 9.0`, as lru-cache does.
+- The picker opens the right page for packages whose repository is an SSH or `git://` address. It used to open `https://github.com/ssh://git@github.com/…`.
 - Upgrading a dependency changes only its version in `package.json`. inup used to write the whole file out again, which put `"workspaces": ["packages/*"]` on three lines, moved keys that look like numbers to the front, and turned `1.0` into `1`.
 - A dependency removed from `package.json` while inup runs is reported as skipped. inup used to add it back.
 - Upgrading a pnpm catalog entry changes only that version in `pnpm-workspace.yaml`. inup used to write the whole file out again, so one upgrade could re-indent every line, re-wrap long lists and turn CRLF line endings into LF.

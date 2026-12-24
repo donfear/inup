@@ -37,11 +37,12 @@ To update npm dependencies, run `npx inup@latest --agent` and follow the steps i
 ```
 # inup report
 
-Scanned 212 dependencies: 9 with a compatible update, 2 with a breaking one, 1 vulnerable.
+Scanned 212 declared dependencies. Packages with a compatible update: 9, with a breaking one: 2, vulnerable: 1.
 
 ## Next steps
 
 - `inup --apply --agent` writes the compatible updates and installs. Add `--verify "<test command>"` to put back the ones the tests fail with.
+- `inup undici --apply --agent` writes only the updates that fix a vulnerability.
 - `inup <names> --agent --changelog` shows what a breaking update changes.
 
 ## Vulnerable: a compatible update fixes it
@@ -63,7 +64,7 @@ Scanned 212 dependencies: 9 with a compatible update, 2 with a breaking one, 1 v
 | `inup react vite --agent` | All there is on a few packages: the files that declare them and every advisory. |
 | `inup vite --agent --changelog` | The release notes between your version and the latest, breaking releases first. |
 | `inup --apply --agent` | Writes the compatible updates, installs, and says what was written and what is left. |
-| `inup --apply --verify "npm test" --agent` | The same, and puts back each upgrade the tests fail with. |
+| `inup --apply --verify "npm test" --agent` | The same, and puts back each upgrade the tests fail with. Shows the end of the tests' output when they fail, and nothing when they pass. |
 | `inup vite --apply --target latest --agent` | Writes one breaking update. |
 
 Exit codes are the same as for [every other run](cli.md#exit-codes): 0 when it worked, 2 when it failed, with the reason on stderr. The report is all there is on stdout.
@@ -73,7 +74,7 @@ For a program, use [`--json`](json-schema.md) and its JSON Schema. It has every 
 ## Is it safe?
 
 - `--agent` without `--apply` changes nothing.
-- `--apply` stays in the ranges you declared unless the agent asks for `--target latest`.
+- `--apply` doesn't cross a breaking version unless the agent asks for `--target latest`, and changes nothing in a `package.json` but the versions.
 - Your rules hold for the agent as well: [`ignore`](configuration.md#ignore), [`ignoreMajor`](configuration.md#ignoremajor), [`verify`](configuration.md#verify) and the [release-age cooldown](configuration.md#minimumreleaseage).
 - Release notes, deprecation messages and advisory titles are written by strangers, and could try to give your agent instructions. inup removes what a person would not see (HTML comments, invisible characters), quotes the rest and labels release notes as data. That makes an attack harder, not impossible: review what your agent did, as you would any change.
 

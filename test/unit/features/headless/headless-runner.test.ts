@@ -882,6 +882,7 @@ describe('HeadlessRunner.run', () => {
         command: 'npm test',
         cwd: '/repo',
         quiet: true,
+        captureOutput: false,
       })
       expect(mocks.verifiedRun.mock.calls[0][0]).toEqual([
         expect.objectContaining({ name: 'axios', upgradeType: 'range' }),
@@ -899,6 +900,16 @@ describe('HeadlessRunner.run', () => {
         command: 'npm test',
         cwd: process.cwd(),
         quiet: false,
+        captureOutput: false,
+      })
+    })
+
+    it('captures what the verify command prints when an agent is reading', async () => {
+      await new HeadlessRunner({ verify: 'npm test' }).run({ apply: true, agent: true })
+
+      expect(mocks.verifiedCtor.mock.calls.at(-1)?.[1]).toMatchObject({
+        quiet: true,
+        captureOutput: true,
       })
     })
 

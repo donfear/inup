@@ -1,5 +1,6 @@
 import chalk from 'chalk'
 import { formatAge } from '../../shared/duration'
+import { InstalledVersions } from '../../shared/installed-versions'
 import { PackageManagerDetector } from '../../shared/package-manager'
 import { findBlockingPatch } from '../../shared/pnpm-patches'
 import { ConsoleUtils } from '../../shared/terminal'
@@ -21,9 +22,9 @@ import { upgradePaths } from './upgrade-paths'
 
 /**
  * Non-interactive entry point. Resolves the outdated list without rendering the TUI, then either
- * emits a JSON report (--json), a short one for AI agents (--agent) or a plain line-based report. With --check, sets a non-zero exit
- * code when updates exist so CI can gate on it. With --apply, writes the bumps to package.json and
- * runs install — the only non-interactive write path.
+ * emits a JSON report (--json), a short one for AI agents (--agent) or a plain line-based report.
+ * With --check, sets a non-zero exit code when updates exist so CI can gate on it. With --apply,
+ * writes the bumps to package.json and runs install — the only non-interactive write path.
  *
  * This is the headless counterpart to the interactive `UpgradeRunner`; it shares the
  * `PackageDetector` (scan/resolve) and, for --apply, the `PackageUpgrader` (write + install).
@@ -155,11 +156,7 @@ export class HeadlessRunner {
       // --apply writes the bumps + lockfile. The scan above already honored the config file
       // (ignore/exclude/scanDirs), so the set we write is exactly the set we report — never more.
       if (options.apply) {
-        await this.applyUpgrades(
-          outdated,
-          options.target ?? 'minor',
-          !!(options.json || options.agent)
-        )
+        await this.applyUpgrades(outdated, options)
       }
 
       if (options.json || options.agent) {
@@ -170,6 +167,7 @@ export class HeadlessRunner {
           unaudited,
           unreadable: this.detector.getUnreadableManifests(),
           changelogs,
+          installed: this.findInstalled(outdated),
         })
         const cwd = this.options?.cwd ?? process.cwd()
         console.log(
@@ -198,6 +196,12 @@ export class HeadlessRunner {
       console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`))
       process.exit(2)
     }
+  }
+
+  /** Read last, so after --apply it is what the install put there. */
+  private findInstalled(outdated: PackageInfo[]): Map<PackageInfo, string | undefined> {
+    const installed = new InstalledVersions()
+    return new Map(outdated.map((pkg) => [pkg, installed.find(pkg.name, pkg.packageJsonPath)]))
   }
 
   /** Loaded on demand: most headless runs never read release notes. */
@@ -249,9 +253,9 @@ export class HeadlessRunner {
    */
   private async applyUpgrades(
     outdated: PackageInfo[],
-    target: ApplyTarget,
-    quiet: boolean
+    { target = 'minor', json, agent = false }: HeadlessOptions
   ): Promise<void> {
+    const quiet = !!json || agent
     const choices = this.buildChoices(outdated, target)
     if (choices.size === 0) return
 
@@ -269,7 +273,7 @@ export class HeadlessRunner {
     }
 
     const cwd = this.options?.cwd ?? process.cwd()
-    const verified = new VerifiedUpgrade(upgrader, { command, cwd, quiet })
+    const verified = new VerifiedUpgrade(upgrader, { command, cwd, quiet, captureOutput: agent })
     const { reverted, written } = await verified.run([...choices.values()])
     markApplied(choices, written)
     // So the report never lists an upgrade --verify put back as applied.

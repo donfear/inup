@@ -204,6 +204,7 @@ describe('report-schema.json', () => {
       },
     })
     write('packages/bad/package.json', '{"name": "bad",}')
+    write('node_modules/fine/package.json', { name: 'fine', version: '1.4.0' })
 
     const scanned = await report()
     const noted = await report({ packages: ['fine'], changelog: true })

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -34,9 +34,10 @@ describe('inup --agent', () => {
     for (const option of program.options) {
       program.setOptionValue(option.attributeName(), option.defaultValue)
     }
-    await program.parseAsync([...args, '--dir', root, '--no-audit', '--no-native'], {
-      from: 'user',
-    })
+    // `--audit` is the test's own word: inup audits unless told not to.
+    const audit = args.includes('--audit') ? [] : ['--no-audit']
+    const typed = args.filter((arg) => arg !== '--audit')
+    await program.parseAsync([...typed, '--dir', root, ...audit, '--no-native'], { from: 'user' })
     const printed = log.mock.calls.map(([line]) => String(line))
     log.mockRestore()
     expect(printed).toHaveLength(1)
@@ -87,14 +88,16 @@ describe('inup --agent', () => {
     const before = readFileSync(manifest, 'utf-8')
 
     const look = await inup('--agent')
-    expect(look).toContain('2 with a compatible update, 2 with a breaking one')
+    expect(look).toContain('with a compatible update: 2, with a breaking one: 2')
     expect(look).toContain('- vite ^1.0.0 → 1.5.0, breaking 2.0.0')
     expect(readFileSync(manifest, 'utf-8')).toBe(before)
     expect(mocks.spawnSync).not.toHaveBeenCalled()
 
     const applied = await inup('--apply', '--agent')
     expect(applied).toContain('Upgraded 2 packages in 1 file and installed.')
-    expect(applied).toContain('Left: 0 with a compatible update, 2 with a breaking one')
+    expect(applied).toContain(
+      'Left to do. Packages with a compatible update: 0, with a breaking one: 2'
+    )
     expect(readFileSync(manifest, 'utf-8')).toBe(before.replaceAll('^1.0.0', '^1.5.0'))
 
     const notes = await inup('vite', '--agent', '--changelog')
@@ -110,6 +113,35 @@ describe('inup --agent', () => {
       zod: '^1.5.0',
     })
   }, 30_000)
+
+  it('tells a hole in the declared range from one in the installed version', async () => {
+    const install = (version: string) => {
+      mkdirSync(join(root, 'node_modules/zod'), { recursive: true })
+      writeFileSync(join(root, 'node_modules/zod/package.json'), JSON.stringify({ version }))
+    }
+    const github = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!String(url).endsWith('/security/advisories/bulk')) return github(url, init)
+      const url1 = 'https://github.com/advisories/GHSA-1'
+      const hole = {
+        id: 1,
+        title: 'Hole',
+        severity: 'high',
+        url: url1,
+        vulnerable_versions: '<1.4.0',
+      }
+      return Response.json({ zod: [hole] })
+    })
+
+    install('1.4.0')
+    expect(await inup('zod', '--agent', '--audit')).toContain(
+      '- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory, but the installed 1.4.0 is not affected'
+    )
+    install('1.2.0')
+    const affected = await inup('zod', '--agent', '--audit')
+    expect(affected).toContain('- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory\n')
+    expect(affected).toContain('- installed 1.2.0, declared in package.json')
+  }, 20_000)
 
   it('exits 1 with --check when there is something to do', async () => {
     await inup('--agent', '--check')
