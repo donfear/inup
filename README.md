@@ -99,6 +99,17 @@ npx inup --verify "npm test"
 
 After you upgrade, inup runs your tests. If they fail, it puts everything back and tries one package at a time, so you keep every upgrade that passes and nothing that breaks. Add `"verify": "npm test"` to [the config file](docs/guide/configuration.md#verify) to check every upgrade, in the picker, with `--apply` and in the GitHub Action.
 
+## Let your AI agent do it
+
+Coding agents guess version numbers and miss workspaces. Give yours inup instead:
+
+```bash
+npx skills add donfear/inup                         # Cursor, Codex, Copilot, Gemini CLI and more
+/plugin install inup --marketplace donfear/inup     # in Claude Code
+```
+
+Then ask: "Fix the vulnerable packages" or "Move us to Vite 8". The agent runs `inup --agent`, a report made for it: one line per package however big the monorepo, vulnerable ones first, with the commands to run next. `--changelog` adds the release notes it needs before a breaking update. [How it works](docs/guide/agents.md)
+
 <!-- BENCHMARK:START -->
 ## Speed
 
@@ -236,6 +247,7 @@ To turn it off for a project, add `"native": false` to [the config file](docs/gu
 ```bash
 npx inup --check  # Exit 1 if updates exist; don't change files
 npx inup --json   # Print a JSON report; don't change files
+npx inup --agent  # Print a short report for an AI agent; don't change files
 npx inup --apply  # Apply in-range updates and run install
 npx inup --apply --verify "npm test"  # Keep only the upgrades your tests pass with
 ```

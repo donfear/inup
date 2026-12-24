@@ -1,6 +1,6 @@
 # CLI reference
 
-inup is a single command. Without flags it opens the interactive picker; with `--json`, `--check` or `--apply` (or when stdin or stdout isn't a TTY) it runs headless.
+inup is a single command. Without flags it opens the interactive picker; with `--json`, `--agent`, `--check` or `--apply` (or when stdin or stdout isn't a TTY) it runs headless.
 
 ```bash
 inup [options] [packages...]
@@ -26,7 +26,8 @@ To limit every run, set [`only`](configuration.md#only) in the config file. Pack
 | `--no-native` | Use the standard core for this run, even if the config file enables native |
 | `--no-audit` | Skip the vulnerability check. With `--json`, `summary.vulnerable` is `null`; the picker shows "Audit off" and still runs the check when you press `s` |
 | `--json` | Print a machine-readable JSON report and exit (read-only) |
-| `--changelog` | With `--json`: add the release notes of every version between the declared and the latest one, for the packages you name (`inup vite react --json --changelog`). [Details](json-schema.md#releasehistory) |
+| `--agent` | Print a short Markdown report for [AI agents](agents.md) and exit: one line per package, vulnerable ones first, with the commands to run next (read-only). With `--apply`: what was written and what is left |
+| `--changelog` | With `--agent` or `--json`: add the release notes of every version between the declared and the latest one, for the packages you name (`inup vite react --agent --changelog`). [Details](json-schema.md#releasehistory) |
 | `-c, --check` | Exit non-zero if updates exist, without writing (for CI; read-only) |
 | `--apply` | Non-interactively write upgrades and install (for CI/automation). Never rewrites `peerDependencies` |
 | `--verify <command>` | Run the command (for example `"npm test"`) before and after upgrading, in the picker or with `--apply`. If it fails after, inup puts every file back and retries one package at a time, keeping the upgrades the command passes with and reverting the rest. Refuses to start if the command already fails. Also via [the config file](configuration.md#verify) |
@@ -49,6 +50,6 @@ To limit every run, set [`only`](configuration.md#only) in the config file. Pack
 
 ## Headless by default in pipelines
 
-When stdin or stdout isn't a TTY or `$CI` is set (to anything but `false` or `0`), inup never opens the interactive UI — it prints a report instead, so it can't hang a pipeline. `inup | cat` gives a plain line-based report; `--json` gives the structured document.
+When stdin or stdout isn't a TTY or `$CI` is set (to anything but `false` or `0`), inup never opens the interactive UI — it prints a report instead, so it can't hang a pipeline. `inup | cat` gives a plain line-based report; `--json` gives the structured document, and `--agent` a short one for AI agents.
 
 See [CI & scripting](ci.md) for the JSON schema and `--apply` semantics, and [Configuration](configuration.md) for the config file that all modes honor.

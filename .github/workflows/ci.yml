@@ -53,15 +53,16 @@ jobs:
       - name: Validate package (publint)
         run: pnpm dlx publint
 
-      # The schemas are published contracts: editors load config-schema.json from the installed
-      # package or from jsDelivr, which serves the npm tarball, and scripts validate --json reports
-      # against report-schema.json. A package without the first would break every "$schema" line
-      # `inup --init` has written.
+      # Published contracts: editors load config-schema.json from the installed package or from
+      # jsDelivr, which serves the npm tarball, so a package without it would break every "$schema"
+      # line `inup --init` has written. Scripts validate --json reports against report-schema.json,
+      # and agents read the skill.
       - name: Package ships its published files
         run: |
           npm pack --dry-run --json --ignore-scripts | node -e '
             const files = JSON.parse(require("fs").readFileSync(0, "utf8"))[0].files.map((f) => f.path)
-            const missing = ["config-schema.json", "report-schema.json"].filter((f) => !files.includes(f))
+            const published = ["config-schema.json", "report-schema.json", "skills/inup/SKILL.md"]
+            const missing = published.filter((f) => !files.includes(f))
             if (missing.length > 0) {
               console.error(`${missing.join(", ")} missing from the package (check "files" in package.json)`)
               process.exit(1)

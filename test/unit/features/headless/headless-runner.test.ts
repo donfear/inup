@@ -763,6 +763,48 @@ describe('HeadlessRunner.run', () => {
     errorSpy.mockRestore()
   })
 
+  describe('--agent', () => {
+    const run = async (options: object, runnerOptions: object = {}) => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      await new HeadlessRunner({ cwd: '/repo', ...runnerOptions }).run({ agent: true, ...options })
+      const printed = logSpy.mock.calls.map(([line]) => String(line))
+      logSpy.mockRestore()
+      return printed
+    }
+
+    it('prints one report, for the packages and command the run was given', async () => {
+      mocks.scanResult.mockResolvedValue([{ ...OUTDATED }])
+
+      const printed = await run({}, { onlyPackages: ['axios'], verify: 'npm test' })
+
+      expect(printed).toHaveLength(1)
+      expect(printed[0]).toMatch(/^# inup report\n/)
+      expect(printed[0]).toContain('- axios ^0.27.0 → 0.27.2, breaking 1.16.1\n')
+      expect(printed[0]).toContain('  - declared in package.json')
+      expect(printed[0]).toContain('- `inup axios --apply --agent` writes the compatible updates')
+      expect(mocks.upgradePackages).not.toHaveBeenCalled()
+    })
+
+    it('keeps stdout for the report while it upgrades', async () => {
+      mocks.scanResult.mockResolvedValue([{ ...OUTDATED }])
+
+      const printed = await run({ apply: true }, { global: true })
+
+      expect(mocks.upgraderCtor.mock.calls.at(-1)?.[1]).toEqual({ quiet: true, global: true })
+      expect(printed).toHaveLength(1)
+      expect(printed[0]).toContain('Upgraded 1 package in 1 file and installed.')
+      expect(printed[0]).toContain('`inup -g <names>')
+    })
+
+    it('shows paths from the current directory when none is given', async () => {
+      mocks.scanResult.mockResolvedValue([
+        { ...OUTDATED, packageJsonPath: `${process.cwd()}/a/package.json` },
+      ])
+      const printed = await run({}, { cwd: undefined })
+      expect(printed[0]).toContain('declared in a/package.json')
+    })
+  })
+
   describe('--changelog', () => {
     const run = async (packages: unknown[], changelog = true) => {
       mocks.scanResult.mockResolvedValue(packages)

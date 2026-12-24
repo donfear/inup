@@ -8,6 +8,7 @@ export type ApplyTarget = 'minor' | 'patch' | 'latest'
 
 export interface HeadlessOptions {
   json?: boolean // Emit a machine-readable JSON report on stdout
+  agent?: boolean // Emit a short Markdown report for AI agents on stdout, with the commands to run next
   check?: boolean // Exit non-zero when updates exist (CI gate)
   apply?: boolean // Write the bumps to package.json + run install (the only write path)
   changelog?: boolean // Add the release notes of every version the upgrades pass through

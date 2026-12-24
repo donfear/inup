@@ -699,6 +699,24 @@ describe('CLI verify command', () => {
   })
 })
 
+describe('CLI --agent flag', () => {
+  afterEach(() => {
+    Object.defineProperty(process.stdout, 'isTTY', { value: originalIsTTY, configurable: true })
+  })
+
+  it('prints a report in a terminal too, where inup would open the picker', async () => {
+    vi.clearAllMocks()
+    setInteractive(true)
+    mocks.loadProjectConfig.mockReturnValue({})
+    mocks.headlessRun.mockResolvedValue(undefined)
+
+    await runCli({ dir: '/repo', exclude: '', ignore: '', maxDepth: '10', agent: true })
+
+    expect(mocks.headlessRun).toHaveBeenCalledWith(expect.objectContaining({ agent: true }))
+    expect(mocks.upgradeRunnerRun).not.toHaveBeenCalled()
+  })
+})
+
 describe('CLI --changelog flag', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -722,7 +740,7 @@ describe('CLI --changelog flag', () => {
   )
 
   it.each([
-    ['without a report to put them in', { packages: ['vite'] }, 'use it with --json'],
+    ['without a report to put them in', { packages: ['vite'] }, 'use it with --agent or --json'],
     ['without naming packages', { json: true }, 'name the packages'],
     ['when only the config file names them', { json: true, packages: [] }, 'name the packages'],
   ])('is an error %s', async (_case, options, message) => {

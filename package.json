@@ -57,6 +57,8 @@
     "pnpm-catalog",
     "security",
     "supply-chain",
+    "ai-agents",
+    "agent-skills",
     "dependency-updates"
   ],
   "license": "MIT",
@@ -72,6 +74,7 @@
     "dist/**/*.js",
     "config-schema.json",
     "report-schema.json",
+    "skills",
     "README.md"
   ],
   "devDependencies": {

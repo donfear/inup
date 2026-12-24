@@ -14,7 +14,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Scripted runs print the cooldown in effect and where it was set, and the `--json` report has it in `cooldown.source`.
 - `--apply --json` says what it wrote: each upgraded entry has the new specifier in `applied`, and `summary.applied` counts them. Before, only a second run could tell.
 - The `--json` report lists every `package.json` it couldn't read, with the reason, in `unreadable`.
-- `inup vite react --json --changelog` adds the release notes of every version between the one you declare and the latest, breaking releases first.
+- `inup --agent` prints a report made for AI agents: one line per package however many files declare it, vulnerable ones first, with the commands to run next. In a monorepo with 1,400 outdated entries it is 50 times shorter than `--json`. With `--apply` it says what was written and what is left.
+- A skill that teaches coding agents to update dependencies with inup: `npx skills add donfear/inup`, or `/plugin install inup --marketplace donfear/inup` in Claude Code. ([guide](docs/guide/agents.md))
+- `inup vite react --agent --changelog` (or `--json`) adds the release notes of every version between the one you declare and the latest, breaking releases first.
 - `report-schema.json`, a JSON Schema of the `--json` report, ships with the package.
 
 ### Fixed

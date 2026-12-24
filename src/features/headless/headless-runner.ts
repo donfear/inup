@@ -14,13 +14,14 @@ import {
 } from '../audit'
 import type { ReleaseHistory } from '../changelog'
 import { PackageDetector, PackageUpgrader, VerifiedUpgrade } from '../upgrade'
+import { renderAgentReport } from './agent-report'
 import { buildHeadlessReport, failedLookupNames, renderPlainReport } from './report'
 import type { ApplyTarget, HeadlessOptions } from './types'
 import { upgradePaths } from './upgrade-paths'
 
 /**
  * Non-interactive entry point. Resolves the outdated list without rendering the TUI, then either
- * emits a JSON report (--json) or a plain line-based report. With --check, sets a non-zero exit
+ * emits a JSON report (--json), a short one for AI agents (--agent) or a plain line-based report. With --check, sets a non-zero exit
  * code when updates exist so CI can gate on it. With --apply, writes the bumps to package.json and
  * runs install — the only non-interactive write path.
  *
@@ -154,10 +155,14 @@ export class HeadlessRunner {
       // --apply writes the bumps + lockfile. The scan above already honored the config file
       // (ignore/exclude/scanDirs), so the set we write is exactly the set we report — never more.
       if (options.apply) {
-        await this.applyUpgrades(outdated, options.target ?? 'minor', !!options.json)
+        await this.applyUpgrades(
+          outdated,
+          options.target ?? 'minor',
+          !!(options.json || options.agent)
+        )
       }
 
-      if (options.json) {
+      if (options.json || options.agent) {
         // From the outdated set found before --apply: the report describes what this run addressed,
         // marking what --apply held back or --verify put back. stdout is reserved for it alone.
         const report = buildHeadlessReport(packages, outdated, audit ? vulnerabilities : null, {
@@ -166,7 +171,18 @@ export class HeadlessRunner {
           unreadable: this.detector.getUnreadableManifests(),
           changelogs,
         })
-        console.log(JSON.stringify(report, null, 2))
+        const cwd = this.options?.cwd ?? process.cwd()
+        console.log(
+          options.json
+            ? JSON.stringify(report, null, 2)
+            : renderAgentReport(report, {
+                root: cwd,
+                only,
+                global: this.options?.global ?? false,
+                apply: options.apply ?? false,
+                verify: this.options?.verify,
+              })
+        )
       } else if (!options.apply) {
         console.log(renderPlainReport(outdated, vulnerabilities, packages))
       }
@@ -234,16 +250,16 @@ export class HeadlessRunner {
   private async applyUpgrades(
     outdated: PackageInfo[],
     target: ApplyTarget,
-    json: boolean
+    quiet: boolean
   ): Promise<void> {
     const choices = this.buildChoices(outdated, target)
     if (choices.size === 0) return
 
     const packageManager = PackageManagerDetector.resolve(this.options)
-    // With --json, run the upgrader quietly: its own progress + the install child's stdout go to
-    // stderr, leaving stdout for the JSON document only.
+    // With --json or --agent, run the upgrader quietly: its own progress + the install child's
+    // stdout go to stderr, leaving stdout for the report only.
     const upgrader = new PackageUpgrader(packageManager, {
-      quiet: json,
+      quiet,
       global: this.options?.global,
     })
     const command = this.options?.verify
@@ -253,7 +269,7 @@ export class HeadlessRunner {
     }
 
     const cwd = this.options?.cwd ?? process.cwd()
-    const verified = new VerifiedUpgrade(upgrader, { command, cwd, quiet: json })
+    const verified = new VerifiedUpgrade(upgrader, { command, cwd, quiet })
     const { reverted, written } = await verified.run([...choices.values()])
     markApplied(choices, written)
     // So the report never lists an upgrade --verify put back as applied.
