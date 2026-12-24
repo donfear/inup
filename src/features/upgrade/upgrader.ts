@@ -78,16 +78,17 @@ export class PackageUpgrader {
       }
     }
 
-    if (catalogChoices.length > 0) {
-      await this.upgradeCatalogChoices(catalogChoices)
-    }
+    const skipped = new Set<PackageUpgradeChoice>(
+      catalogChoices.length > 0 ? await this.upgradeCatalogChoices(catalogChoices) : []
+    )
 
     // Install before claiming success: if it fails, the lockfile no longer matches the manifests.
     await this.runInstall(choices)
 
     // Count unique packages upgraded
-    const uniquePackages = new Set(choices.map((c) => c.name))
-    this.log(chalk.green(`\n✅ Successfully upgraded ${uniquePackages.size} package(s)!`))
+    const upgraded = new Set(choices.filter((c) => !skipped.has(c)).map((c) => c.name))
+    if (upgraded.size === 0) return
+    this.log(chalk.green(`\n✅ Successfully upgraded ${upgraded.size} package(s)!`))
   }
 
   /** Every file upgrading the choices can write: the manifests and each install's lockfile. */
@@ -192,9 +193,13 @@ export class PackageUpgrader {
 
   /**
    * Apply catalog upgrades by rewriting the referenced ranges inside
-   * pnpm-workspace.yaml (comment- and format-preserving). One write per file.
+   * pnpm-workspace.yaml (comment- and format-preserving). One write per file. Returns the
+   * choices whose entry is no longer in the file, which were not written.
    */
-  private async upgradeCatalogChoices(choices: CatalogUpgradeChoice[]): Promise<void> {
+  private async upgradeCatalogChoices(
+    choices: CatalogUpgradeChoice[]
+  ): Promise<CatalogUpgradeChoice[]> {
+    const skipped: CatalogUpgradeChoice[] = []
     const choicesByFile = new Map<string, CatalogUpgradeChoice[]>()
     choices.forEach((choice) => {
       const group = choicesByFile.get(choice.packageJsonPath) ?? []
@@ -216,7 +221,7 @@ export class PackageUpgrader {
         : createSpinner(`Upgrading catalog entries in ${workspaceFilePath}...`).start()
 
       try {
-        writeCatalogUpdates(
+        const missing = writeCatalogUpdates(
           workspaceFilePath,
           fileChoices.map((choice) => ({
             catalog: choice.catalog,
@@ -224,9 +229,12 @@ export class PackageUpgrader {
             range: choice.targetVersion,
           }))
         )
+        const isMissing = (choice: CatalogUpgradeChoice) =>
+          missing.some(({ catalog, name }) => catalog === choice.catalog && name === choice.name)
+        const written = fileChoices.filter((choice) => !isMissing(choice))
 
-        const message = `Upgraded ${fileChoices.length} catalog entr${
-          fileChoices.length === 1 ? 'y' : 'ies'
+        const message = `Upgraded ${written.length} catalog entr${
+          written.length === 1 ? 'y' : 'ies'
         } in ${workspaceFilePath}`
         if (spinner) spinner.success({ text: message })
         else this.log(chalk.green(`✔ ${message}`))
@@ -235,6 +243,15 @@ export class PackageUpgrader {
           const upgradeTypeColor = choice.upgradeType === 'range' ? chalk.yellow : chalk.red
           const catalogLabel =
             choice.catalog === 'default' ? 'catalog' : `catalog:${choice.catalog}`
+          if (isMissing(choice)) {
+            skipped.push(choice)
+            this.log(
+              chalk.yellow(
+                `⚠️  Skipped ${choice.name} (${catalogLabel}) - no longer in ${workspaceFilePath}`
+              )
+            )
+            return
+          }
           this.log(
             `  ${chalk.green('✓')} ${chalk.cyan(choice.name)} (${catalogLabel}) → ${upgradeTypeColor(choice.targetVersion)}`
           )
@@ -247,6 +264,7 @@ export class PackageUpgrader {
         throw error
       }
     }
+    return skipped
   }
 
   private groupChoicesByFileAndType(

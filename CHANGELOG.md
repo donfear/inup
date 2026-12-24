@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Upgrading a pnpm catalog entry changes only that version in `pnpm-workspace.yaml`. inup used to write the whole file out again, so one upgrade could re-indent every line, re-wrap long lists and turn CRLF line endings into LF.
+- Catalogs whose name YAML reads as a number (`catalogs: { 18: … }`, used as `catalog:18`) are upgraded. inup reported success for them but left the file unchanged.
+- A catalog entry removed from `pnpm-workspace.yaml` while inup runs is reported as skipped and no longer counted as upgraded.
+
 ## [1.9.1] - 2026-11-14
 
 ### Added

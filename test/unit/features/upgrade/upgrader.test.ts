@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // No test spawns a real package manager: spawnSync backs the install and execSync the
@@ -483,6 +484,44 @@ catalogs:
       expect(raw).toContain('lodash: ^4.17.0 # untouched')
       logSpy.mockRestore()
     })
+
+    it.each([{ quiet: false }, { quiet: true }])(
+      'never claims an entry that vanished from the file was upgraded ($quiet)',
+      async ({ quiet }) => {
+        const yamlPath = join(testDir, 'pnpm-workspace.yaml')
+        writeFileSync(yamlPath, WORKSPACE_YAML)
+        const messages: string[] = []
+        const record = (message: unknown) =>
+          messages.push(stripVTControlCharacters(String(message)))
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(record)
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(record)
+        const choice = (name: string, targetVersion: string) => ({
+          name,
+          packageJsonPath: yamlPath,
+          dependencyType: 'dependencies' as const,
+          upgradeType: 'range' as const,
+          targetVersion,
+          currentVersionSpecifier: '^1.0.0',
+          catalog: 'default',
+        })
+
+        try {
+          const upgrader = new PackageUpgrader(makePackageManager(), { quiet })
+          await upgrader.upgradePackages([choice('react', '^18.3.1'), choice('gone', '^1.1.0')])
+          expect(messages).toContain(`⚠️  Skipped gone (catalog) - no longer in ${yamlPath}`)
+          expect(messages.some((m) => m.includes('✓ gone'))).toBe(false)
+          expect(messages.some((m) => m.includes('✓ react (catalog) → ^18.3.1'))).toBe(true)
+          expect(messages.at(-1)).toContain('Successfully upgraded 1 package(s)!')
+
+          messages.length = 0
+          await upgrader.upgradePackages([choice('gone', '^1.1.0')])
+          expect(messages.at(-1)).not.toContain('Successfully upgraded')
+        } finally {
+          logSpy.mockRestore()
+          errorSpy.mockRestore()
+        }
+      }
+    )
 
     it('routes mixed selections to package.json and pnpm-workspace.yaml respectively', async () => {
       const yamlPath = join(testDir, 'pnpm-workspace.yaml')
