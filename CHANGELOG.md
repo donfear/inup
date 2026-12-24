@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Scripted runs print the cooldown in effect and where it was set, and the `--json` report has it in `cooldown.source`.
 - `--apply --json` says what it wrote: each upgraded entry has the new specifier in `applied`, and `summary.applied` counts them. Before, only a second run could tell.
 - The `--json` report lists every `package.json` it couldn't read, with the reason, in `unreadable`.
+- `inup vite react --json --changelog` adds the release notes of every version between the one you declare and the latest, breaking releases first.
 - `report-schema.json`, a JSON Schema of the `--json` report, ships with the package.
 
 ### Fixed
@@ -25,6 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A catalog entry removed from `pnpm-workspace.yaml` while inup runs is reported as skipped and no longer counted as upgraded.
 - A `package.json` that can't be read (a stray comma, a merge conflict marker) is named in a warning, with the reason. inup used to skip it without a word, so its dependencies looked up to date.
 - A `package.json` holding `null` or a list no longer stops the whole run.
+- Release notes of a package in a monorepo come from its own releases and its own changelog. The picker could show the notes another package in the repo published under the same version number.
 - An upgrade whose `package.json` or `pnpm-workspace.yaml` disappeared while inup ran is no longer counted in "Successfully upgraded".
 - `exclude` patterns in the config file are matched from the config file's directory. When inup ran in a subdirectory of the repo, a pattern such as `^packages/legacy` matched nothing and the excluded packages were reported and upgraded.
 

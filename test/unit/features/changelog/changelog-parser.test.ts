@@ -57,6 +57,19 @@ describe('extractVersionSection', () => {
     expect(extractVersionSection(changelog, '1.2.3')).toBe('- fix things\n- add stuff')
   })
 
+  it('extracts a section whose heading is set in small type, as Vite does for patches', () => {
+    const small =
+      '## <small>[1.0.1](https://x.dev/compare) (2026-01-01)</small>\n\n- fix\n\n## 1.0.0\n'
+    expect(extractVersionSection(small, '1.0.1')).toBe('- fix')
+    expect(extractVersionSection(`## 1.0.2\n\n- new\n\n${small}`, '1.0.2')).toBe('- new')
+  })
+
+  it('cuts a section at the given number of lines', () => {
+    const long = `## 1.0.0\n${'- line\n'.repeat(150)}`
+    expect(extractVersionSection(long, '1.0.0')?.split('\n')).toHaveLength(101)
+    expect(extractVersionSection(long, '1.0.0', 120)?.split('\n')).toHaveLength(121)
+  })
+
   it('extracts the last section up to the end of file', () => {
     expect(extractVersionSection(changelog, '1.0.0')).toBe('- initial release')
   })

@@ -699,6 +699,49 @@ describe('CLI verify command', () => {
   })
 })
 
+describe('CLI --changelog flag', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setInteractive(false)
+    mocks.loadProjectConfig.mockReturnValue({})
+    mocks.headlessRun.mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    Object.defineProperty(process.stdout, 'isTTY', { value: originalIsTTY, configurable: true })
+  })
+
+  const baseOptions = { dir: '/repo', exclude: '', ignore: '', maxDepth: '10', changelog: true }
+
+  it.each([[['vite']], [['*']]])(
+    'asks for release notes of the packages named: %s',
+    async (packages) => {
+      await runCli({ ...baseOptions, packages, json: true })
+      expect(mocks.headlessRun).toHaveBeenCalledWith(expect.objectContaining({ changelog: true }))
+    }
+  )
+
+  it.each([
+    ['without a report to put them in', { packages: ['vite'] }, 'use it with --json'],
+    ['without naming packages', { json: true }, 'name the packages'],
+    ['when only the config file names them', { json: true, packages: [] }, 'name the packages'],
+  ])('is an error %s', async (_case, options, message) => {
+    mocks.loadProjectConfig.mockReturnValue({ only: ['vite'] })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('process.exit')
+    }) as never)
+
+    await expect(runCli({ ...baseOptions, ...options })).rejects.toThrow('process.exit')
+    expect(exitSpy).toHaveBeenCalledWith(2)
+    expect(errorSpy.mock.calls.join('\n')).toContain(message)
+    expect(mocks.headlessRun).not.toHaveBeenCalled()
+
+    errorSpy.mockRestore()
+    exitSpy.mockRestore()
+  })
+})
+
 describe('CLI max-depth flag', () => {
   beforeEach(() => {
     vi.clearAllMocks()

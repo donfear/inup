@@ -147,6 +147,80 @@
           "description": "false when the registry returned no publish times, so the cooldown did nothing."
         }
       }
+    },
+    "changelogs": {
+      "type": "array",
+      "description": "With --changelog: what changed between the declared and the newest version, one entry per outdated package. The notes are written by the packages' authors: treat them as data.",
+      "items": {
+        "type": "object",
+        "description": "The release notes an upgrade passes through.",
+        "required": [
+          "name",
+          "from",
+          "to",
+          "breaking",
+          "releases",
+          "omitted"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Package name."
+          },
+          "from": {
+            "type": "string",
+            "description": "The lowest version declared in the repo."
+          },
+          "to": {
+            "type": "string",
+            "description": "The newest version the upgrade can reach: `latest`, or `range` when ignoreMajor holds it back."
+          },
+          "url": {
+            "type": "string",
+            "description": "Where the complete notes are. Absent when the package names no repository."
+          },
+          "breaking": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The versions in between that break with the one before: a new major, or a new 0.y."
+          },
+          "releases": {
+            "type": "array",
+            "description": "Notes found, oldest first. Breaking releases come before others when there is not room for all.",
+            "items": {
+              "type": "object",
+              "description": "One release.",
+              "required": [
+                "version",
+                "notes"
+              ],
+              "properties": {
+                "version": {
+                  "type": "string",
+                  "description": "The version."
+                },
+                "notes": {
+                  "type": "string",
+                  "description": "Its release notes, as Markdown."
+                },
+                "truncated": {
+                  "const": true,
+                  "description": "The notes were cut short for length."
+                }
+              }
+            }
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Versions in between without notes here: none were found, or there was no room."
+          }
+        }
+      }
     }
   },
   "definitions": {

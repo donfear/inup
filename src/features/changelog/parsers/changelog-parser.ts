@@ -13,10 +13,15 @@ export function normalizeReleaseTag(tagName?: string): string | null {
 }
 
 // A `#`–`###` heading that opens with a version, bare, `v`-prefixed or in Keep a
-// Changelog brackets: `## 1.2.3`, `## [1.2.3] - 2024-01-01`, `# [1.3.0](compare-link)`.
-const RELEASE_HEADING_PREFIX = '(#{1,3})[ \\t]+\\[?v?'
+// Changelog brackets: `## 1.2.3`, `## [1.2.3] - 2024-01-01`, `# [1.3.0](compare-link)`, or
+// `## <small>[1.3.1](compare-link)</small>`, as Vite sets its patch releases.
+const RELEASE_HEADING_PREFIX = '(#{1,3})[ \\t]+(?:<small>)?\\[?v?'
 
-export function extractVersionSection(changelog: string, version: string): string | null {
+export function extractVersionSection(
+  changelog: string,
+  version: string,
+  maxLines = 100
+): string | null {
   const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   // The version has to end there, so 1.2.3 never picks up 1.2.30 or 1.2.3-beta.1.
   const sectionRegex = new RegExp(
@@ -43,8 +48,8 @@ export function extractVersionSection(changelog: string, version: string): strin
   if (section.length === 0) return null
 
   const lines = section.split('\n')
-  if (lines.length > 100) {
-    return `${lines.slice(0, 100).join('\n')}\n...`
+  if (lines.length > maxLines) {
+    return `${lines.slice(0, maxLines).join('\n')}\n...`
   }
 
   return section

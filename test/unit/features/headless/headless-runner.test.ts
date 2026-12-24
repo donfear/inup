@@ -12,6 +12,13 @@ const mocks = vi.hoisted(() => ({
   upgraderCtor: vi.fn(),
   verifiedCtor: vi.fn(),
   verifiedRun: vi.fn(),
+  fetchHistories: vi.fn(async (paths: { name: string }[]) => paths.map(({ name }) => ({ name }))),
+}))
+
+vi.mock('../../../../src/features/changelog', () => ({
+  ReleaseHistoryService: class {
+    fetchHistories = mocks.fetchHistories
+  },
 }))
 
 vi.mock('../../../../src/features/upgrade/verified-upgrade', () => ({
@@ -754,6 +761,67 @@ describe('HeadlessRunner.run', () => {
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('No package.json'))
     exitSpy.mockRestore()
     errorSpy.mockRestore()
+  })
+
+  describe('--changelog', () => {
+    const run = async (packages: unknown[], changelog = true) => {
+      mocks.scanResult.mockResolvedValue(packages)
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      await new HeadlessRunner({ cwd: '/repo' }).run({ json: true, changelog })
+      const report = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))
+      logSpy.mockRestore()
+      return report
+    }
+
+    it('reads up on each outdated package once, over everything the upgrade passes', async () => {
+      const older = { ...OUTDATED, currentVersion: '~0.26.0', allVersions: ['0.26.0', '0.26.1'] }
+      // On the prerelease channel, so its newest version is a newer one.
+      const newer = {
+        ...OUTDATED,
+        currentVersion: '^1.17.0-beta.1',
+        latestVersion: '1.17.0-beta.2',
+        allVersions: ['1.17.0-beta.2'],
+        packageJsonPath: '/repo/b/package.json',
+      }
+
+      const report = await run([OUTDATED, UP_TO_DATE, older, newer, MINOR_ONLY, MAJOR_ONLY])
+
+      expect(mocks.fetchHistories).toHaveBeenCalledTimes(1)
+      const paths = mocks.fetchHistories.mock.calls[0][0] as any[]
+      expect(paths.map(({ name, from, to }) => [name, from, to])).toEqual([
+        ['axios', '0.26.0', '1.17.0-beta.2'],
+        ['lodash-ish', '2.0.0', '2.3.0'],
+        ['chalk', '4.1.2', '5.6.2'],
+      ])
+      expect(paths[0].versions.sort()).toEqual([
+        '0.26.0',
+        '0.26.1',
+        '0.27.0',
+        '0.27.1',
+        '0.27.2',
+        '1.0.0',
+        '1.16.1',
+        '1.17.0-beta.2',
+      ])
+      expect(report.changelogs).toEqual([
+        { name: 'axios' },
+        { name: 'lodash-ish' },
+        { name: 'chalk' },
+      ])
+    })
+
+    it('stops at the in-range version when the config holds back the major', async () => {
+      await run([{ ...OUTDATED, hasMajorUpdate: false, majorIgnored: true }])
+
+      expect(mocks.fetchHistories.mock.calls[0][0]).toMatchObject([
+        { from: '0.27.0', to: '0.27.2' },
+      ])
+    })
+
+    it('asks for nothing and leaves the field out without the flag', async () => {
+      expect(await run([OUTDATED], false)).not.toHaveProperty('changelogs')
+      expect(mocks.fetchHistories).not.toHaveBeenCalled()
+    })
   })
 
   describe('--apply', () => {

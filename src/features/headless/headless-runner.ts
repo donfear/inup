@@ -12,9 +12,11 @@ import {
   fetchVulnerabilitiesPerVersion,
   type PackageVulnerabilities,
 } from '../audit'
+import type { ReleaseHistory } from '../changelog'
 import { PackageDetector, PackageUpgrader, VerifiedUpgrade } from '../upgrade'
 import { buildHeadlessReport, failedLookupNames, renderPlainReport } from './report'
 import type { ApplyTarget, HeadlessOptions } from './types'
+import { upgradePaths } from './upgrade-paths'
 
 /**
  * Non-interactive entry point. Resolves the outdated list without rendering the TUI, then either
@@ -110,7 +112,10 @@ export class HeadlessRunner {
 
       // Audit the current versions (bulk requests, best-effort) and cross-reference each
       // advisory against the upgrade targets, so the report says whether upgrading *fixes* it.
-      const vulnerabilities = await auditVulnerabilities(outdated, advisories)
+      const [vulnerabilities, changelogs] = await Promise.all([
+        auditVulnerabilities(outdated, advisories),
+        options.changelog ? this.fetchChangelogs(outdated) : undefined,
+      ])
 
       // Before the report is built, so it can say which packages --apply left alone and why.
       if (options.apply) {
@@ -159,6 +164,7 @@ export class HeadlessRunner {
           cooldown: cooldownResult,
           unaudited,
           unreadable: this.detector.getUnreadableManifests(),
+          changelogs,
         })
         console.log(JSON.stringify(report, null, 2))
       } else if (!options.apply) {
@@ -176,6 +182,15 @@ export class HeadlessRunner {
       console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`))
       process.exit(2)
     }
+  }
+
+  /** Loaded on demand: most headless runs never read release notes. */
+  private async fetchChangelogs(outdated: PackageInfo[]): Promise<ReleaseHistory[]> {
+    ConsoleUtils.showProgress('Reading release notes…')
+    const { ReleaseHistoryService } = await import('../changelog')
+    const changelogs = await new ReleaseHistoryService().fetchHistories(upgradePaths(outdated))
+    ConsoleUtils.clearProgress()
+    return changelogs
   }
 
   /**

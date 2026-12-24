@@ -2,6 +2,7 @@ import { countHeldPackages, packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
 import type { CooldownHold, PackageInfo } from '../../shared/types'
 import type { HeadlessVulnerability } from '../audit'
+import type { ReleaseHistory } from '../changelog'
 import type { UnreadableManifest } from '../upgrade'
 import {
   HEADLESS_SCHEMA_VERSION,
@@ -28,6 +29,7 @@ export interface HeadlessRunFindings {
    */
   unaudited?: ReadonlySet<PackageInfo>
   unreadable?: UnreadableManifest[]
+  changelogs?: ReleaseHistory[]
 }
 
 /**
@@ -38,7 +40,7 @@ export function buildHeadlessReport(
   all: PackageInfo[],
   outdated: PackageInfo[],
   vulnerabilities: VulnerabilityMap | null,
-  { cooldown, unaudited = new Set(), unreadable = [] }: HeadlessRunFindings = {}
+  { cooldown, unaudited = new Set(), unreadable = [], changelogs }: HeadlessRunFindings = {}
 ): HeadlessReport {
   const nothingAudited = outdated.length > 0 && outdated.every((pkg) => unaudited.has(pkg))
   // Drawn from `all`, not `outdated`: a package whose only newer versions are inside the
@@ -108,6 +110,7 @@ export function buildHeadlessReport(
     failed,
     unreadable,
     ...(cooldown ? { cooldown } : {}),
+    ...(changelogs ? { changelogs } : {}),
   }
 }
 

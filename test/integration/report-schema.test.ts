@@ -129,6 +129,13 @@ describe('report-schema.json', () => {
           : 0,
     }))
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (String(url) === 'https://registry.npmjs.org/fine/2.0.0') {
+        return Response.json({ repository: { url: 'git+https://github.com/octo/fine.git' } })
+      }
+      if (String(url) === 'https://raw.githubusercontent.com/octo/fine/HEAD/CHANGELOG.md') {
+        return new Response(`## 2.0.0\n\n${'- renames things\n'.repeat(1000)}`)
+      }
+      if (/github/.test(String(url))) return new Response('', { status: 404 })
       if (!String(url).startsWith('https://registry.npmjs.org/')) return realFetch(url, init)
       const body = JSON.parse(String(init.body)) as Json
       const advisory = {
@@ -199,11 +206,13 @@ describe('report-schema.json', () => {
     write('packages/bad/package.json', '{"name": "bad",}')
 
     const scanned = await report()
+    const noted = await report({ packages: ['fine'], changelog: true })
     const applied = await report({ apply: true, verify: 'npm test' })
     expectValid(scanned)
+    expectValid(noted)
     expectValid(applied)
 
-    const seen = new Set([...keysOf(scanned), ...keysOf(applied)])
+    const seen = new Set([scanned, noted, applied].flatMap(keysOf))
     const described = new Set(objectSchemas(schema).flatMap((o) => Object.keys(o.properties)))
     expect([...described].filter((key) => !seen.has(key))).toEqual([])
 

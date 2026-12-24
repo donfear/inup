@@ -1,5 +1,6 @@
 import type { CooldownHold, DependencyType } from '../../shared/types'
 import type { HeadlessVulnerability } from '../audit'
+import type { ReleaseHistory } from '../changelog'
 import type { UnreadableManifest } from '../upgrade'
 
 /** Version policy for `--apply`: how far to bump. `minor`/`patch` stay in-range; `latest` allows majors. */
@@ -9,6 +10,7 @@ export interface HeadlessOptions {
   json?: boolean // Emit a machine-readable JSON report on stdout
   check?: boolean // Exit non-zero when updates exist (CI gate)
   apply?: boolean // Write the bumps to package.json + run install (the only write path)
+  changelog?: boolean // Add the release notes of every version the upgrades pass through
   target?: ApplyTarget // --apply version policy; defaults to 'minor' (in-range only)
 }
 
@@ -80,6 +82,7 @@ export interface HeadlessReport {
   failed: HeadlessFailedLookup[] // One entry per location, like `outdated`
   unreadable: UnreadableManifest[] // One entry per file, with the reason
   cooldown?: HeadlessCooldownStatus // Present only when a release-age cooldown was configured
+  changelogs?: ReleaseHistory[] // Present only with --changelog: one entry per outdated package
 }
 
 /**

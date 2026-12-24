@@ -62,6 +62,7 @@ export interface CliOptions {
   minimumReleaseAge?: string
   verify?: string | false // false: --no-verify
   global?: boolean
+  changelog?: boolean
 }
 
 /** A comma-separated flag value as a list, trimmed and without empty entries. */
@@ -239,6 +240,20 @@ export async function runCli(options: CliOptions): Promise<void> {
     }
   }
 
+  // --changelog puts release notes in a report, and one for every outdated package in a repo would
+  // be a book: it wants the packages by name (or `'*'`, for whoever does want them all).
+  if (options.changelog) {
+    if (!options.json) {
+      console.error(chalk.red('--changelog adds release notes to a report: use it with --json.'))
+      process.exit(2)
+    }
+    if (splitList(options.packages?.join()).length === 0) {
+      console.error(chalk.red('--changelog needs to know which: name the packages to read about,'))
+      console.error(chalk.yellow('for example: inup vite react --json --changelog'))
+      process.exit(2)
+    }
+  }
+
   // Load project config from the config file. Before the dirty-tree prompt, so a broken config fails
   // the run before it asks anything.
   const projectConfig = loadProjectConfigOrExit(cwd)
@@ -359,6 +374,7 @@ export async function runCli(options: CliOptions): Promise<void> {
       check: options.check,
       apply: options.apply,
       target: options.target,
+      changelog: options.changelog,
     })
     return
   }
@@ -447,6 +463,10 @@ program
   .option('--no-native', 'use the TypeScript registry core for this run')
   .option('--no-audit', 'skip the vulnerability check (the picker still runs it when you press s)')
   .option('--json', 'print a machine-readable JSON report and exit (non-interactive, read-only)')
+  .option(
+    '--changelog',
+    'with --json: add the release notes between the declared and the latest version of the packages named'
+  )
   .option('-c, --check', 'exit non-zero if updates exist, without writing (for CI; read-only)')
   .option(
     '--apply',
