@@ -95,26 +95,32 @@ describe('PackageUpgrader', () => {
     logSpy.mockRestore()
   })
 
-  it('creates a missing dep section rather than crashing', async () => {
+  it('skips and warns when the dependency was removed since the scan', async () => {
     const pkgPath = join(testDir, 'package.json')
-    writeFileSync(pkgPath, `${JSON.stringify({ name: 'fixture' }, null, 2)}\n`)
+    const raw = '{"name":"fixture","dependencies":{"vue":"^3.0.0"}}'
+    writeFileSync(pkgPath, raw)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const choice = (name: string, dependencyType: 'dependencies' | 'peerDependencies') => ({
+      name,
+      packageJsonPath: pkgPath,
+      dependencyType,
+      upgradeType: 'latest' as const,
+      targetVersion: '^19.0.0',
+      currentVersionSpecifier: '^18.0.0',
+    })
 
-    const upgrader = new PackageUpgrader(makePackageManager())
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
-
-    await upgrader.upgradePackages([
-      {
-        name: 'react',
-        packageJsonPath: pkgPath,
-        dependencyType: 'peerDependencies',
-        upgradeType: 'latest',
-        targetVersion: '^19.0.0',
-        currentVersionSpecifier: '^18.0.0',
-      },
+    await new PackageUpgrader(makePackageManager(), { quiet: true }).upgradePackages([
+      choice('react', 'dependencies'),
+      choice('react-dom', 'peerDependencies'),
     ])
 
-    expect(JSON.parse(readFileSync(pkgPath, 'utf-8')).peerDependencies?.react).toBe('^19.0.0')
-    logSpy.mockRestore()
+    const output = errorSpy.mock.calls.join('\n')
+    errorSpy.mockRestore()
+    expect(readFileSync(pkgPath, 'utf-8')).toBe(raw)
+    expect(output).toContain(`Skipped react (dependencies) - no longer in ${pkgPath}`)
+    expect(output).toContain(`Skipped react-dom (peerDependencies) - no longer in ${pkgPath}`)
+    expect(output).toContain('Upgraded 0 dependencies')
+    expect(output).not.toContain('Successfully upgraded')
   })
 
   it('counts unique package names (not choices) in the success message', async () => {
@@ -565,28 +571,6 @@ catalogs:
       expect(raw).toContain('packages:')
       logSpy.mockRestore()
     })
-  })
-
-  it('creates a missing dep section for range upgrades too', async () => {
-    const pkgPath = join(testDir, 'package.json')
-    writeFileSync(pkgPath, `${JSON.stringify({ name: 'fixture' }, null, 2)}\n`)
-
-    const upgrader = new PackageUpgrader(makePackageManager())
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
-
-    await upgrader.upgradePackages([
-      {
-        name: 'react',
-        packageJsonPath: pkgPath,
-        dependencyType: 'optionalDependencies',
-        upgradeType: 'range',
-        targetVersion: '^18.3.0',
-        currentVersionSpecifier: '^18.0.0',
-      },
-    ])
-
-    expect(JSON.parse(readFileSync(pkgPath, 'utf-8')).optionalDependencies?.react).toBe('^18.3.0')
-    logSpy.mockRestore()
   })
 
   it('reports and rethrows when pnpm-workspace.yaml cannot be read for a catalog write', async () => {

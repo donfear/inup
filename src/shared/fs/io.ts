@@ -21,46 +21,55 @@ export function readPackageJson(path: string): PackageJson {
   }
 }
 
-export interface JsonFormat {
-  /** Indent passed to JSON.stringify — the original whitespace string (tabs or N spaces), or 2 as fallback. */
-  indent: string | number
-  /** Whether the original file ended with a trailing newline. */
-  trailingNewline: boolean
-  /** Line-ending style of the original file. CRLF files (common on Windows) must round-trip. */
-  newline: '\n' | '\r\n'
-  /** Whether the original file started with a UTF-8 byte order mark, which must round-trip too. */
-  bom: boolean
-}
+/** In a valid JSON document: a string, with the colon after it if it is a key, or a bracket. */
+const JSON_TOKEN = /("(?:[^"\\]+|\\.)*")(\s*:)?|[{}[\]]/g
 
 /**
- * Detect the indentation, line-ending, and trailing-newline style of a raw JSON document so a
- * re-serialized version can preserve the original formatting instead of normalizing it.
- *
- * The first indented line's leading whitespace is exactly one indent unit; using it verbatim
- * as the JSON.stringify indent round-trips tabs, 2-space, and 4-space without branching on type.
- * Minified/single-line files (no indented line) fall back to 2 spaces, matching prior behavior.
+ * Put new versions into one section of a package.json's text, and change nothing else: parsing and
+ * serializing it again would re-lay out the file, reorder keys that look like numbers and rewrite
+ * escapes. `missing` names the packages the section doesn't have. Throws when `raw` isn't JSON.
  */
-export function detectJsonFormat(raw: string): JsonFormat {
-  const match = raw.match(/\n([ \t]+)\S/)
+export function replaceDependencyVersions(
+  raw: string,
+  section: string,
+  versions: ReadonlyMap<string, string>
+): { content: string; missing: string[] } {
+  // Reading the tokens below is only sound for valid JSON.
+  JSON.parse(stripBom(raw))
+
+  const found = new Map<string, { start: number; end: number; version: string }>()
+  const path: string[] = []
+  let key = ''
+  for (const { 0: token, 1: text, 2: colon, index: start } of raw.matchAll(JSON_TOKEN)) {
+    const inSection = path.length === 2 && path[1] === section
+    if (token === '{' || token === '[') {
+      path.push(key)
+      key = ''
+    } else if (token === '}' || token === ']') {
+      path.pop()
+    } else if (colon) {
+      key = JSON.parse(text) as string
+      // Of a key written twice, parsers take the last.
+      if (inSection) found.delete(key)
+      else if (path.length === 1 && key === section) found.clear()
+    } else {
+      const version = versions.get(key)
+      if (inSection && version !== undefined) {
+        found.set(key, { start, end: start + text.length, version })
+      }
+    }
+  }
+
+  let content = ''
+  let copied = 0
+  for (const { start, end, version } of [...found.values()].sort((a, b) => a.start - b.start)) {
+    content += raw.slice(copied, start) + JSON.stringify(version)
+    copied = end
+  }
   return {
-    indent: match ? match[1] : 2,
-    trailingNewline: /\n$/.test(raw),
-    newline: raw.includes('\r\n') ? '\r\n' : '\n',
-    bom: raw.startsWith(BOM),
+    content: content + raw.slice(copied),
+    missing: [...versions.keys()].filter((name) => !found.has(name)),
   }
-}
-
-/**
- * Serialize with JSON.stringify, then restore the document's original line-ending and
- * trailing-newline style. JSON.stringify only ever emits `\n`, so a CRLF package.json
- * would otherwise be silently rewritten to LF — pure diff churn for Windows users.
- */
-export function stringifyWithFormat(value: unknown, format: JsonFormat): string {
-  let content = JSON.stringify(value, null, format.indent)
-  if (format.newline === '\r\n') {
-    content = content.replace(/\n/g, '\r\n')
-  }
-  return (format.bom ? BOM : '') + content + (format.trailingNewline ? format.newline : '')
 }
 
 /** One dependency as a package.json declares it. */
