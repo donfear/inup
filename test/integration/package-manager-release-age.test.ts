@@ -39,6 +39,15 @@ import { runCli } from '../../src/cli'
 const HOUR = 3_600_000
 const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString()
 
+const MANIFEST = `{
+  "name": "fixture",
+  "dependencies": {
+    "react": "^1.0.0",
+    "webpack": "^1.0.0"
+  }
+}
+`
+
 describe("the package manager's own release-age cooldown", () => {
   let projectDir: string
   let stderr: string[]
@@ -72,10 +81,7 @@ describe("the package manager's own release-age cooldown", () => {
     projectDir = mkdtempSync(join(tmpdir(), 'inup-pm-age-'))
     mocks.home = join(projectDir, 'home')
     mkdirSync(mocks.home)
-    writeFileSync(
-      join(projectDir, 'package.json'),
-      '{"name":"fixture","dependencies":{"react":"^1.0.0","webpack":"^1.0.0"}}\n'
-    )
+    writeFileSync(join(projectDir, 'package.json'), MANIFEST)
   })
 
   afterEach(() => {
@@ -135,7 +141,7 @@ describe("the package manager's own release-age cooldown", () => {
     await run({ apply: true })
 
     expect(readFileSync(join(projectDir, 'package.json'), 'utf8')).toBe(
-      '{\n  "name": "fixture",\n  "dependencies": {\n    "react": "^1.1.0",\n    "webpack": "^1.1.0"\n  }\n}\n'
+      MANIFEST.replaceAll('^1.0.0', '^1.1.0')
     )
   }, 20_000)
 
