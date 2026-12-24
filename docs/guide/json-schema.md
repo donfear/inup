@@ -22,6 +22,7 @@ The payload carries a `schemaVersion` so scripts and agents can pin to a known s
   failed: FailedLookup[]          // every dependency inup could not look up
   cooldown?: {                    // present only when a cooldown was configured
     minimumReleaseAge: number     // the window in effect, in minutes
+    source: string                // where it was set: "--minimum-release-age", "the inup config file", or the package manager's file (e.g. "pnpm-workspace.yaml")
     publishTimesAvailable: boolean // false = the registry exposed no `time`; the cooldown did nothing
   }
 }

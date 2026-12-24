@@ -5,6 +5,7 @@ import {
   buildCooldownHold,
   countHeldPackages,
   packagesWithHolds,
+  releaseAgeExemption,
 } from '../../../src/shared/cooldown'
 import type { ParsedVersions } from '../../../src/shared/versions'
 
@@ -348,6 +349,51 @@ describe('applyReleaseAgeCooldown', () => {
 
     expect(decision.data.latestVersion).toBe('latest')
     expect(decision.held).toMatchObject({ version: '1.2.0', count: 2 })
+  })
+})
+
+describe('versions exempt from the cooldown', () => {
+  it('offers an exempt version however fresh it is, and still withholds the others', () => {
+    const data = parsed({
+      latestVersion: '1.3.0',
+      allVersions: ['1.3.0', '1.2.0', '1.1.0', '1.0.0'],
+      publishTimes: {
+        '1.3.0': minutesAgo(1),
+        '1.2.0': minutesAgo(5),
+        '1.1.0': minutesAgo(10_000),
+        '1.0.0': minutesAgo(20_000),
+      },
+    })
+    const { data: gated, held } = run(data, { exemptRanges: ['1.2.0 || 9.9.9'] })
+    expect(gated.latestVersion).toBe('1.2.0')
+    expect(gated.allVersions).toEqual(['1.2.0', '1.1.0', '1.0.0'])
+    expect(held?.version).toBe('1.3.0')
+    // The packument is shared by every declaration of the package: never edited in place.
+    expect(data.publishTimes).toHaveProperty(['1.2.0'])
+  })
+
+  it('has nothing to exempt from a registry without publish times', () => {
+    const data = parsed({ publishTimes: undefined })
+    expect(run(data, { exemptRanges: ['1.2.0'] }).data).toBe(data)
+  })
+})
+
+describe('releaseAgeExemption', () => {
+  it.each([
+    ['react', ['react'], 'all'],
+    ['@myorg/ui', ['@myorg/*'], 'all'],
+    ['react', ['vue', '@myorg/*'], []],
+    ['webpack', ['webpack@4.47.0 || 5.102.1'], ['4.47.0 || 5.102.1']],
+    ['webpack', ['webpack@4.47.0', 'webpack@5.102.1'], ['4.47.0', '5.102.1']],
+    ['webpack', ['webpack@4.47.0', 'web*'], 'all'],
+    ['@myorg/tool-a', ['@myorg/tool-*@1.2.3'], ['1.2.3']],
+    ['webpack-cli', ['webpack@4.47.0'], []],
+    // pnpm's `!name` takes a package back out of a pattern, wherever in the list it is.
+    ['@myorg/ui', ['!@myorg/ui', '@myorg/*'], []],
+    ['@myorg/api', ['@myorg/*', '!@myorg/ui'], 'all'],
+    ['react', [], []],
+  ] as const)('exempts %s under %j: %j', (name, entries, expected) => {
+    expect(releaseAgeExemption(name, entries)).toEqual(expected)
   })
 })
 

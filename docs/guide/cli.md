@@ -31,7 +31,7 @@ To limit every run, set [`only`](configuration.md#only) in the config file. Pack
 | `--verify <command>` | Run the command (for example `"npm test"`) before and after upgrading, in the picker or with `--apply`. If it fails after, inup puts every file back and retries one package at a time, keeping the upgrades the command passes with and reverting the rest. Refuses to start if the command already fails. Also via [the config file](configuration.md#verify) |
 | `--no-verify` | Skip the `verify` command set in the config file for this run |
 | `--target <level>` | With `--apply`: `minor` (default, in-range), `patch`, or `latest` |
-| `--minimum-release-age <minutes>` | Supply-chain cooldown: only offer versions published at least this many minutes ago (also via the config file) |
+| `--minimum-release-age <minutes>` | Supply-chain cooldown: only offer versions published at least this many minutes ago. Also via [the config file](configuration.md#minimumreleaseage); when neither is set, inup uses the cooldown set in your package manager's config. `0` turns it off |
 | `--save-exact` | Write exact versions instead of preserving the range prefix (`^`/`~`) |
 | `--no-color` | Disable colored output (also respects `NO_COLOR` / `FORCE_COLOR`) |
 | `--debug` | Write a verbose debug log to `inup/inup-debug-YYYY-MM-DD.log` in your system temp directory (the exact path is printed when the run starts) |

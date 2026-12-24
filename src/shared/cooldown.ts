@@ -1,4 +1,5 @@
 import semver from 'semver'
+import { isPackageIgnored } from './config'
 import type { CooldownHold } from './types/domain'
 import {
   type ParsedVersions,
@@ -88,6 +89,44 @@ export function buildCooldownHold(
   }
 }
 
+/**
+ * What a `minimumReleaseAgeExclude` list exempts of package `name`: every version (`'all'`), or
+ * only those in the semver ranges returned (none: an empty list). An entry is a name or glob, on
+ * its own or followed by versions, as pnpm, Yarn and Bun write them: `webpack@4.47.0 || 5.102.1`.
+ * `!name` takes a package back out, whatever else in the list matches it.
+ */
+export function releaseAgeExemption(name: string, entries: readonly string[]): 'all' | string[] {
+  const ranges: string[] = []
+  let all = false
+  for (const entry of entries) {
+    if (entry.startsWith('!')) {
+      if (isPackageIgnored(name, [entry.slice(1)])) return []
+      continue
+    }
+    // Past index 0, where an `@` only starts a scope.
+    const at = entry.lastIndexOf('@')
+    const [pattern, range] = at > 0 ? [entry.slice(0, at), entry.slice(at + 1)] : [entry, null]
+    if (!isPackageIgnored(name, [pattern])) continue
+    if (range === null) all = true
+    else ranges.push(range)
+  }
+  return all ? 'all' : ranges
+}
+
+/** Publish times without the exempt versions: a version with no known time is never withheld. */
+function withoutExempt(
+  publishTimes: ParsedVersions['publishTimes'],
+  exemptRanges: readonly string[]
+): ParsedVersions['publishTimes'] {
+  if (!publishTimes || exemptRanges.length === 0) return publishTimes
+  return Object.fromEntries(
+    Object.entries(publishTimes).filter(
+      ([version]) =>
+        !exemptRanges.some((range) => semver.satisfies(version, range, { includePrerelease: true }))
+    )
+  )
+}
+
 /** Inputs the cooldown needs about the dependency the packument is being resolved for. */
 export interface CooldownContext {
   /** Minutes a version must have been public. `<= 0` disables the policy. */
@@ -96,6 +135,8 @@ export interface CooldownContext {
   installed: semver.SemVer | null
   /** Raw specifier, used as the effective latest when nothing at all is old enough. */
   specifier: string
+  /** Semver ranges of versions exempt from the policy (see `releaseAgeExemption`). */
+  exemptRanges?: readonly string[]
   /** Injected for determinism in tests. */
   now?: number
 }
@@ -134,11 +175,17 @@ export interface CooldownDecision {
  */
 export function applyReleaseAgeCooldown(
   parsed: ParsedVersions,
-  { minimumReleaseAgeMinutes, installed, specifier, now = Date.now() }: CooldownContext
+  {
+    minimumReleaseAgeMinutes,
+    installed,
+    specifier,
+    exemptRanges = [],
+    now = Date.now(),
+  }: CooldownContext
 ): CooldownDecision {
   if (minimumReleaseAgeMinutes <= 0) return { data: parsed, withheldTotal: 0 }
 
-  const { publishTimes } = parsed
+  const publishTimes = withoutExempt(parsed.publishTimes, exemptRanges)
   const stable = partitionVersionsByReleaseAge(
     parsed.allVersions,
     publishTimes,

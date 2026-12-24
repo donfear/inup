@@ -408,6 +408,7 @@ describe('HeadlessRunner.run', () => {
     // An inert cooldown must never read as a satisfied one — this is the path CI gates on.
     mocks.getCooldownDiagnostics.mockReturnValue({
       minimumReleaseAge: 10080,
+      source: 'pnpm-workspace.yaml',
       publishTimesAvailable: false,
     })
     mocks.scanResult.mockResolvedValue([])
@@ -419,9 +420,18 @@ describe('HeadlessRunner.run', () => {
     await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
 
     const report = JSON.parse(logSpy.mock.calls[0][0] as string)
-    expect(report.cooldown).toEqual({ minimumReleaseAge: 10080, publishTimesAvailable: false })
+    expect(report.cooldown).toEqual({
+      minimumReleaseAge: 10080,
+      source: 'pnpm-workspace.yaml',
+      publishTimesAvailable: false,
+    })
     expect(errSpy).toHaveBeenCalledWith(
-      expect.stringContaining('--minimum-release-age 10080 had no effect')
+      expect.stringContaining('Release-age cooldown: 7d, from pnpm-workspace.yaml')
+    )
+    expect(errSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'the release-age cooldown (10080 minutes, from pnpm-workspace.yaml) had no effect'
+      )
     )
 
     logSpy.mockRestore()

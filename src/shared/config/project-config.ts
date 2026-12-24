@@ -43,7 +43,8 @@ export interface InupProjectConfig {
   /**
    * Release-age cooldown in MINUTES (matching pnpm's setting of the same name): versions
    * published more recently than this are not offered as upgrade targets. A supply-chain
-   * guard against freshly compromised releases. 0 or absent disables the policy.
+   * guard against freshly compromised releases. Absent, the package manager's own setting
+   * applies (see release-age-config.ts); 0 disables the policy.
    * Example: 10080 = 7 days.
    */
   minimumReleaseAge?: number
@@ -51,7 +52,7 @@ export interface InupProjectConfig {
   /**
    * Packages exempt from `minimumReleaseAge`. Supports exact names and the same glob
    * patterns as `ignore` (e.g. "@myco/*") — typically your own first-party packages,
-   * which you want immediately.
+   * which you want immediately. "name@1.2.3 || 1.2.4" exempts only those versions.
    */
   minimumReleaseAgeExclude?: string[]
 

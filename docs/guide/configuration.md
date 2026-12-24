@@ -133,7 +133,18 @@ In the [GitHub Action](github-action.md), the pull request keeps only the upgrad
 
 ### `minimumReleaseAge`
 
-Supply-chain cooldown, in **minutes** (matching pnpm's setting of the same name). Versions published more recently than this are not offered as upgrade targets — in the picker, in reports, or under `--apply`. Freshly published versions are the ones most likely to be a compromised release nobody has caught yet. `0` or absent disables it; `10080` is 7 days. The `--minimum-release-age` flag overrides it.
+Supply-chain cooldown, in **minutes** (matching pnpm's setting of the same name). Versions published more recently than this are not offered as upgrade targets — in the picker, in reports, or under `--apply`. Freshly published versions are the ones most likely to be a compromised release nobody has caught yet. `0` disables it; `10080` is 7 days. The `--minimum-release-age` flag overrides it.
+
+**Already set in your package manager?** Leave this out. When neither the flag nor this field is set, inup uses the cooldown your package manager is configured with, including its exclusions:
+
+| Package manager | File | Settings |
+| --- | --- | --- |
+| pnpm | `pnpm-workspace.yaml` | `minimumReleaseAge` (minutes), `minimumReleaseAgeExclude` |
+| Yarn | `.yarnrc.yml` | `npmMinimalAgeGate` (minutes, or a duration such as `3d`), `npmPreapprovedPackages` |
+| npm | `.npmrc` | `min-release-age` (days), `min-release-age-exclude` |
+| Bun | `bunfig.toml` | `[install]` `minimumReleaseAge` (seconds), `minimumReleaseAgeExcludes` |
+
+inup reads the nearest file up to the repository root, then the one in your home directory (Yarn, npm and Bun), and only the one in your home directory with `-g`. It counts only a value you set, not a default built into newer versions of pnpm or Yarn, and it doesn't read environment variables or Yarn's per-scope gates. Scripted runs print where the cooldown came from, and the `--json` report has it in `cooldown.source`. To turn it off for inup alone, set this field to `0`.
 
 Unlike other tools' cooldowns, inup does not skip silently: a withheld version shows a `[HELD]` badge in the picker, appears in the `heldByCooldown` array of the `--json` report, and gets its own table in the GitHub Action's PR body.
 
@@ -143,7 +154,10 @@ Registries that don't expose publish times are unaffected — the policy acts on
 
 ### `minimumReleaseAgeExclude`
 
-Packages exempt from `minimumReleaseAge` — typically your own first-party packages, which you want immediately. Same pattern syntax as `ignore`.
+Packages exempt from `minimumReleaseAge` — typically your own first-party packages, which you want immediately. Same pattern syntax as `ignore`, and two more forms:
+
+- `"webpack@5.102.1"` or `"webpack@4.47.0 || 5.102.1"` exempts only those versions, for example a security fix you have checked and don't want to wait for.
+- `"!@myco/legacy"` takes a package back out of a pattern such as `"@myco/*"`.
 
 ## Environment variables
 

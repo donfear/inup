@@ -2,7 +2,7 @@ import { dirname } from 'node:path'
 import * as semver from 'semver'
 import { isPackageIgnored } from '../../shared/config'
 import { configManager } from '../../shared/config/user-config'
-import { applyReleaseAgeCooldown } from '../../shared/cooldown'
+import { applyReleaseAgeCooldown, releaseAgeExemption } from '../../shared/cooldown'
 import { debugLog } from '../../shared/debug-logger'
 import {
   collectDependenciesAsync,
@@ -88,6 +88,7 @@ export class PackageDetector {
   private maxDepth: number
   private minimumReleaseAge: number
   private minimumReleaseAgeExclude: string[]
+  private minimumReleaseAgeSource: string
 
   /** Pinned parallelism (flag / the config file); undefined lets the controller adapt. */
   private readonly concurrency?: number
@@ -112,6 +113,7 @@ export class PackageDetector {
     this.networkProfile = configManager.getNetworkProfile()
     this.minimumReleaseAge = options?.minimumReleaseAge ?? 0
     this.minimumReleaseAgeExclude = options?.minimumReleaseAgeExclude ?? []
+    this.minimumReleaseAgeSource = options?.minimumReleaseAgeSource ?? 'minimumReleaseAge'
     this.packageJsonPath = findPackageJson(this.cwd)
     if (this.packageJsonPath) {
       this.packageJson = readPackageJson(this.packageJsonPath)
@@ -609,17 +611,14 @@ export class PackageDetector {
     installed: semver.SemVer | null
   ): { data: PackageVersionData; held?: CooldownHold } {
     if (this.minimumReleaseAge <= 0) return { data: packageData }
-    if (
-      this.minimumReleaseAgeExclude.length > 0 &&
-      isPackageIgnored(dep.name, this.minimumReleaseAgeExclude)
-    ) {
-      return { data: packageData }
-    }
+    const exemption = releaseAgeExemption(dep.name, this.minimumReleaseAgeExclude)
+    if (exemption === 'all') return { data: packageData }
 
     const { data, held, withheldTotal } = applyReleaseAgeCooldown(packageData, {
       minimumReleaseAgeMinutes: this.minimumReleaseAge,
       installed,
       specifier: dep.version,
+      exemptRanges: exemption,
     })
     if (withheldTotal === 0) return { data }
 
@@ -661,11 +660,13 @@ export class PackageDetector {
    */
   public getCooldownDiagnostics(): {
     minimumReleaseAge: number
+    source: string
     publishTimesAvailable: boolean
   } | null {
     if (this.minimumReleaseAge <= 0) return null
     return {
       minimumReleaseAge: this.minimumReleaseAge,
+      source: this.minimumReleaseAgeSource,
       // No packages resolved at all (empty project, total fetch failure) is not evidence
       // the registry lacks publish times, so it is not reported as unsupported.
       publishTimesAvailable: this.cooldownPackagesResolved === 0 || this.cooldownPublishTimesSeen,
