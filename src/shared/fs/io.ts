@@ -63,15 +63,6 @@ export function stringifyWithFormat(value: unknown, format: JsonFormat): string 
   return (format.bom ? BOM : '') + content + (format.trailingNewline ? format.newline : '')
 }
 
-export async function readPackageJsonAsync(path: string): Promise<PackageJson> {
-  try {
-    const content = await fsPromises.readFile(path, 'utf-8')
-    return JSON.parse(stripBom(content))
-  } catch (error) {
-    throw new Error(`Failed to read package.json: ${error}`)
-  }
-}
-
 /** One dependency as a package.json declares it. */
 export interface DeclaredDependency {
   name: string
@@ -81,19 +72,25 @@ export interface DeclaredDependency {
 }
 
 /**
- * Every dependency one package.json declares; a malformed or unreadable file declares none. When
- * given, `localNames` also collects the manifest's own `name` — one of the repo's local packages,
- * which may never have been published.
+ * Every dependency one package.json declares; a malformed or unreadable file declares none, and
+ * `onUnreadable` hears why. When given, `localNames` also collects the manifest's own `name` — one
+ * of the repo's local packages, which may never have been published.
  */
 export async function collectDependenciesAsync(
   packageJsonPath: string,
-  localNames?: Set<string>
+  localNames?: Set<string>,
+  onUnreadable?: (reason: string) => void
 ): Promise<DeclaredDependency[]> {
   let packageJson: PackageJson
   try {
-    packageJson = await readPackageJsonAsync(packageJsonPath)
-  } catch {
-    // Skip malformed package.json files
+    packageJson = JSON.parse(stripBom(await fsPromises.readFile(packageJsonPath, 'utf-8')))
+  } catch (error) {
+    onUnreadable?.((error as Error).message)
+    return []
+  }
+  // `null` and `[]` are valid JSON, but not a manifest.
+  if (typeof packageJson !== 'object' || packageJson === null || Array.isArray(packageJson)) {
+    onUnreadable?.('expected a JSON object')
     return []
   }
 

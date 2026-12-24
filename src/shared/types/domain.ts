@@ -124,7 +124,8 @@ export interface VulnerabilityDisplayOptions {
 
 export interface UpgradeOptions extends VulnerabilityDisplayOptions {
   cwd?: string
-  excludePatterns?: string[]
+  excludePatterns?: string[] // Path regexes to skip, matched from `cwd` (--exclude)
+  configExclude?: { dir: string; patterns: string[] } // The config file's `exclude`, matched from its directory
   scanDirs?: string[] // Directory names to scan even if in the default skip list (from the config file)
   maxDepth?: number // Maximum package.json scan depth, defaults to 10
   packageManager?: PackageManager // Manual override for package manager

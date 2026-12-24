@@ -110,6 +110,11 @@ export function loadProjectConfig(cwd: string): InupProjectConfig {
   return findUp(cwd, loadConfigIn) ?? {}
 }
 
+/** The directory `loadProjectConfig` reads the config of, or undefined when there is none. */
+export function findProjectConfigDir(cwd: string): string | undefined {
+  return findUp(cwd, (dir) => (findConfigFilesIn(dir).length > 0 ? dir : undefined))
+}
+
 /**
  * Every config file in `dir` (not its parents), in lookup order. Checked name by name
  * rather than by listing the directory, so it behaves the same on case-sensitive and
