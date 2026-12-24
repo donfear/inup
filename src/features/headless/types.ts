@@ -1,5 +1,6 @@
 import type { CooldownHold, DependencyType } from '../../shared/types'
 import type { HeadlessVulnerability } from '../audit'
+import type { UnreadableManifest } from '../upgrade'
 
 /** Version policy for `--apply`: how far to bump. `minor`/`patch` stay in-range; `latest` allows majors. */
 export type ApplyTarget = 'minor' | 'patch' | 'latest'
@@ -57,6 +58,7 @@ export interface HeadlessReportEntry {
   auditFailed?: true // The advisory request for this package failed: no vulnerability does NOT mean none known
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
   heldByPatch?: string // --apply skipped it: this pnpm patch key is pinned to a version the bump would leave
+  applied?: string // --apply wrote this specifier (absent: left as it was)
   revertedByVerify?: string // --apply put it back: its upgrade fails this verify command
 }
 
@@ -70,10 +72,13 @@ export interface HeadlessReport {
     auditFailed: number // Of the outdated, how many could not be audited because their registry's advisory request failed (unique names)
     heldByCooldown: number // Packages with ≥1 version withheld by minimumReleaseAge (0 when disabled)
     failed: number // Packages whose registry lookup failed (unique names)
+    unreadable: number // package.json files that could not be read: nothing they declare was checked
+    applied: number // Of the outdated, how many --apply wrote (0 without --apply)
   }
   outdated: HeadlessReportEntry[]
   heldByCooldown: HeadlessCooldownHold[] // Every withheld package, outdated or not
   failed: HeadlessFailedLookup[] // One entry per location, like `outdated`
+  unreadable: UnreadableManifest[] // One entry per file, with the reason
   cooldown?: HeadlessCooldownStatus // Present only when a release-age cooldown was configured
 }
 

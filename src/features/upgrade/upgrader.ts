@@ -49,15 +49,19 @@ export class PackageUpgrader {
     this.log = this.quiet ? (msg) => console.error(msg) : (msg) => console.log(msg)
   }
 
-  public async upgradePackages(choices: PackageUpgradeChoice[]): Promise<void> {
+  /**
+   * Write the choices and install. Returns the ones that were written: a file or catalog entry
+   * that is gone by now is skipped with a warning.
+   */
+  public async upgradePackages(choices: PackageUpgradeChoice[]): Promise<PackageUpgradeChoice[]> {
     if (choices.length === 0) {
       this.log(chalk.yellow('No packages to upgrade.'))
-      return
+      return []
     }
 
     if (this.global) {
       await this.installGlobally(choices)
-      return
+      return choices
     }
 
     // Catalog entries live in pnpm-workspace.yaml, not a package.json — they
@@ -67,6 +71,7 @@ export class PackageUpgrader {
       (choice): choice is CatalogUpgradeChoice => choice.catalog !== undefined
     )
     const fileChoices = choices.filter((choice) => choice.catalog === undefined)
+    const skipped = new Set<PackageUpgradeChoice>()
 
     // Group choices by package.json path, then dependency type
     for (const [packageJsonPath, byType] of this.groupChoicesByFileAndType(fileChoices)) {
@@ -74,21 +79,23 @@ export class PackageUpgrader {
       // so choiceList is always non-empty here.
       for (const [type, choiceList] of byType) {
         this.log(`Processing ${type} in ${packageJsonPath}`)
-        await this.upgradeChoiceGroup(choiceList, packageJsonPath, type)
+        if (await this.upgradeChoiceGroup(choiceList, packageJsonPath, type)) continue
+        for (const choice of choiceList) skipped.add(choice)
       }
     }
 
-    const skipped = new Set<PackageUpgradeChoice>(
-      catalogChoices.length > 0 ? await this.upgradeCatalogChoices(catalogChoices) : []
-    )
+    for (const choice of await this.upgradeCatalogChoices(catalogChoices)) skipped.add(choice)
 
     // Install before claiming success: if it fails, the lockfile no longer matches the manifests.
     await this.runInstall(choices)
 
     // Count unique packages upgraded
-    const upgraded = new Set(choices.filter((c) => !skipped.has(c)).map((c) => c.name))
-    if (upgraded.size === 0) return
-    this.log(chalk.green(`\n✅ Successfully upgraded ${upgraded.size} package(s)!`))
+    const written = choices.filter((choice) => !skipped.has(choice))
+    const upgraded = new Set(written.map((choice) => choice.name)).size
+    if (upgraded > 0) {
+      this.log(chalk.green(`\n✅ Successfully upgraded ${upgraded} package(s)!`))
+    }
+    return written
   }
 
   /** Every file upgrading the choices can write: the manifests and each install's lockfile. */
@@ -194,7 +201,7 @@ export class PackageUpgrader {
   /**
    * Apply catalog upgrades by rewriting the referenced ranges inside
    * pnpm-workspace.yaml (comment- and format-preserving). One write per file. Returns the
-   * choices whose entry is no longer in the file, which were not written.
+   * choices that were not written, because the file or their entry in it is gone.
    */
   private async upgradeCatalogChoices(
     choices: CatalogUpgradeChoice[]
@@ -212,6 +219,7 @@ export class PackageUpgrader {
         this.log(
           chalk.yellow(`⚠️  Skipping catalog entries in ${workspaceFilePath} - file not found`)
         )
+        skipped.push(...fileChoices)
         continue
       }
 
@@ -286,17 +294,18 @@ export class PackageUpgrader {
     return groups
   }
 
+  /** Write one dependency section of one manifest. False when the manifest is gone. */
   private async upgradeChoiceGroup(
     choices: PackageUpgradeChoice[],
     packageJsonPath: string,
     type: DependencyType
-  ): Promise<void> {
+  ): Promise<boolean> {
     // Validate that package.json exists
     if (!existsSync(packageJsonPath)) {
       this.log(
         chalk.yellow(`⚠️  Skipping ${type} in ${packageJsonPath} - package.json file not found`)
       )
-      return
+      return false
     }
 
     // dirname, not string replace: Windows paths use backslashes, so a '/package.json'
@@ -341,6 +350,7 @@ export class PackageUpgrader {
           `  ${chalk.green('✓')} ${chalk.cyan(choice.name)} → ${upgradeTypeColor(choice.targetVersion)}`
         )
       })
+      return true
     } catch (error) {
       if (spinner) spinner.error({ text: `Failed to upgrade ${type} in ${packageDir}` })
       else this.log(chalk.red(`✖ Failed to upgrade ${type} in ${packageDir}`))

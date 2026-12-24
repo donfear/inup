@@ -71,6 +71,7 @@
   "files": [
     "dist/**/*.js",
     "config-schema.json",
+    "report-schema.json",
     "README.md"
   ],
   "devDependencies": {

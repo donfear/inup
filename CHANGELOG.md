@@ -12,6 +12,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 - inup uses the release-age cooldown your package manager is already configured with: `minimumReleaseAge` in `pnpm-workspace.yaml`, `npmMinimalAgeGate` in `.yarnrc.yml`, `min-release-age` in `.npmrc` and `minimumReleaseAge` in `bunfig.toml`, together with their exclusion lists. Before, inup could write a version that was too new and the install then refused it. `--minimum-release-age` and `minimumReleaseAge` in the inup config still take precedence, and `0` turns the cooldown off. ([#214](https://github.com/donfear/inup/issues/214))
 - `minimumReleaseAgeExclude` accepts versions (`"webpack@4.47.0 || 5.102.1"`), to take one vetted release early, and exceptions (`"!@myco/legacy"`).
 - Scripted runs print the cooldown in effect and where it was set, and the `--json` report has it in `cooldown.source`.
+- `--apply --json` says what it wrote: each upgraded entry has the new specifier in `applied`, and `summary.applied` counts them. Before, only a second run could tell.
+- The `--json` report lists every `package.json` it couldn't read, with the reason, in `unreadable`.
+- `report-schema.json`, a JSON Schema of the `--json` report, ships with the package.
 
 ### Fixed
 
@@ -22,6 +25,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A catalog entry removed from `pnpm-workspace.yaml` while inup runs is reported as skipped and no longer counted as upgraded.
 - A `package.json` that can't be read (a stray comma, a merge conflict marker) is named in a warning, with the reason. inup used to skip it without a word, so its dependencies looked up to date.
 - A `package.json` holding `null` or a list no longer stops the whole run.
+- An upgrade whose `package.json` or `pnpm-workspace.yaml` disappeared while inup ran is no longer counted in "Successfully upgraded".
 - `exclude` patterns in the config file are matched from the config file's directory. When inup ran in a subdirectory of the repo, a pattern such as `^packages/legacy` matched nothing and the excluded packages were reported and upgraded.
 
 ## [1.9.1] - 2026-11-14

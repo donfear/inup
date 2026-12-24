@@ -57,6 +57,7 @@ describe('VerifiedUpgrade', () => {
         for (const { name } of choices) installed.add(name)
         writeFileSync(manifest, `after ${[...installed].join(',')}`)
         writeFileSync(lockfile, 'lock after')
+        return choices
       }),
       reinstall: vi.fn(async () => {
         installed = new Set(
@@ -84,7 +85,11 @@ describe('VerifiedUpgrade', () => {
   it('keeps everything when the command passes with every upgrade', async () => {
     const result = await verified().run([choice('a'), choice('b')])
 
-    expect(result).toEqual({ kept: ['a', 'b'], reverted: [] })
+    expect(result).toEqual({
+      kept: ['a', 'b'],
+      reverted: [],
+      written: [choice('a'), choice('b')],
+    })
     expect(upgrader.upgradePackages).toHaveBeenCalledTimes(1)
     expect(spawnSyncMock).toHaveBeenCalledTimes(2)
     expect(spawnSyncMock).toHaveBeenCalledWith('npm test', {
@@ -100,7 +105,11 @@ describe('VerifiedUpgrade', () => {
 
     const result = await verified().run([choice('a'), choice('b'), choice('c')])
 
-    expect(result).toEqual({ kept: ['a', 'c'], reverted: ['b'] })
+    expect(result).toEqual({
+      kept: ['a', 'c'],
+      reverted: ['b'],
+      written: [choice('a'), choice('c')],
+    })
     expect(readFileSync(manifest, 'utf-8')).toBe('after a,c')
     expect(readFileSync(lockfile, 'utf-8')).toBe('lock after')
     const lines = log.mock.calls.map(([line]) => String(line))
@@ -118,7 +127,11 @@ describe('VerifiedUpgrade', () => {
 
     const result = await verified().run([choice('a'), choice('b'), choice('a', nested)])
 
-    expect(result).toEqual({ kept: ['a'], reverted: ['b'] })
+    expect(result).toEqual({
+      kept: ['a'],
+      reverted: ['b'],
+      written: [choice('a'), choice('a', nested)],
+    })
     expect(upgrader.upgradePackages.mock.calls.map(([choices]) => choices)).toEqual([
       [choice('a'), choice('b'), choice('a', nested)],
       [choice('a'), choice('a', nested)],
@@ -132,7 +145,7 @@ describe('VerifiedUpgrade', () => {
 
     const result = await verified().run([choice('a')])
 
-    expect(result).toEqual({ kept: [], reverted: ['a'] })
+    expect(result).toEqual({ kept: [], reverted: ['a'], written: [] })
     expect(upgrader.upgradePackages).toHaveBeenCalledTimes(1)
     expect(spawnSyncMock).toHaveBeenCalledTimes(2)
     expect(upgrader.reinstall).toHaveBeenCalledWith([choice('a')])
@@ -150,11 +163,12 @@ describe('VerifiedUpgrade', () => {
       if (choices.some(({ name }) => name === 'b')) throw new Error('install exited 1')
       for (const { name } of choices) installed.add(name)
       writeFileSync(manifest, `after ${[...installed].join(',')}`)
+      return choices
     })
 
     const result = await verified().run([choice('a'), choice('b')])
 
-    expect(result).toEqual({ kept: ['a'], reverted: ['b'] })
+    expect(result).toEqual({ kept: ['a'], reverted: ['b'], written: [choice('a')] })
     expect(readFileSync(manifest, 'utf-8')).toBe('after a')
     expect(
       log.mock.calls.some(([line]) =>

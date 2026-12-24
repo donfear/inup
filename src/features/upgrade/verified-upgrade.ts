@@ -18,6 +18,8 @@ export interface VerifyResult {
   kept: string[]
   /** Packages whose upgrade failed the command (or its install), put back as they were. */
   reverted: string[]
+  /** The choices of the kept packages that were written. */
+  written: PackageUpgradeChoice[]
 }
 
 /** Each file an upgrade can write, with its contents before it (null: it did not exist). */
@@ -54,35 +56,45 @@ export class VerifiedUpgrade {
     }
 
     const byName = groupByName(choices)
-    if (await this.tryUpgrade(choices, 'with every upgrade')) {
-      return this.report({ kept: [...byName.keys()], reverted: [] })
-    }
+    const all = await this.tryUpgrade(choices, 'with every upgrade')
+    if (all) return this.report({ kept: [...byName.keys()], reverted: [], written: all })
     // With a single package, the round that just failed was already its own.
     if (byName.size === 1) {
-      return this.report({ kept: [], reverted: [...byName.keys()] })
+      return this.report({ kept: [], reverted: [...byName.keys()], written: [] })
     }
 
     this.log(chalk.yellow('\nRetrying one package at a time to find the upgrades that break it.'))
-    const result: VerifyResult = { kept: [], reverted: [] }
+    const result: VerifyResult = { kept: [], reverted: [], written: [] }
     for (const [name, group] of byName) {
-      if (await this.tryUpgrade(group, `with ${name} upgraded`)) result.kept.push(name)
-      else result.reverted.push(name)
+      const written = await this.tryUpgrade(group, `with ${name} upgraded`)
+      if (written) {
+        result.kept.push(name)
+        result.written.push(...written)
+      } else {
+        result.reverted.push(name)
+      }
     }
     return this.report(result)
   }
 
-  /** Upgrade and run the command. When either fails, put the files back and install again. */
-  private async tryUpgrade(choices: PackageUpgradeChoice[], label: string): Promise<boolean> {
+  /**
+   * Upgrade and run the command. Returns what was written, or null when either failed and the
+   * files were put back and installed again.
+   */
+  private async tryUpgrade(
+    choices: PackageUpgradeChoice[],
+    label: string
+  ): Promise<PackageUpgradeChoice[] | null> {
     const before = this.snapshot(choices)
     try {
-      await this.upgrader.upgradePackages(choices)
-      if (this.passes(label)) return true
+      const written = await this.upgrader.upgradePackages(choices)
+      if (this.passes(label)) return written
     } catch (error) {
       this.log(chalk.yellow(`Upgrade failed ${label}: ${(error as Error).message}`))
     }
     this.restore(before)
     await this.upgrader.reinstall(choices)
-    return false
+    return null
   }
 
   private passes(label: string): boolean {

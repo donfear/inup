@@ -155,13 +155,11 @@ export class HeadlessRunner {
       if (options.json) {
         // From the outdated set found before --apply: the report describes what this run addressed,
         // marking what --apply held back or --verify put back. stdout is reserved for it alone.
-        const report = buildHeadlessReport(
-          packages,
-          outdated,
-          audit ? vulnerabilities : null,
-          cooldownResult,
-          unaudited
-        )
+        const report = buildHeadlessReport(packages, outdated, audit ? vulnerabilities : null, {
+          cooldown: cooldownResult,
+          unaudited,
+          unreadable: this.detector.getUnreadableManifests(),
+        })
         console.log(JSON.stringify(report, null, 2))
       } else if (!options.apply) {
         console.log(renderPlainReport(outdated, vulnerabilities, packages))
@@ -235,13 +233,14 @@ export class HeadlessRunner {
     })
     const command = this.options?.verify
     if (!command) {
-      await upgrader.upgradePackages([...choices.values()])
+      markApplied(choices, await upgrader.upgradePackages([...choices.values()]))
       return
     }
 
     const cwd = this.options?.cwd ?? process.cwd()
     const verified = new VerifiedUpgrade(upgrader, { command, cwd, quiet: json })
-    const { reverted } = await verified.run([...choices.values()])
+    const { reverted, written } = await verified.run([...choices.values()])
+    markApplied(choices, written)
     // So the report never lists an upgrade --verify put back as applied.
     for (const [pkg, choice] of choices) {
       if (reverted.includes(choice.name)) pkg.revertedByVerify = command
@@ -341,5 +340,16 @@ export class HeadlessRunner {
     // minor: in-range bump only; major-only updates are skipped.
     if (!pkg.hasRangeUpdate) return null
     return pkg.rangeVersion || null
+  }
+}
+
+/** Stamp each package whose choice was written with the specifier it now has. */
+function markApplied(
+  choices: Map<PackageInfo, PackageUpgradeChoice>,
+  written: PackageUpgradeChoice[]
+): void {
+  const applied = new Set(written)
+  for (const [pkg, choice] of choices) {
+    if (applied.has(choice)) pkg.applied = choice.targetVersion
   }
 }

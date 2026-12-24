@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   scanResult: vi.fn(),
   getCooldownDiagnostics: vi.fn(() => null),
+  getUnreadableManifests: vi.fn(() => []),
   streamOutdatedPackages: vi.fn(),
   getOutdatedPackagesOnly: vi.fn(),
   hasPackageJson: vi.fn(),
   fetchVulnerabilities: vi.fn(),
-  upgradePackages: vi.fn(),
+  upgradePackages: vi.fn(async (choices: unknown[]) => choices),
   upgraderCtor: vi.fn(),
   verifiedCtor: vi.fn(),
   verifiedRun: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('../../../../src/features/upgrade/package-detector', () => ({
     getOutdatedPackagesOnly = mocks.getOutdatedPackagesOnly
     hasPackageJson = mocks.hasPackageJson
     getCooldownDiagnostics = mocks.getCooldownDiagnostics
+    getUnreadableManifests = mocks.getUnreadableManifests
   },
 }))
 
@@ -195,6 +197,8 @@ describe('HeadlessRunner.run', () => {
       heldByCooldown: 0,
       failed: 0,
       auditFailed: 0,
+      unreadable: 0,
+      applied: 0,
     })
     expect(report.outdated).toHaveLength(1)
     expect(report.outdated[0].name).toBe('axios')
@@ -755,7 +759,7 @@ describe('HeadlessRunner.run', () => {
   describe('--apply', () => {
     it('with a verify command, hands the choices to the verified upgrade instead', async () => {
       mocks.scanResult.mockResolvedValue([OUTDATED])
-      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: [] })
+      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: [], written: [] })
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
       await new HeadlessRunner({ cwd: '/repo', verify: 'npm test' }).run({
@@ -777,7 +781,7 @@ describe('HeadlessRunner.run', () => {
 
     it('runs the verify command in the current directory when none is given', async () => {
       mocks.scanResult.mockResolvedValue([OUTDATED])
-      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: [] })
+      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: [], written: [] })
 
       await new HeadlessRunner({ verify: 'npm test' }).run({ apply: true })
 
@@ -795,7 +799,11 @@ describe('HeadlessRunner.run', () => {
         { ...LODASH_DEP },
         { ...LODASH_PEER },
       ])
-      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: ['lodash-ish', 'lodash'] })
+      mocks.verifiedRun.mockImplementation(async (choices: { name: string }[]) => ({
+        kept: ['axios'],
+        reverted: ['lodash-ish', 'lodash'],
+        written: choices.filter(({ name }) => name === 'axios'),
+      }))
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
       await new HeadlessRunner({ cwd: '/repo', verify: 'npm test' }).run({
@@ -812,6 +820,32 @@ describe('HeadlessRunner.run', () => {
         ['lodash', 'dependencies', 'npm test'],
         ['lodash', 'peerDependencies', undefined],
       ])
+      // Only what stayed written counts as applied.
+      expect(report.outdated.map((e: any) => e.applied)).toEqual([
+        '^0.27.2',
+        undefined,
+        undefined,
+        undefined,
+      ])
+      expect(report.summary.applied).toBe(1)
+      logSpy.mockRestore()
+    })
+
+    it('says which specifier it wrote for each entry, and nothing for the ones it left', async () => {
+      mocks.scanResult.mockResolvedValue([{ ...OUTDATED }, { ...MAJOR_ONLY }, { ...MINOR_ONLY }])
+      // The last entry was gone from its file by the time inup wrote it.
+      mocks.upgradePackages.mockImplementationOnce(async (choices: unknown[]) => [choices[0]])
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+      await new HeadlessRunner({ cwd: '/repo' }).run({ apply: true, json: true })
+
+      const report = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))
+      expect(report.outdated.map((e: any) => [e.name, e.applied])).toEqual([
+        ['axios', '^0.27.2'],
+        ['chalk', undefined],
+        ['lodash-ish', undefined],
+      ])
+      expect(report.summary.applied).toBe(1)
       logSpy.mockRestore()
     })
 
