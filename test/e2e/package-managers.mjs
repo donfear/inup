@@ -101,7 +101,8 @@ async function testManager(name, root, tarball) {
 
   try {
     const packed = project('packed', { 'package.json': manifest({ name: 'packed' }) })
-    await sh(packed, `${pm.add} "${tarball}"`)
+    // Relative: `yarn add` takes C:\… for the name of a package.
+    await sh(packed, `${pm.add} ../${tarball}`)
     const { version } = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf-8'))
     const started = await sh(packed, `${pm.inup} --version`)
     check(started.endsWith(version), `the packed inup starts (${started})`)
@@ -175,7 +176,7 @@ try {
   const { stdout } = await run(`npm pack --ignore-scripts --silent --pack-destination "${root}"`, {
     cwd: REPO,
   })
-  const tarball = join(root, stdout.trim().split('\n').at(-1))
+  const tarball = stdout.trim().split('\n').at(-1)
   const results = await Promise.all(names.map((name) => testManager(name, root, tarball)))
   for (const { name, log, error } of results) {
     console.log(`\n${name}: ${error ? 'FAILED' : 'passed'}`)
