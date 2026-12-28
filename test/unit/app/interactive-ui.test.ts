@@ -481,6 +481,12 @@ describe('InteractiveUI refresh plumbing', () => {
       expect(audit.prefetch).toHaveBeenCalledExactlyOnceWith(declared)
     })
 
+    it('passes on what the audit found about them', async () => {
+      const ui = new InteractiveUI(npmInfo, { audit: false })
+      ui.prefetchSecurityAudit(declared)
+      expect(await ui.getDeclaredAudit()).toBeNull()
+    })
+
     it('holds a prefetch made before the picker opens and sends it ahead of the queued rows', () => {
       const ui = new InteractiveUI(npmInfo)
       const audit = spyOnAudit(ui)
