@@ -2,9 +2,10 @@
 //
 //   pnpm build && node test/e2e/package-managers.mjs [npm|pnpm|yarn|bun ...]
 //
-// For each package manager: install the packed inup and start it, then upgrade a single package
-// and a workspace. An upgrade counts only when package.json has the new range, the package
-// manager accepts the lockfile as it is, and Node loads the new version.
+// For each package manager: install the packed inup and start it, then upgrade a single package,
+// a workspace, and a project that lies in the workspace without being listed there. An upgrade
+// counts only when package.json has the new range, the package manager accepts the lockfile as it
+// is, and Node loads the new version.
 //
 // Yarn must be Corepack's (`corepack enable`): the checks are for Yarn 4, not Yarn 1.
 import { exec } from 'node:child_process'
@@ -157,6 +158,19 @@ async function testManager(name, root, tarball) {
       check(isNew(b), `member b is upgraded from the root (${b})`)
     }
     await checkInstall(workspace, ['packages/a', 'packages/b'])
+
+    // In a folder of the workspace that it doesn't list, a project is installed by itself.
+    const own = project('workspace/examples/own', {
+      'package.json': manifest({ name: 'own', dependencies: { semver: OLD } }),
+    })
+    const lockfile = readFileSync(join(workspace, pm.lockfile), 'utf-8')
+    await upgrade(workspace)
+    const nested = rangeIn(own, 'package.json', 'dependencies')
+    check(isNew(nested), `a project that the workspace does not list is upgraded (${nested})`)
+    check(readFileSync(join(own, pm.lockfile), 'utf-8').includes('semver'), 'it has its lockfile')
+    const isUntouched = readFileSync(join(workspace, pm.lockfile), 'utf-8') === lockfile
+    check(isUntouched, 'the lockfile of the workspace stays as it is')
+    await checkInstall(own, ['.'])
     return { name, log }
   } catch (error) {
     return { name, log: [...log, error.stdout ?? '', error.stderr ?? ''], error }

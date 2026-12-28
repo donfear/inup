@@ -1,0 +1,453 @@
+import { spawn } from 'node:child_process'
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, dirname, join, relative } from 'node:path'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { bundleCli } from '../../scripts/build-cli.mjs'
+import { isolatedEnv } from '../helpers/isolate-npm-config'
+import { startRegistry } from '../helpers/local-registry.mjs'
+
+/**
+ * Which projects the built CLI writes, and where it starts which package manager. The package
+ * managers are programs that write down how they were called and leave a lockfile.
+ */
+
+const PACKAGE_MANAGERS = ['npm', 'yarn', 'pnpm', 'bun']
+
+const PROGRAM = `
+const { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } = require('node:fs')
+const [name, ...args] = process.argv.slice(2)
+if (args[0] === '--version') process.exit(0)
+if (args[0] === 'ls') {
+  console.log(JSON.stringify({ dependencies: { left: { version: '1.0.0' } } }))
+  process.exit(0)
+}
+const call = [[name, ...args].join(' '), realpathSync.native('.')]
+appendFileSync(process.env.CALLS, JSON.stringify(call) + '\\n')
+if (process.env.FAILS === name) process.exit(3)
+if (args.includes('-g')) process.exit(0)
+const files = { npm: 'package-lock.json', yarn: 'yarn.lock', pnpm: 'pnpm-lock.yaml', bun: 'bun.lock' }
+const file = existsSync('bun.lockb') ? 'bun.lockb' : files[name]
+writeFileSync(file, 'written by ' + name + ' for ' + readFileSync('package.json', 'utf8'))
+`
+
+let cli = ''
+let outdir = ''
+let registry: Awaited<ReturnType<typeof startRegistry>>
+/** Holds the repository, a sibling of it, the package managers and the home folder. */
+let base = ''
+let repo = ''
+
+const manifest = (more: object = {}, version = '^1.0.0') =>
+  `${JSON.stringify({ ...more, dependencies: { left: version } }, null, 2)}\n`
+const members = (...globs: string[]) => manifest({ workspaces: globs })
+
+function write(path: string, content: string | Buffer): void {
+  const file = join(repo, path)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, content)
+}
+
+function writeAll(files: Record<string, string | Buffer>): void {
+  for (const [path, content] of Object.entries(files)) write(path, content)
+}
+
+/** Every file below the repository with its bytes, without following links. */
+function contents(folder = repo): Record<string, string> {
+  const files = readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+  return Object.fromEntries(
+    files.map((file) => [slashed(relative(folder, file)), readFileSync(file, 'latin1')])
+  )
+}
+
+const slashed = (path: string) => path.replaceAll('\\', '/')
+const read = (path: string) => readFileSync(join(repo, path), 'utf8')
+
+interface Run {
+  cwd?: string
+  /** The package manager whose install fails. */
+  fails?: string
+  /** The package managers that are not on this machine. */
+  missing?: string[]
+}
+
+interface Result {
+  code: number | null
+  stdout: string
+  stderr: string
+  /** `<command> in <folder of the repository>`, in the order they ran. */
+  installs: string[]
+}
+
+async function inup(args: string[], { cwd = '', fails = '', missing = [] }: Run = {}) {
+  const calls = join(base, 'calls')
+  writeFileSync(calls, '')
+  for (const name of missing) {
+    for (const file of [name, `${name}.cmd`]) rmSync(join(base, 'bin', file), { force: true })
+  }
+  const systemPath = process.platform === 'win32' ? String(process.env.PATH) : '/usr/bin:/bin'
+  const env = {
+    ...process.env,
+    ...isolatedEnv(base),
+    USERPROFILE: join(base, 'home'),
+    XDG_CACHE_HOME: base,
+    XDG_CONFIG_HOME: base,
+    LOCALAPPDATA: base,
+    APPDATA: base,
+    NO_COLOR: '1',
+    CI: '1',
+    CALLS: calls,
+    FAILS: fails,
+    PATH: [join(base, 'bin'), systemPath].join(delimiter),
+  }
+  const child = spawn(process.execPath, [cli, '--no-native', ...args], {
+    cwd: join(repo, cwd),
+    // Without the variables that are not set: Windows knows no difference between Path and PATH.
+    env: Object.fromEntries(
+      Object.entries(env).filter(([name, value]) => value !== undefined && name !== 'Path')
+    ),
+  })
+  const result: Result = { code: null, stdout: '', stderr: '', installs: [] }
+  child.stdout.setEncoding('utf8').on('data', (text) => {
+    result.stdout += text
+  })
+  child.stderr.setEncoding('utf8').on('data', (text) => {
+    result.stderr += text
+  })
+  result.code = await new Promise((done, fail) => child.on('error', fail).on('close', done))
+  result.installs = readFileSync(calls, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [command, folder] = JSON.parse(line)
+      return `${command} in ${slashed(relative(repo, folder)) || '.'}`
+    })
+  return result
+}
+
+beforeAll(async () => {
+  outdir = mkdtempSync(join(tmpdir(), 'inup-places-cli-'))
+  cli = await bundleCli({ outdir })
+  registry = await startRegistry({
+    left: { '1.0.0': 900, '1.1.0': 800 },
+    right: { '1.0.0': 900, '1.1.0': 800 },
+  })
+}, 60_000)
+
+afterAll(async () => {
+  await registry.close()
+  rmSync(outdir, { recursive: true, force: true })
+})
+
+beforeEach(() => {
+  base = realpathSync.native(mkdtempSync(join(tmpdir(), 'inup-places-run-')))
+  repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  mkdirSync(join(base, 'home'))
+  writeFileSync(join(base, 'home', '.npmrc'), `registry=${registry.url}\n`)
+  mkdirSync(join(base, 'bin'))
+  const program = join(base, 'bin', 'program.js')
+  writeFileSync(program, PROGRAM)
+  for (const name of PACKAGE_MANAGERS) {
+    const file = join(base, 'bin', name)
+    writeFileSync(file, `#!/bin/sh\nexec "${process.execPath}" "${program}" ${name} "$@"\n`)
+    chmodSync(file, 0o755)
+    writeFileSync(`${file}.cmd`, `@"${process.execPath}" "${program}" ${name} %*\r\n`)
+  }
+})
+
+afterEach(() => {
+  rmSync(base, { recursive: true, force: true })
+})
+
+/** An npm project at the root and one of each other kind in examples/, listed by nobody. */
+const EXAMPLES = {
+  'package.json': manifest(),
+  'package-lock.json': '{}',
+  'examples/a-yarn/package.json': manifest(),
+  'examples/a-yarn/yarn.lock': '# yarn lockfile v1\n',
+  'examples/b-pnpm/package.json': manifest(),
+  'examples/b-pnpm/pnpm-lock.yaml': "lockfileVersion: '9.0'\r\n",
+  'examples/c-bun/package.json': manifest(),
+  'examples/c-bun/bun.lockb': Buffer.from([0x23, 0xff, 0x00, 0xfe, 0x0a]),
+  'examples/d-field/package.json': manifest({ packageManager: 'pnpm@10.0.0' }),
+}
+
+describe('inup --apply installs', { timeout: 60_000 }, () => {
+  it('each project of its own with its own package manager', async () => {
+    writeAll(EXAMPLES)
+    const before = Object.keys(contents())
+    const { code, installs } = await inup(['--apply'])
+
+    expect(installs).toEqual([
+      'npm install in .',
+      'yarn install --no-immutable in examples/a-yarn',
+      'pnpm install --no-frozen-lockfile in examples/b-pnpm',
+      'bun install in examples/c-bun',
+      'pnpm install --no-frozen-lockfile in examples/d-field',
+    ])
+    expect(code).toBe(0)
+    // No lockfile of another package manager appears beside the ones that are there.
+    expect(Object.keys(contents()).sort()).toEqual(
+      [...before, 'examples/d-field/pnpm-lock.yaml'].sort()
+    )
+    expect(read('examples/a-yarn/yarn.lock')).toContain('^1.1.0')
+  })
+
+  it('every project with the one of --package-manager', async () => {
+    writeAll(EXAMPLES)
+    const { installs } = await inup(['--apply', '--package-manager', 'yarn'])
+    expect(installs).toEqual(
+      ['.', 'a-yarn', 'b-pnpm', 'c-bun', 'd-field'].map(
+        (name) => `yarn install --no-immutable in ${name === '.' ? name : `examples/${name}`}`
+      )
+    )
+  })
+
+  it('members once at the root, whatever lockfile is left in them', async () => {
+    writeAll({
+      'package.json': members('packages/*'),
+      'package-lock.json': '{}',
+      'packages/a/package.json': manifest(),
+      'packages/a/yarn.lock': '# yarn lockfile v1\n',
+      'packages/b/package.json': manifest(),
+      'packages/b/package-lock.json': '{}',
+    })
+    const { code, installs } = await inup(['--apply'])
+    expect(installs).toEqual(['npm install in .'])
+    expect(code).toBe(0)
+    expect(read('packages/a/yarn.lock')).toBe('# yarn lockfile v1\n')
+    expect(read('packages/b/package-lock.json')).toBe('{}')
+  })
+
+  it('a project that the workspace around it does not list in its own folder', async () => {
+    writeAll({
+      'package.json': members('packages/*'),
+      'package-lock.json': '{}',
+      'packages/a/package.json': manifest(),
+      'tools/x/package.json': manifest(),
+    })
+    const { installs } = await inup(['--apply'])
+    expect(installs).toEqual(['npm install in .', 'npm install in tools/x'])
+  })
+
+  it('one below a pnpm workspace so that pnpm does not take the workspace for it', async () => {
+    writeAll({
+      'package.json': manifest(),
+      'pnpm-workspace.yaml': 'packages: [packages/*]\n',
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'packages/a/package.json': manifest(),
+      'examples/x/package.json': manifest(),
+      'examples/x/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    })
+    const { installs } = await inup(['--apply'])
+    expect(installs).toEqual([
+      'pnpm install --no-frozen-lockfile in .',
+      'pnpm install --no-frozen-lockfile --ignore-workspace in examples/x',
+    ])
+  })
+
+  it('a pnpm workspace without a lockfile with pnpm', async () => {
+    writeAll({
+      'package.json': '{}',
+      'pnpm-workspace.yaml': 'packages: [packages/*]\n',
+      'packages/a/package.json': manifest(),
+    })
+    const { installs, stderr } = await inup(['--apply'])
+    expect(installs).toEqual(['pnpm install --no-frozen-lockfile in .'])
+    expect(stderr).not.toContain('No package manager detected')
+  })
+
+  it.each([
+    { name: 'a member', dir: 'packages/a', installs: ['npm install in .'] },
+    {
+      name: 'a project of its own',
+      dir: 'examples/x',
+      installs: ['yarn install --no-immutable in examples/x'],
+    },
+  ])('$name that --dir names, or inup is started in', async ({ dir, installs }) => {
+    writeAll({
+      'package.json': members('packages/*'),
+      'package-lock.json': '{}',
+      'packages/a/package.json': manifest(),
+      'packages/a/yarn.lock': '# yarn lockfile v1\n',
+      'examples/x/package.json': manifest(),
+      'examples/x/yarn.lock': '# yarn lockfile v1\n',
+    })
+    const before = contents()
+    const named = await inup(['--apply', '--dir', dir])
+    expect(named.installs).toEqual(installs)
+
+    writeAll(before)
+    const started = await inup(['--apply'], { cwd: dir })
+    expect(started.installs).toEqual(installs)
+    // The other two manifests are not part of the run.
+    expect(contents()).toMatchObject({ 'package.json': before['package.json'] })
+  })
+
+  it('global packages with one command, and nothing in the project', async () => {
+    writeAll(EXAMPLES)
+    const before = contents()
+    const { code, installs } = await inup(['-g', '--apply', '--package-manager', 'npm'])
+    expect(installs).toHaveLength(1)
+    expect(installs[0]).toMatch(/^npm install -g left@1\.1\.0 in \.\./)
+    expect(code).toBe(0)
+    expect(contents()).toEqual(before)
+  })
+
+  it('nothing where Yarn would refuse to, and says so', async () => {
+    writeAll({
+      'package.json': members('packages/*'),
+      'yarn.lock': '__metadata:\n  version: 8\n',
+      'packages/a/package.json': manifest(),
+      'tools/x/package.json': manifest(),
+    })
+    const { code, installs, stdout } = await inup(['--apply'])
+    expect(installs).toEqual(['yarn install --no-immutable in .'])
+    expect(stdout).toContain(`No install in ${join(repo, 'tools', 'x')}: no workspace lists it`)
+    expect(read('tools/x/package.json')).toContain('^1.1.0')
+    expect(code).toBe(0)
+  })
+})
+
+describe('an install that fails', { timeout: 60_000 }, () => {
+  it('is named with the command and the folder to run it in, and the others still run', async () => {
+    writeAll(EXAMPLES)
+    const { code, installs, stderr } = await inup(['--apply'], { fails: 'yarn', missing: ['bun'] })
+    expect(installs).toHaveLength(4)
+    expect(code).toBe(2)
+    const folder = (name: string) => join(repo, 'examples', name)
+    expect(stderr).toContain(
+      [
+        'Run `yarn install --no-immutable` in:',
+        `  ${folder('a-yarn')} (yarn install --no-immutable exited with code 3)`,
+        'Run `bun install` in:',
+        `  ${folder('c-bun')} (bun is not installed)`,
+      ].join('\n')
+    )
+  })
+})
+
+describe('--verify that fails', { timeout: 60_000 }, () => {
+  it('puts back each lockfile as it was, and takes away the ones it added', async () => {
+    writeAll(EXAMPLES)
+    write(
+      'check.js',
+      `const { readFileSync } = require('node:fs')
+      const names = ['.', 'examples/a-yarn', 'examples/b-pnpm', 'examples/c-bun', 'examples/d-field']
+      const isNew = (name) => readFileSync(name + '/package.json', 'utf8').includes('1.1.0')
+      if (names.some(isNew)) process.exit(1)`
+    )
+    const before = contents()
+    const { code, stderr, installs } = await inup([
+      '--apply',
+      '--verify',
+      `"${process.execPath}" check.js`,
+    ])
+    expect({ code, stderr }).toEqual({ code: 0, stderr: expect.any(String) })
+    expect(installs).toHaveLength(10)
+    expect(contents()).toEqual(before)
+  })
+})
+
+describe('a version that pnpm holds with a patch', { timeout: 60_000 }, () => {
+  it('is held in the workspace that has the patch, not in a project that only lies in it', async () => {
+    writeAll({
+      'package.json': '{}',
+      'pnpm-workspace.yaml':
+        'packages: [packages/*]\npatchedDependencies:\n  left@1.0.0: patches/left.patch\n',
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'packages/a/package.json': manifest(),
+      'examples/x/package.json': manifest(),
+    })
+    const { installs } = await inup(['--apply'])
+    expect(installs).toEqual(['pnpm install --no-frozen-lockfile --ignore-workspace in examples/x'])
+    expect(read('packages/a/package.json')).toBe(manifest())
+    expect(read('examples/x/package.json')).toBe(manifest({}, '^1.1.0'))
+  })
+})
+
+describe('links', { timeout: 60_000 }, () => {
+  const link = (target: string, path: string, type: 'junction' | 'file' = 'junction') => {
+    mkdirSync(dirname(join(repo, path)), { recursive: true })
+    symlinkSync(target, join(repo, path), type)
+  }
+  // Windows lets only administrators link files.
+  const canLinkFiles = process.platform !== 'win32'
+
+  it('that lead out of the repository are neither followed nor written, and are named', async () => {
+    const sibling = join(base, 'sibling')
+    cpSync(repo, sibling, { recursive: true })
+    writeFileSync(join(sibling, 'package.json'), manifest())
+    writeFileSync(join(sibling, 'package-lock.json'), '{}')
+    mkdirSync(join(base, 'photos'))
+    writeAll({ 'package.json': manifest(), 'package-lock.json': '{}', 'app/readme.md': '' })
+    link(sibling, 'linked')
+    link(join(base, 'photos'), 'photos')
+    if (canLinkFiles) link(join(sibling, 'package.json'), 'app/package.json', 'file')
+
+    const before = contents(sibling)
+    const { code, installs, stdout, stderr } = await inup(['--apply', '--json'])
+    expect(contents(sibling)).toEqual(before)
+    expect(installs).toEqual(['npm install in .'])
+    expect(code).toBe(0)
+    const named = canLinkFiles ? 'app/package.json, linked' : 'linked'
+    expect(stderr.split('\n').filter((line) => line.includes('link'))).toEqual([
+      `⚠️  Not checked, because the link leads out of ${repo}: ${named}`,
+    ])
+    expect(JSON.parse(stdout).outdated).toHaveLength(1)
+  })
+
+  it('that stay inside work, and a package counts once', async () => {
+    writeAll({
+      'package.json': members('packages/*'),
+      'package-lock.json': '{}',
+      'packages/a/package.json': manifest(),
+      'sources/b/package.json': manifest(),
+    })
+    link(join(repo, 'packages', 'a'), 'apps/web/shared')
+    link(join(repo, 'sources'), 'all')
+    link(repo, 'packages/a/parent')
+    if (canLinkFiles) link(join(repo, 'sources', 'b', 'package.json'), 'other/package.json', 'file')
+
+    const { stdout, stderr } = await inup(['--json'])
+    const found = JSON.parse(stdout).outdated.map((entry: { packageJsonPath: string }) =>
+      slashed(relative(repo, entry.packageJsonPath))
+    )
+    expect(found.sort()).toEqual([
+      'package.json',
+      'packages/a/package.json',
+      'sources/b/package.json',
+    ])
+    expect(stderr).not.toContain('Not checked')
+  })
+
+  it('to the repository itself are a way in', async () => {
+    writeAll({
+      'package.json': members('packages/*'),
+      'package-lock.json': '{}',
+      'packages/a/package.json': manifest(),
+    })
+    symlinkSync(repo, join(base, 'shortcut'), 'junction')
+    const { code, installs, stderr } = await inup(['--apply', '--dir', join(base, 'shortcut')])
+    expect(installs).toEqual(['npm install in .'])
+    expect(read('packages/a/package.json')).toBe(manifest({}, '^1.1.0'))
+    expect(stderr).not.toContain('Not checked')
+    expect(code).toBe(0)
+    expect(existsSync(join(repo, 'packages', 'a', 'package-lock.json'))).toBe(false)
+  })
+})
