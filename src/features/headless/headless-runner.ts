@@ -26,7 +26,9 @@ import {
   failedLookupNames,
   type HeadlessRunFindings,
   heldFixNotices,
+  renderNothingUpgraded,
   renderPlainReport,
+  upToFive,
 } from './report'
 import type { ApplyTarget, HeadlessOptions } from './types'
 import { upgradePaths } from './upgrade-paths'
@@ -146,10 +148,9 @@ export class HeadlessRunner {
       // this an expired registry token or an outage would read as a clean run.
       const failed = failedLookupNames(packages)
       if (failed.length > 0) {
-        const more = failed.length > 5 ? ` (+${failed.length - 5} more)` : ''
         console.error(
           chalk.yellow(
-            `Warning: ${failed.length} package(s) could not be checked — the registry lookup failed: ${failed.slice(0, 5).join(', ')}${more}`
+            `Warning: ${failed.length} package(s) could not be checked — the registry lookup failed: ${upToFive(failed)}`
           )
         )
       }
@@ -205,7 +206,7 @@ export class HeadlessRunner {
       } else if (plain) {
         console.log(renderPlainReport(outdated, vulnerabilities, packages, findings))
         if (options.apply && outdated.length > 0) {
-          console.log(`Nothing was upgraded: --target ${target} leaves these as they are.`)
+          console.log(`\n${renderNothingUpgraded(outdated, target)}`)
         }
       }
 
@@ -474,10 +475,9 @@ async function auditDeclared(
 function warnAboutFailedAudit(what: string, failures: AuditFailure[]): void {
   for (const { registry, packages, message } of failures) {
     const names = [...new Set(packages.map((pkg) => pkg.name))]
-    const more = names.length > 5 ? ` (+${names.length - 5} more)` : ''
     console.error(
       chalk.yellow(
-        `Warning: ${what}${registry ? ` at ${registry}` : ''} — ${message}. ${names.length} package(s) not audited: ${names.slice(0, 5).join(', ')}${more}`
+        `Warning: ${what}${registry ? ` at ${registry}` : ''} — ${message}. ${names.length} package(s) not audited: ${upToFive(names)}`
       )
     )
   }

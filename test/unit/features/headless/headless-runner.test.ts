@@ -1085,14 +1085,15 @@ describe('HeadlessRunner.run', () => {
       )
       const majorOnly = await printedBy([MAJOR_ONLY, UP_TO_DATE])
       expect(majorOnly).toContain(MAJOR_ONLY.name)
-      expect(majorOnly).toMatch(
-        /\nNothing was upgraded: --target minor leaves these as they are\.$/
-      )
-      expect(await printedBy([MINOR_ONLY], { target: 'patch' })).toContain('--target patch leaves')
+      expect(majorOnly).toMatch(/\n\nNothing was upgraded:\n {2}outside --target minor: chalk$/)
+      expect(await printedBy([MINOR_ONLY], { target: 'patch' })).toContain('outside --target patch')
 
       expect(mocks.upgradePackages).not.toHaveBeenCalled()
-      // With --json, stdout is the report alone.
+      // With --json or --agent, stdout is the report alone.
       expect(JSON.parse(await printedBy([MAJOR_ONLY], { json: true })).outdated).toHaveLength(1)
+      const forAgent = await printedBy([MAJOR_ONLY], { agent: true })
+      expect(forAgent).toMatch(/^# inup report\n/)
+      expect(forAgent).not.toContain('Nothing was upgraded')
       logSpy.mockRestore()
     })
 

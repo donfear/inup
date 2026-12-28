@@ -30,6 +30,76 @@ describe('a scripted run of the built CLI', () => {
   const start = (manifest: Record<string, unknown>, files: Record<string, unknown> = {}) =>
     project.reset({ 'package.json': { name: 'root', ...manifest }, ...files })
 
+  describe('--apply with nothing to write', () => {
+    it(
+      'names what is left and what keeps each from being upgraded',
+      async () => {
+        start(
+          {
+            packageManager: 'pnpm@10.0.0',
+            dependencies: { major: '^1.0.0', patched: '^1.0.0', fresh: '^1.0.0', same: '^1.0.0' },
+            peerDependencies: { host: '^1.0.0' },
+          },
+          {
+            'pnpm-workspace.yaml':
+              "patchedDependencies:\n  patched@1.0.0: 'patches/patched.patch'\n",
+          }
+        )
+        const before = project.read('package.json')
+        const args = ['--apply', '--minimum-release-age', '1440']
+        const { stdout, stderr, exitCode } = await project.inup(args)
+        expect(exitCode).toBe(0)
+        // Last, below the list of what the cooldown holds back, which is another reason.
+        expect(stdout).toMatch(/\nHeld by release-age cooldown \(1\):\n {2}fresh {2}1\.1\.0 /)
+        expect(stdout.split('\n\n').at(-1)).toBe(
+          [
+            'Nothing was upgraded:',
+            '  a peer range, which --apply never writes: host',
+            '  outside --target minor: major',
+            '  tied to its version by a pnpm patch: patched',
+            '',
+          ].join('\n')
+        )
+        expect(stderr).toContain('patched (patch patched@1.0.0)')
+        expect(project.read('package.json')).toBe(before)
+      },
+      SLOW
+    )
+
+    it(
+      'blames --target only for what it leaves out',
+      async () => {
+        start({ peerDependencies: { host: '^1.0.0' } })
+        const peer = await project.inup(['--apply'])
+        expect(peer.stdout).toContain('\n\nNothing was upgraded:\n  a peer range')
+        expect(peer.stdout).not.toContain('--target')
+
+        start({ dependencies: { host: '^1.0.0' } })
+        const patch = await project.inup(['--apply', '--target', 'patch'])
+        expect(patch.stdout).toContain('Nothing was upgraded:\n  outside --target patch: host\n')
+
+        start({ dependencies: { same: '^1.0.0' } })
+        const { stdout } = await project.inup(['--apply'])
+        expect(stdout).toBe('All dependencies are up to date — no upgrades needed.\n')
+      },
+      SLOW
+    )
+
+    it(
+      'keeps the report for an agent, or a script, alone on stdout',
+      async () => {
+        start({ dependencies: { major: '^1.0.0' } })
+        const { stdout } = await project.inup(['--apply', '--agent'])
+        expect(stdout).toMatch(/^# inup report\n\nNothing was written\.\n/)
+        expect(stdout).not.toMatch(/Nothing was upgraded|package\(s\) outdated/)
+
+        const json = await project.inup(['--apply', '--json'])
+        expect(JSON.parse(json.stdout).summary).toMatchObject({ outdated: 1, applied: 0 })
+      },
+      SLOW
+    )
+  })
+
   describe('with a value of the wrong type in the config file', () => {
     it(
       'names the key and the value, and goes on without it',

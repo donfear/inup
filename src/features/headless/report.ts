@@ -15,6 +15,7 @@ import {
 import type { ReleaseHistory } from '../changelog'
 import type { UnreadableManifest } from '../upgrade'
 import {
+  type ApplyTarget,
   HEADLESS_SCHEMA_VERSION,
   type HeadlessCooldownHold,
   type HeadlessCooldownStatus,
@@ -25,6 +26,12 @@ import {
 } from './types'
 
 type VulnerabilityMap = Map<PackageInfo, HeadlessVulnerability>
+
+/** The first five of a list and a count of the rest, for a line that names packages. */
+export function upToFive(names: string[]): string {
+  const more = names.length > 5 ? ` (+${names.length - 5} more)` : ''
+  return `${names.slice(0, 5).join(', ')}${more}`
+}
 
 /** Unique names of the packages whose registry lookup failed, in scan order. */
 export function failedLookupNames(all: PackageInfo[]): string[] {
@@ -289,12 +296,26 @@ export function renderPlainReport(
     blocks.push([`${unaudited.size} package(s) were not checked for known vulnerabilities.`])
   }
   if (ignored.length > 0) {
-    const more = ignored.length > 5 ? ` (+${ignored.length - 5} more)` : ''
     blocks.push([
-      `${ignored.length} package(s) were not checked, because the config ignores them: ${ignored.slice(0, 5).join(', ')}${more}.`,
+      `${ignored.length} package(s) were not checked, because the config ignores them: ${upToFive(ignored)}.`,
     ])
   }
   return blocks.map((lines) => lines.join('\n')).join('\n\n')
+}
+
+/** What keeps each outdated package as it is, for an --apply that had nothing to write. */
+export function renderNothingUpgraded(outdated: PackageInfo[], target: ApplyTarget): string {
+  const reasons = new Map<string, Set<string>>()
+  for (const { name, type, heldByPatch } of outdated) {
+    const byPatch = heldByPatch
+      ? 'tied to its version by a pnpm patch'
+      : `outside --target ${target}`
+    const reason =
+      type === 'peerDependencies' ? 'a peer range, which --apply never writes' : byPatch
+    reasons.set(reason, (reasons.get(reason) ?? new Set()).add(name))
+  }
+  const lines = Array.from(reasons, ([reason, names]) => `  ${reason}: ${upToFive([...names])}`)
+  return ['Nothing was upgraded:', ...lines].join('\n')
 }
 
 interface HeldEntry {
