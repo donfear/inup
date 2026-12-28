@@ -203,6 +203,7 @@ export class PackageUpgrader {
         this.log(
           chalk.yellow(`⚠️  Skipping catalog entries in ${workspaceFilePath} - file not found`)
         )
+        skipped.push(...fileChoices)
         continue
       }
 
