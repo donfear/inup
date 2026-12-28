@@ -60,6 +60,8 @@ Packages to skip during upgrade checks. Supports exact names and glob patterns:
 
 The same syntax works ad hoc via `--ignore` on the command line.
 
+An ignored package isn't checked for known vulnerabilities either. So that nobody takes that for a clean result, the reports name the ignored packages as not checked, and `--json` lists them in `ignored`. To keep a package on its major but still hear about vulnerabilities, use [`ignoreMajor`](#ignoremajor).
+
 ### `only`
 
 Check only these packages, as if every run named them on the command line (`inup react react-dom`). Same pattern syntax as `ignore`, which still applies on top. Nothing else is looked up in the registry, so it's fast in a big monorepo.
@@ -79,7 +81,7 @@ Check only these packages, as if every run named them on the command line (`inup
 
 Packages whose **major** updates are suppressed — minor and patch updates still show. Below `1.0.0` the breaking slot moves right, as in npm's `^`: a new `0.y` minor (or a new `0.0.z` patch) counts as a major here too, whatever stands before the version: `0.2.3`, `>=0.2.3` and `~0.0.7` are held as well. Same pattern syntax as `ignore`. Use it for dependencies you deliberately keep on their current major (a UI kit mid-migration, a framework pinned by a peer range) without losing sight of safe in-range bumps.
 
-- A package whose only available update is a new major is treated as up to date.
+- A package whose only available update is a new major is treated as up to date. If its version has a known vulnerability, the reports still say so, and whether the new major fixes it.
 - When an in-range update exists, the package shows with the in-range target; the major is never offered — the interactive picker won't select it, and `--apply --target latest` holds the package to its in-range bump.
 - `--json` reports such entries with `"hasMajorUpdate": false` and `"majorIgnored": true` (the `latest` field stays truthful).
 

@@ -48,6 +48,8 @@ A known vulnerability whose fix is still held back comes first in the PR body, w
 
 If the registry returns no publish times, the cooldown cannot act at all — it fails open, so every version stays eligible. The PR body carries a prominent warning in that case rather than letting an inert guard look like a satisfied one.
 
+Other known vulnerabilities that this PR can't fix, because no version does or because `ignoreMajor` holds the fix back, are in a **Known vulnerabilities without an upgrade** table.
+
 If a registry can't answer the request for security advisories, the PR body names its packages in a warning, and their **Security** column says `not checked`. A dash there means that no vulnerability is known.
 
 ## Commit as you, not the bot
@@ -85,7 +87,7 @@ By default the upgrade commit is authored by `github-actions[bot]`. To attribute
 | Output | Description |
 | --- | --- |
 | `outdated` | Number of outdated packages |
-| `vulnerable` | How many packages have a known vulnerability, of those that are outdated or held back by the cooldown. Empty when none of them could be checked, so test for `== '0'` if a step needs to know that there are none |
+| `vulnerable` | How many dependencies have a known vulnerability, with an upgrade or without one. Empty when none of them could be checked, so test for `== '0'` if a step needs to know that there are none |
 | `pull-request-number` | Number of the created or updated PR, empty if nothing changed |
 
 `@v1` floats to the latest `1.x` release; pin to a specific version or a SHA for reproducible runs. The action honors your [config file](configuration.md) (`ignore`, `only`, `exclude`, `scanDirs`, `verify`).

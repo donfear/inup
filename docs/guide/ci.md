@@ -57,12 +57,20 @@ Each reported package carries its health signals:
 
 Every advisory is **cross-referenced against the upgrade targets**, so you know whether the upgrade actually fixes it:
 
-- `vulnerability.advisories[].fixedByRange` / `fixedByLatest` — does the in-range / latest target escape this advisory's affected range?
-- `vulnerability.fixedByRange` / `fixedByLatest` — does the target clear **every** advisory?
+- `vulnerability.advisories[].fixedByRange` / `fixedByLatest` — is this advisory gone in the in-range / latest target?
+- `vulnerability.fixedByRange` / `fixedByLatest` — is the target free of **every** known advisory, its own included?
 
-With a [release-age cooldown](configuration.md#minimumreleaseage), the version that fixes an advisory may still be held back. inup doesn't apply it, but it never passes over it either: `vulnerability.heldFix` has the version and what to change to get it now, stderr says the same under `--apply` and `--json`, and `--check` exits `1` even when there is nothing else to upgrade. A vulnerability that no version fixes is shown in the report but doesn't fail the check, because nothing you could do would make it pass.
+inup asks the registry about those versions too, so an upgrade that fixes one vulnerability and brings another isn't called a fix. This takes one more request per registry, only when something is vulnerable. If it fails, `fixUnknown: true` says that a `false` may mean unknown.
 
-The summary includes a `vulnerable` count, and the payload carries a `schemaVersion` so scripts and agents can pin to a known shape.
+With a [release-age cooldown](configuration.md#minimumreleaseage), the version that fixes an advisory may still be held back. inup doesn't apply it, but it never passes over it either: `vulnerability.heldFix` has the version and what to change to get it now, stderr says the same under `--apply` and `--json`, and `--check` exits `1` even when there is nothing else to upgrade. A vulnerability that no version fixes, or whose fix [`ignoreMajor`](configuration.md#ignoremajor) rules out, is shown in the report but doesn't fail the check, because no upgrade on offer would make it pass.
+
+A vulnerable package with nothing to upgrade to isn't in `outdated`. It is in [`vulnerableWithoutUpdate`](json-schema.md#vulnerablewithoutupdate), with the `reason`. To fail a build on every known vulnerability, whether it can be fixed or not:
+
+```bash
+inup --json | jq -e '.summary | .vulnerable == 0 and .auditFailed == 0' > /dev/null
+```
+
+`summary.vulnerable` counts every dependency with a known vulnerability, with an upgrade or without one. It is `null` when nothing could be checked, and `auditFailed` counts the packages that a registry didn't answer about; `unaudited` names them. The payload carries a `schemaVersion` so scripts and agents can pin to a known shape.
 
 ## Output hygiene
 

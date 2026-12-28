@@ -25,7 +25,11 @@ next, where `NAMES` stands for package names. Add names to look at a few package
 
 Match the work to the request. "Fix the vulnerabilities" is not "update everything": name the
 vulnerable packages in the commands below, and only those are updated. A package can be listed as
-vulnerable because of the range it declares while the installed version is safe. The report says so.
+vulnerable because of the range it declares while the installed version is safe: the report says "but
+the installed 1.4.0 is not affected". Without these words, assume that it is affected.
+
+The report sorts vulnerable packages by what fixes them, and calls a version a fix only when the
+registry knows of no vulnerability in it. An update can fix one and bring another: the line says so.
 
 ## 2. Compatible updates
 
@@ -72,6 +76,11 @@ takes every breaking update in the repo at once: only do that when asked to.
   releases. Don't turn it off, and don't install that version another way.
 - **Held back by ignoreMajor** and **pinned pnpm patches** are the project's own decisions. Report
   them, and leave them.
+- **The fix is held back** means that a version fixes a known vulnerability, and the cooldown or
+  `ignoreMajor` keeps it out. Tell the user which version it is and what to change to get it, both of
+  which the report has. Whether to take it is their decision.
+- **No update fixes everything** means that a known vulnerability stays. Tell the user, with the
+  advisory. Don't replace the package or override a version unless asked.
 - **Peer ranges** say what a library supports. inup never writes them. Neither should you, unless
   asked.
 - **Not checked** is not up to date. Say which packages inup could not check, and why.
@@ -79,8 +88,8 @@ takes every breaking update in the repo at once: only do that when asked to.
 ## What to tell the user
 
 What was upgraded, from and to which version. What was left, and why: breaking, held back, put back
-(the verify command fails with it, or it can't be installed), or not checked. Whether the build and
-the tests pass.
+(the verify command fails with it, or it can't be installed), or not checked. Every vulnerability that
+is still there. Whether the build and the tests pass.
 
 inup covers the dependencies the manifests declare. For vulnerabilities deeper in the tree, run the
 package manager's own audit (`npm audit`, `pnpm audit`).
@@ -91,5 +100,6 @@ package manager's own audit (`npm audit`, `pnpm audit`).
 a big monorepo, so filter it instead of reading it. Its JSON Schema:
 https://cdn.jsdelivr.net/npm/inup@1/report-schema.json
 
-`npx inup@latest --check` exits with 1 when updates exist, for CI. For every command, 2 means it
-failed: the reason is on stderr.
+`npx inup@latest --check` is for CI: it exits with 1 when updates exist or the cooldown holds back a
+security fix. A vulnerability that nothing fixes doesn't fail it. For every command, 2 means it failed:
+the reason is on stderr.
