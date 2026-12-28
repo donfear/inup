@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import * as semver from 'semver'
 import { findUp } from './fs/find-up'
@@ -15,6 +15,7 @@ export class InstalledVersions {
   // A monorepo asks for the same hoisted package once per workspace.
   private readonly known = new Map<string, string | undefined>()
   private readonly roots = new Map<string, string>()
+  private readonly withModules = new Map<string, boolean>()
 
   /**
    * The version that every one of the manifests has. A pnpm catalog entry is declared once and
@@ -47,7 +48,12 @@ export class InstalledVersions {
   }
 
   private versionIn(directory: string, name: string): string | undefined {
-    const file = join(directory, 'node_modules', name, 'package.json')
+    // With everything hoisted, most directories have none: asked once, not for each package.
+    const modules = join(directory, 'node_modules')
+    if (!this.withModules.has(directory)) this.withModules.set(directory, existsSync(modules))
+    if (!this.withModules.get(directory)) return undefined
+
+    const file = join(modules, name, 'package.json')
     if (!this.known.has(file)) this.known.set(file, readVersion(file))
     return this.known.get(file)
   }
