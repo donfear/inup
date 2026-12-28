@@ -89,12 +89,12 @@ One entry per outdated package.
 | --- | --- | --- |
 | `name` | `string` | Package name. |
 | `current` | `string` | Raw specifier from `package.json`, including the `^`/`~` prefix. |
-| `range` | `string` | The in-range target: the newest version `current`'s operator allows (`^0.2.3` → newest `0.2.x`, `~1.2.3` → newest `1.2.x`; [full rule](ci.md#--apply)). Equal to `current` when nothing newer is in range. |
+| `range` | `string` | The in-range target: the newest version `current`'s operator allows (`^0.2.3` → newest `0.2.x`, `~1.2.3` → newest `1.2.x`). An exact version and `>=` go as far as `^` would ([full rule](ci.md#--apply)). Equal to `current` when nothing newer is in range. |
 | `latest` | `string` | Absolute latest published version. |
 | `type` | `string` | One of `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`. `--apply` never writes `peerDependencies` entries; they are reported only. |
 | `packageJsonPath` | `string` | Absolute path of the file the range is declared in — `pnpm-workspace.yaml` for catalog entries. |
 | `catalog` | `string?` | Present only for pnpm catalog entries: the catalog name (`default` or a named catalog). |
-| `hasMajorUpdate` | `boolean` | `true` when `latest` is newer than `range` — an update the declared range doesn't reach: a new major, a new `0.y` under `^0.y.z`, or a new minor under `~x.y.z`. |
+| `hasMajorUpdate` | `boolean` | `true` when `latest` is newer than `range` — an update the in-range target doesn't reach: a new major, below `1.0.0` a new `0.y` (or `0.0.z`), or, for `~x.y.z` only, a new minor, which isn't breaking. |
 | `installed` | `string?` | The version in `node_modules` for this manifest when the run ended, so after `--apply` the one it installed. For a catalog entry, the version that every scanned `package.json` using it has. Absent when that can't be told: it isn't installed, not everywhere the same, or Yarn Plug'n'Play is used. A copy in a directory above counts only when `current` (or `applied`) allows it. |
 | `majorIgnored` | `true?` | Present only when [`ignoreMajor`](configuration.md#ignoremajor) suppresses a newer major. `hasMajorUpdate` is then `false`, and `--apply` stays in range even with `--target latest`. |
 | `deprecated` | `string?` | npm deprecation message for `latest`, if the package is deprecated. |

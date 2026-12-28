@@ -1710,7 +1710,13 @@ describe('PackageDetector range target follows the specifier operator', () => {
     // Anything newer than the range target stays visible as the latest update.
     ['zero-lib', '^0.2.3', { rangeVersion: '0.2.9', hasRangeUpdate: true, hasMajorUpdate: true }],
     ['zero-lib', '^0.2.9', { rangeVersion: '^0.2.9', hasRangeUpdate: false, hasMajorUpdate: true }],
-    ['zero-lib', '0.2.3', { rangeVersion: '0.9.1', hasRangeUpdate: true, hasMajorUpdate: false }],
+    // An exact version goes as far as ^ would, and the breaking rest is the latest update.
+    ['zero-lib', '0.2.3', { rangeVersion: '0.2.9', hasRangeUpdate: true, hasMajorUpdate: true }],
+    ['zero-lib', '0.2.9', { rangeVersion: '0.2.9', hasRangeUpdate: false, hasMajorUpdate: true }],
+    ['zero-lib', '>=0.2.3', { rangeVersion: '0.2.9', hasRangeUpdate: true, hasMajorUpdate: true }],
+    ['zero-zero', '0.0.3', { rangeVersion: '0.0.3', hasRangeUpdate: false, hasMajorUpdate: true }],
+    // The declared range allows it, and the package manager would install it too.
+    ['zero-zero', '~0.0.3', { rangeVersion: '0.0.5', hasRangeUpdate: true, hasMajorUpdate: false }],
     [
       'zero-zero',
       '^0.0.3',
@@ -1751,6 +1757,25 @@ describe('PackageDetector range target follows the specifier operator', () => {
       expect(await resolve('zero-lib', '^0.2.9', 'zero-lib')).toMatchObject({
         isOutdated: false,
         majorIgnored: true,
+      })
+    })
+
+    it.each([
+      ['zero-lib', '0.2.3', '0.2.9'],
+      ['zero-lib', '=0.2.3', '0.2.9'],
+      ['zero-lib', '>=0.2.3', '0.2.9'],
+      ['zero-lib', '0.2.9', null],
+      ['zero-zero', '0.0.3', null],
+      // In range for ~, but every 0.0.z may break.
+      ['zero-zero', '~0.0.3', null],
+    ] as const)('holds %s %s to %s', async (name, specifier, range) => {
+      expect(await resolve(name, specifier, name)).toMatchObject({
+        isOutdated: range !== null,
+        hasRangeUpdate: range !== null,
+        rangeVersion: range ?? specifier,
+        hasMajorUpdate: false,
+        majorIgnored: true,
+        latestVersion: REGISTRY[name].latestVersion,
       })
     })
 

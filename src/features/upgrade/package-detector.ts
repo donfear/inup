@@ -541,7 +541,14 @@ export class PackageDetector {
         // also see prereleases on their own major.minor.patch tuple (npm range
         // semantics: ^1.0.0-beta.2 satisfies 1.0.0-rc.3).
         const candidateVersions = buildRangeCandidates(installed, gatedStable, gatedPrereleases)
-        const rangeTargetVersion = findRangeTargetVersion(dep.version, candidateVersions)
+        const holdBreaking =
+          this.ignoreMajorPackages.length > 0 &&
+          isPackageIgnored(dep.name, this.ignoreMajorPackages)
+        const rangeTargetVersion = findRangeTargetVersion(
+          dep.version,
+          candidateVersions,
+          holdBreaking
+        )
         // On the prerelease channel "latest" is the newest publish on any
         // channel — a beta user is told about the rc and about the final.
         const effectiveLatest = currentIsPrerelease
@@ -572,12 +579,7 @@ export class PackageDetector {
         // latest the range doesn't reach (a new minor past ~x.y.z, a same-major
         // prerelease on the prerelease channel).
         let majorIgnored = false
-        if (
-          hasMajorUpdate &&
-          isBreakingUpdate(installed, latestClean) &&
-          this.ignoreMajorPackages.length > 0 &&
-          isPackageIgnored(dep.name, this.ignoreMajorPackages)
-        ) {
+        if (hasMajorUpdate && holdBreaking && isBreakingUpdate(installed, latestClean)) {
           majorIgnored = true
           hasMajorUpdate = false
         }

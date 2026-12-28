@@ -48,7 +48,7 @@ export interface HeadlessFailedLookup {
 export interface HeadlessReportEntry {
   name: string
   current: string // Raw specifier from package.json (with ^/~ prefix)
-  range: string // Latest version satisfying the current range
+  range: string // Latest version the current range allows; for an exact version, the latest ^ would allow
   latest: string // Absolute latest version
   type: DependencyType
   packageJsonPath: string // pnpm-workspace.yaml for catalog entries

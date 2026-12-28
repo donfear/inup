@@ -521,18 +521,50 @@ describe('version utils', () => {
       ['~0.2.3', '0.2.9'],
       ['~0.0.3', '0.0.5'],
       ['~1.2.9', null],
-      // exact pins and >=: newest in the same major (the "minor" target for pinned projects)
+      // exact pins and >=: as far as ^ would go, so never onto a breaking version
       ['1.2.3', '1.9.0'],
       ['=1.2.3', '1.9.0'],
       ['v1.2.3', '1.9.0'],
       ['>=1.2.3', '1.9.0'],
-      ['0.2.3', '0.9.1'],
-      ['>=0.2.3', '0.9.1'],
       ['1.9.0', null],
+      ['0.2.3', '0.2.9'],
+      ['=0.2.3', '0.2.9'],
+      ['v0.2.3', '0.2.9'],
+      ['>=0.2.3', '0.2.9'],
+      ['0.2.9', null],
+      ['0.0.3', null],
+      ['=0.0.3', null],
+      ['>=0.0.3', null],
     ])('%s → %s', (specifier, expected) => {
       for (const pool of orders(STABLE)) {
         expect(findRangeTargetVersion(specifier, pool)).toBe(expected)
       }
+    })
+
+    it('never takes a breaking version, except one of 0.0.x that ~ allows', () => {
+      const breaks = (specifier: string, version: string) =>
+        isBreakingUpdate(parseCurrentVersion(specifier) as semver.SemVer, version)
+      for (const installed of STABLE) {
+        for (const operator of ['', '=', '>=', '^', '~']) {
+          const specifier = operator + installed
+          for (const find of [findRangeTargetVersion, findHighestPatchVersion]) {
+            const target = find(specifier, STABLE)
+            if (target === null || specifier === '~0.0.3') continue
+            expect(breaks(specifier, target), `${specifier} → ${target}`).toBe(false)
+          }
+        }
+      }
+    })
+
+    it.each([
+      ['~0.0.3', null],
+      ['0.0.3', null],
+      ['~0.2.3', '0.2.9'],
+      ['0.2.3', '0.2.9'],
+      ['~1.2.3', '1.2.9'],
+      ['1.2.3', '1.9.0'],
+    ])('%s → %s when breaking versions are held back', (specifier, expected) => {
+      expect(findRangeTargetVersion(specifier, STABLE, true)).toBe(expected)
     })
 
     it.each([
@@ -578,7 +610,8 @@ describe('version utils', () => {
     it('stays inside a ^0.0.z range, which allows no newer patch', () => {
       expect(findHighestPatchVersion('^0.0.3', ['0.0.5', '0.0.4', '0.0.3'])).toBeNull()
       expect(findHighestPatchVersion('~0.0.3', ['0.0.5', '0.0.4', '0.0.3'])).toBe('0.0.5')
-      expect(findHighestPatchVersion('0.0.3', ['0.0.5', '0.0.4', '0.0.3'])).toBe('0.0.5')
+      expect(findHighestPatchVersion('~0.0.3', ['0.0.5', '0.0.4', '0.0.3'], true)).toBeNull()
+      expect(findHighestPatchVersion('0.0.3', ['0.0.5', '0.0.4', '0.0.3'])).toBeNull()
       expect(findHighestPatchVersion('^0.0.3-beta.1', ['0.0.4', '0.0.3', '0.0.3-rc.1'])).toBe(
         '0.0.3'
       )

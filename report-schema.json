@@ -247,7 +247,7 @@
         },
         "range": {
           "type": "string",
-          "description": "The newest version the declared range allows. Equal to `current` when nothing newer is in range."
+          "description": "The newest version the declared range allows; for an exact version and >=, the newest that ^ would allow. Equal to `current` when nothing newer is in range."
         },
         "latest": {
           "type": "string",
@@ -273,7 +273,7 @@
         },
         "hasMajorUpdate": {
           "type": "boolean",
-          "description": "true when `latest` is newer than `range`: a new major, a new 0.y under ^0.y.z, or a new minor under ~x.y.z."
+          "description": "true when `latest` is newer than `range`: a new major, below 1.0.0 a new 0.y (or 0.0.z), or, for ~x.y.z only, a new minor, which isn't breaking."
         },
         "installed": {
           "type": "string",

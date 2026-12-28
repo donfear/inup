@@ -369,7 +369,7 @@ export class HeadlessRunner {
     if (target === 'patch') {
       // Strictly patch-level: computed from the full version list, not `rangeVersion` (which may
       // be a minor bump). Null when the only updates cross a minor boundary.
-      return findHighestPatchVersion(pkg.currentVersion, pkg.allVersions ?? [])
+      return findHighestPatchVersion(pkg.currentVersion, pkg.allVersions ?? [], pkg.majorIgnored)
     }
     // minor: in-range bump only; major-only updates are skipped.
     if (!pkg.hasRangeUpdate) return null

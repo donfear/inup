@@ -17,7 +17,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 - `inup vite react --agent --changelog` (or `--json`) adds the release notes of every version between the one you declare and the latest, breaking releases first.
 - `report-schema.json`, a JSON Schema of the `--json` report, ships with the package.
 
+### Changed
+
+- An exact version below 1.0.0 no longer jumps to a breaking version by default. `"0.2.3"` now goes to the newest `0.2.x` instead of to `0.9.0`, and `"0.0.3"` stays, as with `^`; the same holds for `=0.2.3` and `>=0.2.3`. The newer version is still listed as the latest, in the picker's last column and in every report, and `--target latest` takes it. So `--save-exact` run twice changes nothing the second time.
+
 ### Fixed
+
+- `ignoreMajor` holds back a new `0.y` (or `0.0.z`) for exact versions, `>=` and `~0.0.z` too, not only for `^`.
 
 - Release notes are found when a changelog heads 9.0.0 with `## 9.0`, as lru-cache does.
 - The picker opens the right page for packages whose repository is an SSH or `git://` address. It used to open `https://github.com/ssh://git@github.com/…`.
