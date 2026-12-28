@@ -45,7 +45,13 @@ function makeHarness(states = makeStates()) {
   }
 
   const vulnerabilityAuditController = {
-    getProgress: vi.fn(() => ({ total: 0, completed: 0, isRunning: false, hasData: false })),
+    getProgress: vi.fn(() => ({
+      total: 0,
+      completed: 0,
+      failed: 0,
+      isRunning: false,
+      hasData: false,
+    })),
     enqueueStates: vi.fn(),
     start: vi.fn(),
   }
@@ -297,11 +303,49 @@ describe('dispatchAction vulnerability audit', () => {
     vulnerabilityAuditController.getProgress.mockReturnValue({
       total: 3,
       completed: 3,
+      failed: 0,
       isRunning: false,
       hasData: true,
     })
 
     dispatch({ type: 'toggle_vulnerable_filter' })
+    expect(stateManager.isVulnerableFilterActive()).toBe(true)
+
+    dispatch({ type: 'trigger_audit_scan' })
+    expect(stateManager.isVulnerableFilterActive()).toBe(false)
+    expect(vulnerabilityAuditController.start).not.toHaveBeenCalled()
+  })
+
+  it('asks again on s after a partly failed audit, and still filters on v', () => {
+    const { dispatch, stateManager, vulnerabilityAuditController, states } = makeHarness()
+    vulnerabilityAuditController.getProgress.mockReturnValue({
+      total: 3,
+      completed: 3,
+      failed: 1,
+      isRunning: false,
+      hasData: true,
+    })
+
+    dispatch({ type: 'toggle_vulnerable_filter' })
+    expect(stateManager.isVulnerableFilterActive()).toBe(true)
+    expect(vulnerabilityAuditController.start).not.toHaveBeenCalled()
+
+    dispatch({ type: 'trigger_audit_scan' })
+    expect(vulnerabilityAuditController.start).toHaveBeenCalledWith(states, expect.any(Function))
+    expect(stateManager.isVulnerableFilterActive()).toBe(true)
+  })
+
+  it('toggles the filter on s, too, while the rest of a partly failed audit runs', () => {
+    const { dispatch, stateManager, vulnerabilityAuditController } = makeHarness()
+    vulnerabilityAuditController.getProgress.mockReturnValue({
+      total: 3,
+      completed: 2,
+      failed: 1,
+      isRunning: true,
+      hasData: true,
+    })
+
+    dispatch({ type: 'trigger_audit_scan' })
 
     expect(stateManager.isVulnerableFilterActive()).toBe(true)
     expect(vulnerabilityAuditController.start).not.toHaveBeenCalled()
@@ -312,6 +356,7 @@ describe('dispatchAction vulnerability audit', () => {
     vulnerabilityAuditController.getProgress.mockReturnValue({
       total: 3,
       completed: 1,
+      failed: 0,
       isRunning: true,
       hasData: false,
     })

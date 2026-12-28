@@ -194,6 +194,7 @@ describe('HeadlessRunner.run', () => {
       vulnerable: 0,
       heldByCooldown: 0,
       failed: 0,
+      auditFailed: 0,
     })
     expect(report.outdated).toHaveLength(1)
     expect(report.outdated[0].name).toBe('axios')
@@ -318,13 +319,13 @@ describe('HeadlessRunner.run', () => {
 
     // The audit checks the currently-installed specifier of every declared
     // dependency (it starts before the registry says which are outdated). A failure
-    // must be told apart from a clean audit, so it asks to be rejected.
+    // must be told apart from a clean audit, so it listens for failed registries.
     expect(mocks.fetchVulnerabilities).toHaveBeenCalledWith(
       new Map([
         ['axios', '^0.27.0'],
         ['left-pad', '^1.3.0'],
       ]),
-      { rejectOnFailure: true }
+      { onFailure: expect.any(Function) }
     )
 
     const report = JSON.parse(logSpy.mock.calls[0][0] as string)
@@ -355,6 +356,8 @@ describe('HeadlessRunner.run', () => {
     expect(report.outdated.map((p: any) => p.name)).toEqual(['axios'])
     // Skipped on request, so not reported as a failed audit.
     expect(errorSpy).not.toHaveBeenCalled()
+    expect(report.summary.auditFailed).toBe(0)
+    expect(report.outdated[0]).not.toHaveProperty('auditFailed')
 
     logSpy.mockRestore()
     errorSpy.mockRestore()
@@ -461,11 +464,54 @@ describe('HeadlessRunner.run', () => {
     logSpy.mockRestore()
   })
 
-  it.each([
-    [new Error('no answer within 10 s'), 'no answer within 10 s'],
-    ['refused', 'refused'],
-  ])('warns on stderr when the audit fails, and still reports', async (failure, reason) => {
-    mocks.fetchVulnerabilities.mockRejectedValue(failure)
+  /** Make the advisory request fail for the registry that serves `failing(name)`. */
+  function failRegistry(
+    registry: string | null,
+    message: string,
+    failing: (name: string) => boolean,
+    answer: (name: string) => unknown = () => undefined
+  ) {
+    mocks.fetchVulnerabilities.mockImplementation(
+      async (
+        packages: Map<string, string>,
+        { onFailure }: { onFailure: (failure: unknown) => void }
+      ) => {
+        const names = Array.from(packages.keys())
+        const failed = names.filter(failing)
+        if (failed.length > 0) onFailure({ registry, packages: failed, message })
+        return new Map(
+          names
+            .filter((name) => !failing(name) && answer(name))
+            .map((name) => [name, answer(name)] as const)
+        )
+      }
+    )
+  }
+
+  const SCOPED_OUTDATED = {
+    ...OUTDATED,
+    name: '@acme/client',
+    currentVersion: '^2.0.0',
+    rangeVersion: '2.4.0',
+    latestVersion: '3.0.0',
+  }
+
+  const axiosAdvisory = {
+    packageName: 'axios',
+    highestSeverity: 'high',
+    vulnerabilities: [
+      {
+        id: 1,
+        title: 'SSRF',
+        severity: 'high',
+        url: 'https://github.com/advisories/GHSA-a',
+        vulnerable_versions: '<1.0.0',
+      },
+    ],
+  }
+
+  it('reports vulnerable as null and flags every entry when no outdated package could be audited', async () => {
+    failRegistry('https://registry.npmjs.org', 'no answer within 10 s', () => true)
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     process.exitCode = 0
@@ -473,12 +519,170 @@ describe('HeadlessRunner.run', () => {
     await new HeadlessRunner({ cwd: '/repo' }).run({ json: true, check: true })
 
     expect(errSpy).toHaveBeenCalledWith(
-      `Warning: vulnerabilities could not be checked — the advisory request failed: ${reason}. The report lists none.`
+      'Warning: vulnerabilities could not be checked at https://registry.npmjs.org — no answer within 10 s. 2 package(s) not audited: axios, left-pad'
     )
     const report = JSON.parse(logSpy.mock.calls[0][0] as string)
-    expect(report.summary.vulnerable).toBe(0)
+    // 0 would read as "no known advisories" — nothing was checked.
+    expect(report.summary.vulnerable).toBeNull()
+    expect(report.summary.auditFailed).toBe(1)
+    expect(report.outdated[0]).toMatchObject({ name: 'axios', auditFailed: true })
+    expect(report.outdated[0]).not.toHaveProperty('vulnerability')
     // --check gates on updates; the audit is not what it checks.
     expect(process.exitCode).toBe(1)
+    logSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it('keeps the advisories of registries that answered when another registry fails', async () => {
+    mocks.scanResult.mockResolvedValue([OUTDATED, SCOPED_OUTDATED, UP_TO_DATE])
+    failRegistry(
+      'https://npm.acme.example/api/npm',
+      'API returned HTTP 404',
+      (name) => name.startsWith('@acme/'),
+      (name) => (name === 'axios' ? axiosAdvisory : undefined)
+    )
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
+
+    expect(errSpy).toHaveBeenCalledWith(
+      'Warning: vulnerabilities could not be checked at https://npm.acme.example/api/npm — API returned HTTP 404. 1 package(s) not audited: @acme/client'
+    )
+    const report = JSON.parse(logSpy.mock.calls[0][0] as string)
+    expect(report.summary.vulnerable).toBe(1)
+    expect(report.summary.auditFailed).toBe(1)
+    const byName = new Map(report.outdated.map((entry: { name: string }) => [entry.name, entry]))
+    expect(byName.get('axios')).toMatchObject({ vulnerability: { count: 1 } })
+    expect(byName.get('axios')).not.toHaveProperty('auditFailed')
+    expect(byName.get('@acme/client')).toMatchObject({ auditFailed: true })
+    expect(byName.get('@acme/client')).not.toHaveProperty('vulnerability')
+    logSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it('says that packages without a usable registry were not checked', async () => {
+    mocks.scanResult.mockResolvedValue([OUTDATED, SCOPED_OUTDATED])
+    failRegistry(null, 'the npm config names no usable registry for them', (name) =>
+      name.startsWith('@acme/')
+    )
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
+
+    expect(errSpy).toHaveBeenCalledWith(
+      'Warning: vulnerabilities could not be checked — the npm config names no usable registry for them. 1 package(s) not audited: @acme/client'
+    )
+    logSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it('names the first five packages a failed registry held and counts the rest', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
+    mocks.scanResult.mockResolvedValue(names.map((name) => ({ ...OUTDATED, name })))
+    failRegistry('https://registry.npmjs.org', 'offline', () => true)
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
+
+    expect(errSpy).toHaveBeenCalledWith(
+      'Warning: vulnerabilities could not be checked at https://registry.npmjs.org — offline. 7 package(s) not audited: a, b, c, d, e (+2 more)'
+    )
+    const report = JSON.parse(logSpy.mock.calls[0][0] as string)
+    expect(report.summary.auditFailed).toBe(7)
+    logSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it('counts a package once however many workspaces declare it, and warns once per registry', async () => {
+    mocks.scanResult.mockResolvedValue([
+      OUTDATED,
+      { ...OUTDATED, packageJsonPath: '/repo/apps/web/package.json' },
+      SCOPED_OUTDATED,
+    ])
+    mocks.fetchVulnerabilities.mockImplementation(
+      async (
+        packages: Map<string, string>,
+        { onFailure }: { onFailure: (failure: unknown) => void }
+      ) => {
+        for (const name of packages.keys()) {
+          const registry = name.startsWith('@acme/') ? 'https://acme' : 'https://npmjs'
+          onFailure({ registry, packages: [name], message: 'down' })
+        }
+        return new Map()
+      }
+    )
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
+
+    const warnings = errSpy.mock.calls.map(([line]) => String(line))
+    expect(warnings.filter((line) => line.includes('could not be checked at'))).toEqual([
+      'Warning: vulnerabilities could not be checked at https://npmjs — down. 1 package(s) not audited: axios',
+      'Warning: vulnerabilities could not be checked at https://acme — down. 1 package(s) not audited: @acme/client',
+    ])
+    const report = JSON.parse(logSpy.mock.calls[0][0] as string)
+    expect(report.summary.auditFailed).toBe(2)
+    expect(report.summary.vulnerable).toBeNull()
+    expect(report.outdated.every((entry: { auditFailed?: boolean }) => entry.auditFailed)).toBe(
+      true
+    )
+    logSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it.each([
+    [new Error('boom'), 'boom'],
+    ['refused', 'refused'],
+  ])('treats an audit that throws as not checked at all', async (failure, reason) => {
+    mocks.fetchVulnerabilities.mockRejectedValue(failure)
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
+
+    expect(errSpy).toHaveBeenCalledWith(
+      `Warning: vulnerabilities could not be checked — ${reason}. The report lists none.`
+    )
+    const report = JSON.parse(logSpy.mock.calls[0][0] as string)
+    expect(report.summary.vulnerable).toBeNull()
+    expect(report.summary.auditFailed).toBe(1)
+    expect(report.outdated[0]).toMatchObject({ auditFailed: true })
+    logSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it('keeps vulnerable at 0, not null, when the audit failed but nothing is outdated', async () => {
+    mocks.scanResult.mockResolvedValue([UP_TO_DATE])
+    failRegistry('https://registry.npmjs.org', 'offline', () => true)
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
+
+    // "Of the outdated, how many are vulnerable" is 0 with nothing outdated, checked or not.
+    const report = JSON.parse(logSpy.mock.calls[0][0] as string)
+    expect(report.summary).toMatchObject({ vulnerable: 0, auditFailed: 0 })
+    expect(errSpy).toHaveBeenCalledWith(
+      'Warning: vulnerabilities could not be checked at https://registry.npmjs.org — offline. 1 package(s) not audited: left-pad'
+    )
+    logSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it('warns about a failed registry in the plain report too', async () => {
+    failRegistry('https://registry.npmjs.org', 'offline', () => true)
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await new HeadlessRunner({ cwd: '/repo' }).run({})
+
+    expect(errSpy).toHaveBeenCalledWith(
+      expect.stringContaining('vulnerabilities could not be checked at https://registry.npmjs.org')
+    )
     logSpy.mockRestore()
     errSpy.mockRestore()
   })

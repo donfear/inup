@@ -249,6 +249,18 @@ describe('downloadNativeCore', () => {
     expect(seen[0].url).toBe('/inup-windows-x64')
   })
 
+  it('leaves out of its errors what a download link is signed with', async () => {
+    const signed = `${origin.replace('//', '//user:hunter2@')}/cdn/addon.tgz?signature=hunter3`
+    publish({ tarball: signed, integrity: sri(tarball) })
+    const error = await downloadNativeCore({
+      cacheRoot,
+      version: VERSION,
+      abi: ABI,
+      integrity: PINNED,
+    }).catch((e: unknown) => e)
+    expect((error as Error).message).toBe(`GET ${origin}/cdn/addon.tgz returned 404`)
+  })
+
   it('gives up after too many redirects', async () => {
     publish({ tarball: `${origin}/loop`, integrity: sri(tarball) })
     routes.set('/loop', (_req, res) => res.writeHead(301, { location: '/loop' }).end())

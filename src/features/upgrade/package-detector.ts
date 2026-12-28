@@ -1,4 +1,4 @@
-import { dirname } from 'node:path'
+import { dirname, relative } from 'node:path'
 import * as semver from 'semver'
 import { isPackageIgnored } from '../../shared/config'
 import { configManager } from '../../shared/config/user-config'
@@ -58,6 +58,15 @@ interface PreparedDependencies {
   declaredVersions: Array<{ name: string; version: string }>
 }
 
+const MAX_LISTED = 5
+
+/** The lines of a warning's list: a few entries and a count, as there can be hundreds. */
+function listSome(entries: string[]): string {
+  const lines = entries.slice(0, MAX_LISTED).map((entry) => `   - ${entry}`)
+  if (entries.length > MAX_LISTED) lines.push(`   … and ${entries.length - MAX_LISTED} more`)
+  return lines.join('\n')
+}
+
 /** The fields a PackageInfo carries over from where the dependency is declared. */
 function declarationFields(
   dep: DependencyEntry,
@@ -81,6 +90,7 @@ export class PackageDetector {
   private packageJson: Record<string, unknown> | null = null
   private cwd: string
   private excludePatterns: string[]
+  private configExclude: UpgradeOptions['configExclude']
   private scanDirs: string[]
   private ignorePackages: string[]
   private onlyPackages: string[]
@@ -103,6 +113,7 @@ export class PackageDetector {
     // read the npm config of the scanned project, as its package manager would when run from there.
     useNpmConfigFrom(this.cwd, options?.packageManager)
     this.excludePatterns = options?.excludePatterns || []
+    this.configExclude = options?.configExclude
     this.scanDirs = options?.scanDirs || []
     this.ignorePackages = options?.ignorePackages || []
     this.onlyPackages = options?.onlyPackages || []
@@ -383,8 +394,11 @@ export class PackageDetector {
     // right away. Manifests are folded in the order they were found, as a finished list would
     // be, so the first declaration still wins whichever read completes first.
     let folded = Promise.resolve()
+    const unreadable = new Map<string, string>()
     const onPackageJson = (packageJsonPath: string) => {
-      const read = collectDependenciesAsync(packageJsonPath, localPackageNames)
+      const read = collectDependenciesAsync(packageJsonPath, localPackageNames, (reason) =>
+        unreadable.set(packageJsonPath, reason)
+      )
       folded = folded.then(async () => {
         const deps = await read
         rawDependencyCount += deps.length
@@ -425,6 +439,7 @@ export class PackageDetector {
       tDeps
     )
     performanceTracker.recordPhaseDuration('depCollection', Date.now() - tDeps)
+    this.warnUnreadableManifests(unreadable, onEvent)
     this.warnUnmatchedFilters(dependenciesByName, seenIgnored, onEvent)
     performanceTracker.recordCounts({ rawDependencies: rawDependencyCount })
 
@@ -752,6 +767,7 @@ export class PackageDetector {
             },
             {
               scanDirs: this.scanDirs,
+              configExclude: this.configExclude,
               onSkippedPackageDir: (relativePath) => skippedPackageDirs.add(relativePath),
               onPackageJson,
             }
@@ -797,8 +813,29 @@ export class PackageDetector {
           `⚠️  Skipped ${list.length} package.json-bearing director${
             list.length === 1 ? 'y' : 'ies'
           } matching the default ignore list:\n` +
-          list.map((dir) => `   - ${dir}`).join('\n') +
+          listSome(list) +
           `\n   Add the directory name(s) to "scanDirs" in the config file to include them.`,
+      },
+    })
+  }
+
+  /**
+   * Names every package.json the scan found but could not read. Its dependencies are not checked,
+   * and without this a stray comma would look exactly like a package with nothing to update.
+   */
+  private warnUnreadableManifests(
+    unreadable: Map<string, string>,
+    onEvent: StreamOutdatedPackagesCallback
+  ): void {
+    if (unreadable.size === 0) return
+    const list = Array.from(
+      unreadable,
+      ([path, reason]) => `${relative(this.cwd, path).replaceAll('\\', '/')}: ${reason}`
+    ).sort()
+    onEvent({
+      type: 'warning',
+      payload: {
+        message: `⚠️  ${unreadable.size} package.json file(s) could not be read, so their dependencies were not checked:\n${listSome(list)}`,
       },
     })
   }

@@ -18,10 +18,18 @@ function toPosixPath(p: string): string {
   return p.replace(/\\/g, '/')
 }
 
+/** The config file's `exclude`, with the directory its patterns are written for. */
+export interface ConfigExclude {
+  dir: string
+  patterns: string[]
+}
+
 export interface PackageJsonScanOptions {
   concurrency?: number
   /** Directory names that should be scanned even though they appear in the default skip list. */
   scanDirs?: string[]
+  /** `exclude` patterns from the config file, which describe paths from that file's directory. */
+  configExclude?: ConfigExclude
   /**
    * Called with the repo-relative path of a directory that holds a package.json but was pruned
    * by the default skip list (not by the dot-prefix rule or user exclude patterns). Lets callers
@@ -128,6 +136,36 @@ function shouldTraverse(
   return false
 }
 
+/**
+ * Whether a path (relative to `rootDir`, forward slashes) is excluded. `--exclude` patterns are
+ * matched against that path; config patterns against the path from the config file, so
+ * `^packages/legacy` means the same directory whether inup runs in the repo root or in
+ * `packages/`. A config pattern that excludes `rootDir` itself, or the package.json in it, is
+ * matched from `rootDir` instead: running inup inside an excluded directory is asking for it to be
+ * scanned.
+ */
+function buildExcludeTest(
+  rootDir: string,
+  patterns: string[],
+  configExclude: ConfigExclude | undefined
+): (path: string) => boolean {
+  const compile = (list: string[]) => list.map((pattern) => new RegExp(pattern, 'i'))
+  const fromConfig = compile(configExclude?.patterns ?? [])
+  const rootPath = configExclude ? toPosixPath(relative(configExclude.dir, rootDir)) : ''
+  if (rootPath === '') {
+    const all = [...compile(patterns), ...fromConfig]
+    return (path) => all.some((regex) => regex.test(path))
+  }
+  // `^packages/legacy/.+` leaves nothing of the directory, but doesn't match its own path.
+  const coversRoot = (regex: RegExp) =>
+    regex.test(rootPath) || regex.test(`${rootPath}/package.json`)
+  const fromRoot = [...compile(patterns), ...fromConfig.filter(coversRoot)]
+  const fromConfigDir = fromConfig.filter((regex) => !coversRoot(regex))
+  return (path) =>
+    fromRoot.some((regex) => regex.test(path)) ||
+    fromConfigDir.some((regex) => regex.test(`${rootPath}/${path}`))
+}
+
 export async function findAllPackageJsonFilesAsync(
   rootDir: string = process.cwd(),
   excludePatterns: string[] = [],
@@ -143,12 +181,7 @@ export async function findAllPackageJsonFilesAsync(
   const concurrency = Math.max(1, Math.min(options.concurrency ?? 16, 64))
   const scanSet = buildScanSet(options.scanDirs)
 
-  const excludeRegexes = excludePatterns.map((pattern) => new RegExp(pattern, 'i'))
-
-  function shouldExcludePath(relativePath: string): boolean {
-    const posix = toPosixPath(relativePath)
-    return excludeRegexes.some((regex) => regex.test(posix))
-  }
+  const isExcluded = buildExcludeTest(rootDir, excludePatterns, options.configExclude)
 
   function reportProgress(currentDir: string, force: boolean = false): void {
     if (!onProgress) return
@@ -221,7 +254,7 @@ export async function findAllPackageJsonFilesAsync(
       const fullPath = join(dir, file)
       const relativePath = relative(rootDir, fullPath)
 
-      if (shouldExcludePath(relativePath)) {
+      if (isExcluded(toPosixPath(relativePath))) {
         continue
       }
 

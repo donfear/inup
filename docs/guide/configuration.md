@@ -91,7 +91,9 @@ Packages whose **major** updates are suppressed — minor and patch updates stil
 
 ### `exclude`
 
-Directory patterns to skip while discovering `package.json` files, as regular expressions. Equivalent to `--exclude`.
+Directory patterns to skip while discovering `package.json` files, as regular expressions. They are matched against the path from the config file's directory, with forward slashes, so `^packages/legacy` means the same directory wherever in the repo you run inup. If you run inup inside a directory a pattern excludes, that directory is scanned anyway.
+
+The `--exclude` flag takes the same patterns, matched from the directory inup runs in.
 
 ### `scanDirs`
 

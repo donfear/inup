@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderPerformanceModal } from '../../../../../src/features/interactive/renderer/performance-modal'
-import { stripAnsi } from '../../../../../src/shared/terminal/text'
+import { getVisualLength, stripAnsi } from '../../../../../src/shared/terminal/text'
 import { makeSnapshot } from '../../../../fixtures/performance-snapshot-factory'
 
 const plain = (lines: string[]) => lines.map(stripAnsi).join('\n')
@@ -211,5 +211,15 @@ describe('renderPerformanceModal', () => {
 
     expect(border.trimStart()).toHaveLength(84)
     expect(border).toHaveLength(Math.floor((120 - 84) / 2) + 84)
+  })
+
+  it('fits a window smaller than its usual width and height', () => {
+    const snapshot = makeSnapshot({ failedPackages: [`@acme/${'long-name-'.repeat(8)}`] })
+    const { maxScrollOffset } = renderPerformanceModal(snapshot, 40, 8)
+    for (let offset = 0; offset <= maxScrollOffset; offset++) {
+      const { lines } = renderPerformanceModal(snapshot, 40, 8, offset)
+      expect(lines).toHaveLength(8)
+      expect(lines.map(getVisualLength)).toEqual(lines.map(() => 40))
+    }
   })
 })

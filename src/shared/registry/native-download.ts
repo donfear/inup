@@ -67,7 +67,7 @@ async function get(
   const response = await httpRequest(url.origin, {
     path: `${url.pathname}${url.search}`,
     headers,
-    headersTimeoutMs: TIMEOUT_MS,
+    silenceTimeoutMs: TIMEOUT_MS,
   })
   const location = response.headers.location
   if (response.statusCode >= 300 && response.statusCode < 400 && location) {
@@ -83,7 +83,9 @@ async function get(
   }
   if (response.statusCode !== 200) {
     await response.body.dump()
-    throw new NativeDownloadError(`GET ${url.href} returned ${response.statusCode}`)
+    // Without the query and any `user:password@`: they may be what lets one download it.
+    const address = `${url.origin}${url.pathname}`
+    throw new NativeDownloadError(`GET ${address} returned ${response.statusCode}`)
   }
   return response
 }

@@ -1,4 +1,15 @@
-import { fetchVulnerabilities, type PackageVulnerabilities } from './vulnerability-checker'
+import {
+  fetchVulnerabilities,
+  type PackageVulnerabilities,
+  type RegistryAuditFailure,
+} from './vulnerability-checker'
+
+/** A registry whose advisory request failed, with the (name, declared version) pairs it held. */
+export interface AuditFailure {
+  registry: string | null
+  packages: AuditPackageInput[]
+  message: string
+}
 
 export interface AuditPackageInput {
   name: string
@@ -16,12 +27,13 @@ export function auditKey(name: string, version: string): string {
 /**
  * Advisories for every (name, declared version) pair, keyed by `auditKey`. The bulk endpoint takes
  * one version per name, so the pairs go out in rounds with unique names: a single request when no
- * name repeats, one more per extra version of the most-duplicated name. Rejects when any round
- * fails if `rejectOnFailure` is set; otherwise best-effort like `fetchVulnerabilities`.
+ * name repeats, one more per extra version of the most-duplicated name. Never rejects: a failed
+ * registry keeps the others' results and is reported through `onFailure` by the keys it held: once
+ * for each reason, not for each round, after the last answer.
  */
 export async function fetchVulnerabilitiesPerVersion(
   packages: AuditPackageInput[],
-  options: { rejectOnFailure?: boolean } = {}
+  { onFailure }: { onFailure?: (failure: AuditFailure) => void } = {}
 ): Promise<Map<string, PackageVulnerabilities>> {
   const rounds: Array<Map<string, string>> = []
   for (const { name, version } of packages) {
@@ -31,7 +43,23 @@ export async function fetchVulnerabilitiesPerVersion(
     else rounds.push(new Map([[name, version]]))
   }
 
-  const responses = await Promise.all(rounds.map((round) => fetchVulnerabilities(round, options)))
+  const failedInRound = rounds.map((): RegistryAuditFailure[] => [])
+  const responses = await Promise.all(
+    rounds.map((round, index) =>
+      fetchVulnerabilities(round, { onFailure: (failure) => failedInRound[index].push(failure) })
+    )
+  )
+
+  const failures = new Map<string, AuditFailure>()
+  rounds.forEach((round, index) => {
+    for (const { registry, packages: names, message } of failedInRound[index]) {
+      const key = `${registry} ${message}`
+      const failure = failures.get(key) ?? { registry, packages: [], message }
+      for (const name of names) failure.packages.push({ name, version: round.get(name) as string })
+      failures.set(key, failure)
+    }
+  })
+  for (const failure of failures.values()) onFailure?.(failure)
 
   const results = new Map<string, PackageVulnerabilities>()
   rounds.forEach((round, index) => {
