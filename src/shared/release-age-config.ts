@@ -8,7 +8,7 @@ import { findUp } from './fs/find-up'
 import { PackageManagerDetector } from './package-manager'
 import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 import type { InstallReleaseAge, PackageManager } from './types'
-import { findDeclaringWorkspace } from './workspace'
+import { findListingRoot, findPnpmWorkspace } from './workspace'
 
 /**
  * The release-age cooldown a project already asks its package manager for. `minutes` is rounded up,
@@ -156,7 +156,7 @@ export function readPackageManagerReleaseAge(
   pm: PackageManager,
   startDir: string | null
 ): PackageManagerReleaseAge | null {
-  return readReleaseAge(READERS[pm], startDir && installDir(startDir), { warn: printWarning })
+  return readReleaseAge(READERS[pm], startDir && installDir(pm, startDir), { warn: printWarning })
 }
 
 /** The first version of Yarn that holds back what is younger than a day unless told otherwise. */
@@ -173,7 +173,7 @@ export function readInstallReleaseAge(
   pm: PackageManager,
   startDir: string | null
 ): InstallReleaseAge | null {
-  const dir = startDir && installDir(startDir)
+  const dir = startDir && installDir(pm, startDir)
   const version = pm === 'yarn' && dir && PackageManagerDetector.declaredVersion(dir, pm)
   const hasBuiltInDay =
     version && semver.valid(version) !== null && semver.gte(version, YARN_WITH_BUILT_IN_DAY)
@@ -184,12 +184,9 @@ export function readInstallReleaseAge(
  * Where the install runs: in a member of a workspace at its root, where the package manager doesn't
  * look at the member's own config.
  */
-function installDir(dir: string): string {
-  try {
-    return findDeclaringWorkspace(dir)?.root ?? dir
-  } catch {
-    return dir // The file that would tell can't be read; whoever needs what it says reports that.
-  }
+function installDir(pm: PackageManager, dir: string): string {
+  const root = pm === 'pnpm' ? findPnpmWorkspace(dir)?.root : findListingRoot(dir, () => pm).root
+  return root ?? dir
 }
 
 type Warn = (message: string) => void

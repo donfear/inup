@@ -135,6 +135,11 @@ jobs:
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.node == '24' }}
         run: node test/e2e/release-age.mjs
 
+      # Yarn 1 and older versions of pnpm pass their default registry on to the scripts they run.
+      - name: Start from scripts of real package managers
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.node == '24' }}
+        run: node test/e2e/run-scripts.mjs
+
       # Smoke run of the offline benchmark: proves the harness still executes
       # and prints the numbers for the log. Not a gate — CI runners are too
       # noisy to assert on timings.

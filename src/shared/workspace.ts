@@ -1,57 +1,118 @@
 import { existsSync } from 'node:fs'
-import { join, posix, relative, resolve, sep } from 'node:path'
+import { dirname, join, posix, relative, sep } from 'node:path'
 import { findUp } from './fs/find-up'
-import { readOptionalFile } from './fs/io'
+import { readOptionalFile, type UnreadableFileError } from './fs/io'
 import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
+import type { PackageManager } from './types'
 
-export interface DeclaringWorkspace {
+/*
+ * Whose workspace a project belongs to. This decides whose `.npmrc` counts, so it is as strict as the
+ * package managers: a project that only lies in the folder of a workspace is none of its members, and
+ * a member stays one when it is a repository of its own. Unlike `findWorkspaceRoot`, it needs no
+ * lockfile.
+ */
+
+export interface PnpmWorkspace {
   root: string
-  /** Whether pnpm-workspace.yaml lists the package, not `workspaces` in package.json. */
-  pnpm: boolean
+  /** Whether the workspace lists the project as one of its members. */
+  lists: boolean
+  /** Why nobody can tell. */
+  unreadable?: UnreadableFileError
 }
 
-/**
- * The workspace that lists the package in `dir` as one of its members, or null when it stands on its
- * own. This decides whose `.npmrc` counts, so it is as strict as the package managers: a project
- * that only lies in the folder of a workspace is none of its members, and a member stays one when it
- * is a repository of its own. Unlike `findWorkspaceRoot`, it needs neither a lockfile nor the
- * package manager's name.
- *
- * Throws an `UnreadableFileError` when the file that would tell can't be read.
- */
-export function findDeclaringWorkspace(dir: string): DeclaringWorkspace | null {
-  const member = resolve(dir)
-  const found = findUp<DeclaringWorkspace | null>(member, (root) => {
-    const yamlFile = join(root, PNPM_WORKSPACE_FILE)
-    const hasYaml = existsSync(yamlFile)
-    if (root !== member) {
-      const yaml = hasYaml && readOptionalFile<WorkspaceFile>(yamlFile, 'YAML', loadYaml().parse)
-      if (yaml && lists(yaml.packages, root, member)) return { root, pnpm: true }
-      const manifest = join(root, 'package.json')
-      const workspaces = readOptionalFile<WorkspaceFile>(manifest, 'JSON', JSON.parse)?.workspaces
-      if (lists(workspaces?.packages ?? workspaces, root, member)) return { root, pnpm: false }
+/** The workspace at or above the project in `dir` that pnpm sees: the nearest pnpm-workspace.yaml. */
+export function findPnpmWorkspace(dir: string): PnpmWorkspace | null {
+  const found = findUp<PnpmWorkspace>(dir, (root) => {
+    const file = join(root, PNPM_WORKSPACE_FILE)
+    if (!existsSync(file)) return undefined
+    try {
+      const yaml = readOptionalFile<{ packages?: unknown }>(file, 'YAML', loadYaml().parse)
+      return { root, lists: lists(yaml?.packages, root, dir, 'pnpm') }
+    } catch (error) {
+      return { root, lists: false, unreadable: error as UnreadableFileError }
     }
-    // pnpm looks no further than the first pnpm-workspace.yaml.
-    return hasYaml ? null : undefined
   })
   return found ?? null
 }
 
-interface WorkspaceFile {
-  packages?: unknown
-  workspaces?: { packages?: unknown }
+export interface ListingRoot {
+  /** The nearest folder above whose package.json lists the project in `workspaces`. */
+  root?: string
+  /** The package.json files before it that can't be read. One of them may list the project, too. */
+  unreadable: UnreadableFileError[]
 }
 
-/** Whether the globs in a workspace file include `member`. An exclusion wins wherever it stands. */
-function lists(globs: unknown, root: string, member: string): boolean {
+/** The workspace of the project in `dir` for the package managers that read `workspaces`. */
+export function findListingRoot(
+  dir: string,
+  packageManagerOf: (root: string) => PackageManager
+): ListingRoot {
+  const unreadable: UnreadableFileError[] = []
+  const root = findUp(dirname(dir), (folder) => {
+    try {
+      const manifest = readOptionalFile<{ workspaces?: { packages?: unknown } }>(
+        join(folder, 'package.json'),
+        'JSON',
+        JSON.parse
+      )
+      const workspaces = manifest?.workspaces
+      if (!workspaces) return undefined
+      const globs = workspaces.packages ?? workspaces
+      return lists(globs, folder, dir, packageManagerOf(folder)) ? folder : undefined
+    } catch (error) {
+      unreadable.push(error as UnreadableFileError)
+      return undefined
+    }
+  })
+  return { root, unreadable }
+}
+
+/**
+ * Whether the globs of the workspace in `root` include `member`. All package managers let an
+ * exclusion win wherever it stands, but npm and Bun know a way to take it back.
+ */
+function lists(
+  globs: unknown,
+  root: string,
+  member: string,
+  packageManager: PackageManager
+): boolean {
   if (!Array.isArray(globs)) return false
+  const folder = relative(root, member).split(sep).join('/')
   // Compared as manifests, because `packages/**` includes `packages` itself.
-  const manifest = [...relative(root, member).split(sep), 'package.json'].join('/')
   const matches = (glob: string) =>
-    posix.matchesGlob(manifest, posix.join(glob.replace(/^\/+/, ''), 'package.json'))
-  const patterns = globs.filter((glob) => typeof glob === 'string')
-  return (
-    patterns.some((glob) => !glob.startsWith('!') && matches(glob)) &&
-    !patterns.some((glob) => glob.startsWith('!') && matches(glob.slice(1)))
-  )
+    matchesGlob(posix.join(folder, 'package.json'), posix.join(glob, 'package.json'))
+
+  const included: string[] = []
+  const excluded: string[] = []
+  for (const written of globs.filter((glob) => typeof glob === 'string')) {
+    const isExclusion = written.startsWith('!')
+    let glob = isExclusion ? written.slice(1) : written
+    // Only npm takes `/packages/*` for a folder of the workspace.
+    if (packageManager === 'npm') glob = glob.replace(/^\.?\/+/, '')
+    if (isExclusion) {
+      excluded.push(glob)
+      continue
+    }
+    // Bun never excludes a folder that is listed by its name.
+    if (packageManager === 'bun' && !/[*?[{]/.test(glob) && matches(glob)) return true
+    // In npm, a glob inside an exclusion that stands before it takes that back. This is npm's own
+    // loop: after an exclusion that it takes back, it passes over the next one.
+    for (let i = 0; packageManager === 'npm' && i < excluded.length; i++) {
+      if (matchesGlob(glob, excluded[i])) excluded.splice(i, 1)
+    }
+    included.push(glob)
+  }
+  return included.some(matches) && !excluded.some(matches)
+}
+
+/** `path.matchesGlob` without the ExperimentalWarning that Node.js 23 and 24.0 print for it. */
+function matchesGlob(path: string, glob: string): boolean {
+  const { emitWarning } = process
+  process.emitWarning = () => {}
+  try {
+    return posix.matchesGlob(path, glob)
+  } finally {
+    process.emitWarning = emitWarning
+  }
 }
