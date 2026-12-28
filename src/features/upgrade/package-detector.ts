@@ -559,6 +559,7 @@ export class PackageDetector {
           data: gated,
           held,
           heldUpgrades,
+          heldMajors,
           installed: installedInCooldown,
         } = this.applyReleaseAgePolicy(dep, packageData, installed)
         const gatedStable = gated.allVersions
@@ -635,6 +636,7 @@ export class PackageDetector {
           enginesNode: gated.enginesNode,
           heldByCooldown: held,
           heldUpgrades,
+          heldMajors,
           installedInCooldown: isOutdated ? undefined : installedInCooldown,
         }
         resolvedBySpecifier.set(dep.version, info)
@@ -671,7 +673,7 @@ export class PackageDetector {
     dep: DependencyEntry,
     packageData: PackageVersionData,
     installed: semver.SemVer
-  ): Pick<CooldownDecision, 'data' | 'held' | 'installed'> & { heldUpgrades?: HeldUpgrade[] } {
+  ): Omit<CooldownDecision, 'heldUpgrades' | 'withheldTotal'> & { heldUpgrades?: HeldUpgrade[] } {
     if (this.minimumReleaseAge <= 0) return { data: packageData }
     const exemption = releaseAgeExemption(dep.name, this.minimumReleaseAgeExclude)
     if (exemption === 'all') return { data: packageData }

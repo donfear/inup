@@ -96,6 +96,7 @@ export interface PackageInfo {
   allVersions?: string[] // All available versions from registry
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
   heldUpgrades?: HeldUpgrade[] // All the versions heldByCooldown counts, the lowest first
+  heldMajors?: HeldVersion[] // Not in those: the ones that ignoreMajor rules out as well, the lowest first
   installedInCooldown?: HeldVersion // Nothing is on offer, and the installed version is itself inside the cooldown
   patchPins?: string[] // Version selectors of the pnpm patches pinned to this package (`16.3.5`, `^2.0.0`)
   heldByPatch?: string // pnpm patch key (`next@16.3.5`) the --apply bump would orphan, so it is skipped
