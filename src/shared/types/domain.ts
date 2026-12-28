@@ -65,6 +65,7 @@ export interface PackageInfo {
   heldByPatch?: string // pnpm patch key (`next@16.3.5`) the --apply bump would orphan, so it is skipped
   applied?: string // The specifier --apply wrote for this declaration
   revertedByVerify?: string // The verify command this package's --apply upgrade failed, so it was put back
+  installFailed?: true // With revertedByVerify: it was the install that failed, so the command never ran
   lookupFailed?: boolean // The registry returned nothing (network, auth, not found): updates unknown
 }
 

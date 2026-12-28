@@ -22,3 +22,11 @@ export function insertInListOrder(names: string[], name: string): void {
   }
   names.splice(low, 0, name)
 }
+
+/**
+ * Whether npm accepts the name for a dependency. Names from before 2014 may have capitals, as
+ * JSONStream does. The few with one of `!'()*` in them are not covered.
+ */
+export function isPackageName(name: string): boolean {
+  return name.length <= 214 && /^(?:@[a-z\d~-][\w.~-]*\/)?[a-z\d~-][\w.~-]*$/i.test(name)
+}

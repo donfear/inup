@@ -112,6 +112,7 @@ export function buildHeadlessReport(
       if (pkg.heldByPatch) entry.heldByPatch = pkg.heldByPatch
       if (pkg.applied !== undefined) entry.applied = pkg.applied
       if (pkg.revertedByVerify) entry.revertedByVerify = pkg.revertedByVerify
+      if (pkg.installFailed) entry.installFailed = true
       const vulnerability = vulnerabilities?.get(pkg)
       if (vulnerability) entry.vulnerability = vulnerability
       if (unaudited.has(pkg)) entry.auditFailed = true

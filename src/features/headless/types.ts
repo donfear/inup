@@ -64,6 +64,7 @@ export interface HeadlessReportEntry {
   heldByPatch?: string // --apply skipped it: this pnpm patch key is pinned to a version the bump would leave
   applied?: string // --apply wrote this specifier (absent: left as it was)
   revertedByVerify?: string // --apply put it back: its upgrade fails this verify command
+  installFailed?: true // With revertedByVerify: it was the install that failed, so the command never ran
 }
 
 export interface HeadlessReport {
