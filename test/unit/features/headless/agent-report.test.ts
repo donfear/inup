@@ -841,7 +841,7 @@ Versions are the lowest each manifest allows; the lockfile may already have newe
 
 ## Next steps
 
-- Run the build and the tests, then commit the changed manifests together with the lockfile.
+- Run the build and the tests, then commit the changed manifests and lockfiles.
 - \`inup NAMES --agent --changelog\` shows what a breaking update changes.
 - Before a breaking update, look for code here that uses what it removes or renames.
 - \`inup NAMES --apply --target latest --agent\` writes the breaking update. Take related packages together, and the rest one at a time.
@@ -867,7 +867,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
         'Upgraded 1 package in 2 files and installed, except where "Versions only, no install" says so.\n'
       )
       expect(section(both, 'Next steps')).toEqual([
-        '- Run the build and the tests, then commit the changed manifests together with the lockfile.',
+        '- Run the build and the tests, then commit the changed manifests and lockfiles.',
       ])
       expect(section(both, NO_INSTALL)).toEqual(TEMPLATE_LINES)
 
@@ -891,7 +891,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
         'Upgraded 1 package in 1 file and installed. `npm test` passes.\nPut back because `npm test` fails with them: bad.\n'
       )
       expect(section(report, 'Next steps')).toEqual([
-        '- Commit the changed manifests together with the lockfile.',
+        '- Commit the changed manifests and lockfiles.',
       ])
       expect(section(report, 'Compatible updates')?.[0]).toBe(
         '- bad ^1.0.0 → 1.1.0: put back: `npm test` fails with it'

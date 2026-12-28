@@ -527,7 +527,7 @@ describe('--agent', { timeout: 60_000 }, () => {
       },
       apply: {
         upgraded: 'Upgraded 1 package in 2 files and installed.',
-        step: '- Run the build and the tests, then commit the changed manifests together with the lockfile.',
+        step: '- Run the build and the tests, then commit the changed manifests and lockfiles.',
       },
       installs: ['npm install in .', 'yarn install --no-immutable in examples/a'],
     },
@@ -545,7 +545,7 @@ describe('--agent', { timeout: 60_000 }, () => {
       },
       apply: {
         upgraded: `Upgraded 1 package in 2 files and installed, except where "${NO_INSTALL}" says so.`,
-        step: '- Run the build and the tests, then commit the changed manifests together with the lockfile.',
+        step: '- Run the build and the tests, then commit the changed manifests and lockfiles.',
         noInstall: [NEVER('templates/a/package.json')],
       },
       installs: ['npm install in .'],

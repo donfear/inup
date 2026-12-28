@@ -600,7 +600,7 @@ function nextSteps(
     steps.unshift(
       installsIn(pathsOf(writtenIn(report)), report) === 'none'
         ? '- Commit the changed manifests. No lockfile changed, because nothing was installed.'
-        : `- ${verify ? 'Commit' : 'Run the build and the tests, then commit'} the changed manifests together with the lockfile.`
+        : `- ${verify ? 'Commit' : 'Run the build and the tests, then commit'} the changed manifests and lockfiles.`
     )
   }
   return steps
