@@ -165,7 +165,8 @@ export class HeadlessRunner {
       } finally {
         // Last, below the install's own output, and also when the install failed. The plain report
         // says it on stdout.
-        if (options.apply || options.json) this.warnAboutCooldownNotices(vulnerabilities, options)
+        if (options.apply && options.target === 'latest') this.dropWrittenFixes(vulnerabilities)
+        if (options.apply || options.json) this.warnAboutCooldownNotices(vulnerabilities)
       }
 
       if (options.json) {
@@ -236,27 +237,26 @@ export class HeadlessRunner {
   }
 
   /**
-   * Warn on stderr about each known vulnerability that no upgrade fixes but the user can do
-   * something about, except where `--apply --target latest` just wrote a major that has the fix.
+   * `--apply --target latest` may just have written a major that has the fix. Then the cooldown holds
+   * none back any more, and neither the warning nor the report may ask for it.
    */
-  private warnAboutCooldownNotices(
-    vulnerabilities: Map<PackageInfo, HeadlessVulnerability>,
-    { apply, target }: HeadlessOptions
-  ): void {
-    const cooldown = this.detector.getCooldownDiagnostics()
-    if (!cooldown) return
-    const open = [...vulnerabilities].filter(([pkg, { fixedByLatest }]) => {
-      const wroteLatest =
-        apply &&
-        target === 'latest' &&
+  private dropWrittenFixes(vulnerabilities: Map<PackageInfo, HeadlessVulnerability>): void {
+    for (const [pkg, vulnerability] of vulnerabilities) {
+      const written =
         pkg.isOutdated &&
         !pkg.majorIgnored &&
         pkg.type !== 'peerDependencies' &&
         !pkg.heldByPatch &&
         !pkg.revertedByVerify
-      return !(wroteLatest && fixedByLatest)
-    })
-    const lines = describeCooldownNotices(cooldownNotices(new Map(open)), cooldown)
+      if (written && vulnerability.fixedByLatest) delete vulnerability.heldFix
+    }
+  }
+
+  /** Warn on stderr about each known vulnerability that no upgrade fixes but the user can act on. */
+  private warnAboutCooldownNotices(vulnerabilities: Map<PackageInfo, HeadlessVulnerability>): void {
+    const cooldown = this.detector.getCooldownDiagnostics()
+    if (!cooldown) return
+    const lines = describeCooldownNotices(cooldownNotices(vulnerabilities), cooldown)
     if (lines.length > 0) console.error(chalk.yellow(`Warning: ${lines.join('\n')}`))
   }
 

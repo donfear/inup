@@ -833,6 +833,39 @@ describe('HeadlessRunner.run', () => {
       logSpy.mockRestore()
     })
 
+    it.each([
+      ['put back', [], ['axios'], 1],
+      ['kept', ['axios'], [], 0],
+    ])(
+      'target=latest: a major with the fix that verify %s leaves the held fix right',
+      async (_, kept, reverted, heldFixes) => {
+        const held = {
+          version: '0.27.3',
+          publishedAt: '2026-09-17T00:00:00.000Z',
+          ageMinutes: 30,
+          eligibleInMinutes: 60,
+        }
+        const heldUpgrades = [{ ...held, takeEarly: 'add "axios@0.27.3"' }]
+        mocks.scanResult.mockResolvedValue([
+          { ...OUTDATED, heldByCooldown: { ...held, count: 1 }, heldUpgrades },
+        ])
+        const advisory = { id: 1, title: 'SSRF', severity: 'high', url: 'u' }
+        const vulnerabilities = [{ ...advisory, vulnerable_versions: '<0.27.3' }]
+        mocks.fetchVulnerabilities.mockResolvedValue(
+          new Map([['axios', { packageName: 'axios', highestSeverity: 'high', vulnerabilities }]])
+        )
+        mocks.verifiedRun.mockResolvedValue({ kept, reverted })
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+        const runner = new HeadlessRunner({ cwd: '/repo', verify: 'npm test' })
+        await runner.run({ apply: true, json: true, target: 'latest' })
+
+        const report = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))
+        expect(report.summary).toMatchObject({ vulnerable: 1, heldFixes })
+        logSpy.mockRestore()
+      }
+    )
+
     it('target=minor bumps in-range and skips major-only packages', async () => {
       mocks.scanResult.mockResolvedValue([OUTDATED, MAJOR_ONLY, UP_TO_DATE])
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
