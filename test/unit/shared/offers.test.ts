@@ -24,7 +24,7 @@ function offersFor(specifier: string, parsed: ParsedVersions) {
   const installed = semver.minVersion(specifier) as semver.SemVer
   const { data, deprecated, notOffered } = selectOffers(parsed, installed, specifier)
   const { latestVersion: latest, allVersions: stable, prereleaseVersions: prereleases } = data
-  return { latest, stable, prereleases, deprecated, notOffered }
+  return { latest, stable, prereleases, tagged: data.taggedPrerelease, deprecated, notOffered }
 }
 
 describe('selectOffers()', () => {
@@ -207,8 +207,74 @@ describe('selectOffers()', () => {
       })
       const released = published([...all, '1.0.0'])
       expect(offersFor('^1.0.0-preview.1', released)).toMatchObject({ notOffered: [] })
-      const tagged = published(all, { tag: '1.0.0-rc.1' })
-      expect(offersFor('^1.0.0-preview.1', tagged).notOffered).toHaveLength(1)
+    })
+
+    describe('that the tag is on', () => {
+      const beta = '7.0.0-beta.1'
+      const all = [beta, '7.0.0-beta.2', '9.0.0-beta.3']
+      const tag = '9.0.0-beta.3'
+
+      it('are the latest to a prerelease, of whatever version or channel, and stay out of the lists', () => {
+        const offers = offersFor(beta, published(all, { tag }))
+        expect(offers).toMatchObject({
+          latest: tag,
+          tagged: tag,
+          stable: [],
+          prereleases: ['7.0.0-beta.2', beta],
+          notOffered: [],
+        })
+        const channels = published(['1.0.0-dev.1', '1.0.0-dev.2', '1.0.0-rc.1'], {
+          tag: '1.0.0-rc.1',
+        })
+        expect(offersFor('1.0.0-dev.1', channels)).toMatchObject({
+          latest: '1.0.0-rc.1',
+          prereleases: ['1.0.0-dev.2', '1.0.0-dev.1'],
+          notOffered: [],
+        })
+      })
+
+      it('come after a newer stable version, but not after an older one', () => {
+        const named = { version: tag, reason: 'prerelease' }
+        const released = published([...all, '6.0.0', '7.0.0'], { tag })
+        expect(offersFor(beta, released)).toMatchObject({
+          latest: '7.0.0',
+          tagged: undefined,
+          notOffered: [named],
+        })
+        const before = published([...all, '6.0.0'], { tag })
+        expect(offersFor(beta, before)).toMatchObject({ latest: tag, notOffered: [] })
+        // To a stable version it is no update.
+        expect(offersFor('7.0.0', released)).toMatchObject({ latest: '7.0.0', tagged: undefined })
+        expect(offersFor('7.0.0', released).notOffered).toEqual([named])
+      })
+
+      it('are left out when they are deprecated, unless everything is', () => {
+        const gone = { [tag]: 'broken' }
+        expect(offersFor(beta, published(all, { tag, gone }))).toMatchObject({
+          latest: '7.0.0-beta.2',
+          tagged: undefined,
+          notOffered: [{ version: tag, reason: 'deprecated', deprecated: 'broken' }],
+        })
+        const every = Object.fromEntries(all.map((version) => [version, 'broken']))
+        expect(offersFor(beta, published(all, { tag, gone: every }))).toMatchObject({
+          latest: tag,
+          notOffered: [],
+        })
+        const stable = published(['7.0.0', tag], { tag, gone })
+        expect(offersFor('7.0.0', stable).notOffered).toEqual([
+          { version: tag, reason: 'prerelease' },
+        ])
+      })
+
+      it('are neither offered nor named when a hash hides whether they are newer', () => {
+        const [from, to] = ['1.0.0-dev-1620f7b9-20261111', '1.0.0-dev-2363bc2b-20261105']
+        const builds = published([from, to], { tag: to })
+        expect(offersFor(from, builds)).toMatchObject({ latest: from, notOffered: [] })
+        const next = published([from, '1.0.1-dev-0363bc2b-20261115'], {
+          tag: '1.0.1-dev-0363bc2b-20261115',
+        })
+        expect(offersFor(from, next)).toMatchObject({ latest: '1.0.1-dev-0363bc2b-20261115' })
+      })
     })
 
     it('are named when there is nothing else', () => {
@@ -220,6 +286,34 @@ describe('selectOffers()', () => {
         { version: '1.0.0-alpha.1', reason: 'prerelease' },
       ])
     })
+  })
+
+  it('has every newer stable version on demand, the lowest first, and why it is not on offer', () => {
+    const gone = { '1.2.0': 'broken', '3.0.0': 'too early' }
+    const newer = (specifier: string, versions: string[], tag?: string) =>
+      selectOffers(
+        published(versions, { gone, tag }),
+        semver.minVersion(specifier) as semver.SemVer,
+        specifier
+      ).newerVersions()
+    const all = ['0.9.0', '1.0.0', '1.1.0', '1.2.0', '1.3.0', '2.0.0-rc.1', '2.0.0', '3.0.0']
+    expect(newer('^1.0.0', all, '1.3.0')).toEqual([
+      { version: '1.1.0', reason: 'notNewest' },
+      { version: '1.2.0', reason: 'deprecated', deprecated: 'broken' },
+      { version: '1.3.0', reason: 'notNewest' },
+      { version: '2.0.0', reason: 'aboveLatestTag', latestTag: '1.3.0' },
+      {
+        version: '3.0.0',
+        reason: 'aboveLatestTag',
+        latestTag: '1.3.0',
+        deprecated: 'too early',
+      },
+    ])
+    // Not the one in use, nor the prereleases of its own channel.
+    expect(newer('2.0.0', all.slice(0, -1))).toEqual([])
+    expect(newer('2.0.0-rc.0', all.slice(0, -1))).toEqual([
+      { version: '2.0.0', reason: 'notNewest' },
+    ])
   })
 
   it('leaves out versions that no package manager can read', () => {
@@ -240,13 +334,24 @@ describe('selectOffers()', () => {
 
 describe('describeNotOffered()', () => {
   it('says why', () => {
-    expect(
-      describeNotOffered({ version: '2.0.0', reason: 'aboveLatestTag', latestTag: '1.5.0' })
-    ).toBe("above the registry's latest tag (1.5.0)")
-    expect(describeNotOffered({ version: '2.0.0', reason: 'deprecated' })).toBe('deprecated')
-    expect(describeNotOffered({ version: '2.0.0-rc.1', reason: 'prerelease' })).toBe('a prerelease')
-    expect(describeNotOffered({ version: '2.0.0-rc.1', reason: 'otherChannel' })).toBe(
-      'a prerelease of another channel'
+    expect(describeNotOffered({ reason: 'aboveLatestTag', latestTag: '1.5.0' })).toBe(
+      "above the registry's latest tag (1.5.0)"
+    )
+    expect(describeNotOffered({ reason: 'deprecated' })).toBe('deprecated')
+    expect(describeNotOffered({ reason: 'prerelease' })).toBe('a prerelease')
+    expect(describeNotOffered({ reason: 'otherChannel' })).toBe('a prerelease of another channel')
+    expect(describeNotOffered({ reason: 'notNewest' })).toBe('not the newest version')
+  })
+
+  it('has every reason', () => {
+    const deprecated = 'broken'
+    expect(describeNotOffered({ reason: 'deprecated', deprecated })).toBe('deprecated')
+    expect(describeNotOffered({ reason: 'notNewest', deprecated })).toBe(
+      'not the newest version and deprecated'
+    )
+    const above = { reason: 'aboveLatestTag' as const, latestTag: '1.5.0' }
+    expect(describeNotOffered({ ...above, inCooldown: true, deprecated })).toBe(
+      "above the registry's latest tag (1.5.0), still inside the cooldown and deprecated"
     )
   })
 })

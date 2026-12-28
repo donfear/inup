@@ -45,7 +45,6 @@ import type {
 import {
   buildRangeCandidates,
   findRangeTargetVersion,
-  highestOverallVersion,
   isBreakingUpdate,
   isSimpleVersionSpecifier,
   noteOn,
@@ -588,10 +587,10 @@ export class PackageDetector {
           this.ignoresMajor(dep.name)
         )
         // For a prerelease "latest" is the newest stable version, once that is
-        // newer, and until then the newest prerelease of the same version.
-        const effectiveLatest = currentIsPrerelease
-          ? (highestOverallVersion(gatedStable, gatedPrereleases) ?? gated.latestVersion)
-          : gated.latestVersion
+        // newer, until then the prerelease the tag is on, and else the newest
+        // of its own channel.
+        const { latestVersion: effectiveLatest, taggedPrerelease } = gated
+        const skipped = [...(taggedPrerelease ? [taggedPrerelease] : []), ...offers.deprecated]
 
         const installedClean = installed.version
         // Nothing that semver can't read is left in the pools.
@@ -636,8 +635,8 @@ export class PackageDetector {
           majorIgnored,
           // With the deprecated ones: a major version can begin with one, and its
           // release notes say what breaks.
-          allVersions: [...offers.deprecated, ...candidateVersions],
-          skippedVersions: offers.deprecated,
+          allVersions: [...skipped, ...candidateVersions],
+          skippedVersions: skipped,
           deprecated: noteOn(gated.deprecations, effectiveLatest),
           enginesNode: noteOn(gated.engines, effectiveLatest),
           notOffered,

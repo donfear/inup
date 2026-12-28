@@ -1,11 +1,16 @@
 import * as semver from 'semver'
 import { prereleasesFor } from './prerelease-channel'
 import type { NotOffered, PackageInfo } from './types/domain'
-import { findRangeTargetVersion, highestOverallVersion, type ParsedVersions } from './versions'
+import {
+  findRangeTargetVersion,
+  highestOverallVersion,
+  type OfferedVersions,
+  type ParsedVersions,
+} from './versions'
 
 export interface Offers {
   /** The package with only the versions that may be offered, and the older ones. */
-  data: ParsedVersions
+  data: OfferedVersions
   /** The newer versions left out because they are deprecated, the newest first. */
   deprecated: string[]
   /** What would have been offered otherwise, and why it is not. */
@@ -24,7 +29,8 @@ export interface Offers {
  *
  * - Nothing above the registry's `latest` tag, as with npm and pnpm: it says which version the author
  *   means for everybody. Whoever is past it already doesn't go back, and then it says nothing.
- * - Prereleases only to a prerelease, and only of its own channel (see `prereleasesFor`).
+ * - Prereleases only to a prerelease, and only of its own channel (see `prereleasesFor`). Or the one
+ *   the tag is on, while there is no newer stable version: that is the latest to its author.
  * - No deprecated version while there is one that isn't, from the version in use on.
  */
 export function selectOffers(
@@ -36,7 +42,7 @@ export function selectOffers(
   const isPrerelease = installed.prerelease.length > 0
   const { own: prereleases, elsewhere } = isPrerelease
     ? prereleasesFor(installed, published)
-    : { own: [] }
+    : { own: [], elsewhere: [] }
   const leftOut = new Set<string>()
   // The newest first: these prereleases are all older than any newer stable version.
   const newer: string[] = []
@@ -80,21 +86,37 @@ export function selectOffers(
   for (const version of deprecated.filter((one) => wouldBe.includes(one))) {
     notOffered.push({ version, reason: 'deprecated', deprecated: messages.get(version) })
   }
-  // The tag can be on a prerelease of another channel, or there can be nothing else.
+  // The tag can be on a prerelease that is none of these, or there can be nothing else.
   const onlyPrereleases = !isPrerelease && parsed.allVersions.length === 0
-  const prerelease = onlyPrereleases ? (tag ?? published[0]) : tag
+  const tagged = onlyPrereleases ? (tag ?? published[0]) : tag
+  let taggedPrerelease: string | undefined
   if (
-    prerelease &&
-    semver.prerelease(prerelease) &&
-    ![installed.version, ...newer].includes(prerelease)
+    tagged &&
+    semver.prerelease(tagged) &&
+    ![installed.version, ...newer].includes(tagged) &&
+    // Of two builds with a hash nobody can say which is newer, the tag or not.
+    (!isPrerelease || semver.parse(tagged)?.compareMain(installed) || elsewhere.includes(tagged))
   ) {
-    notOffered.push({ version: prerelease, reason: 'prerelease' })
+    const message = messages.get(tagged)
+    const isStableNewer = allVersions.length > 0 && semver.gt(allVersions[0], installed)
+    if (isPrerelease && !isStableNewer && (!message || firstFine === undefined)) {
+      taggedPrerelease = tagged
+    } else {
+      notOffered.push({
+        version: tagged,
+        ...(isPrerelease && message
+          ? { reason: 'deprecated', deprecated: message }
+          : { reason: 'prerelease' }),
+      })
+    }
   }
 
-  const latestVersion = highestOverallVersion(allVersions, prereleaseVersions) ?? installed.version
+  const latestVersion =
+    taggedPrerelease ?? highestOverallVersion(allVersions, prereleaseVersions) ?? installed.version
   // Not once there is something newer to go to.
-  if (elsewhere && elsewhere !== prerelease && semver.gt(elsewhere, latestVersion)) {
-    notOffered.push({ version: elsewhere, reason: 'otherChannel' })
+  const [newestElsewhere] = elsewhere
+  if (newestElsewhere && newestElsewhere !== tagged && semver.gt(newestElsewhere, latestVersion)) {
+    notOffered.push({ version: newestElsewhere, reason: 'otherChannel' })
   }
 
   const newerVersions = () => {
@@ -113,7 +135,7 @@ export function selectOffers(
   }
 
   return {
-    data: { ...parsed, latestVersion, allVersions, prereleaseVersions },
+    data: { ...parsed, latestVersion, allVersions, prereleaseVersions, taggedPrerelease },
     deprecated,
     notOffered,
     newerVersions,
@@ -134,11 +156,13 @@ export function describeNotOffered({
     otherChannel: 'a prerelease of another channel',
     notNewest: 'not the newest version',
   }
-  const more = [
+  const reasons = [
+    why[reason],
     ...(inCooldown ? ['still inside the cooldown'] : []),
     ...(deprecated && reason !== 'deprecated' ? ['deprecated'] : []),
   ]
-  return [why[reason], ...more].join(' and ')
+  const last = reasons.pop()
+  return reasons.length > 0 ? `${reasons.join(', ')} and ${last}` : `${last}`
 }
 
 /** The block of a report about them, one line for each version however many files declare it. */

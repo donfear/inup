@@ -57,8 +57,8 @@ function follows(from: string[], to: string[], hashPlaces: Set<number>): boolean
 export interface Prereleases {
   /** Those of the same channel, or of its next stages, and all that are older. */
   own: string[]
-  /** The newest one of another channel, if it comes after the installed version. */
-  elsewhere?: string
+  /** Those of other channels that come after the installed version, the newest first. */
+  elsewhere: string[]
 }
 
 /**
@@ -80,10 +80,10 @@ export function prereleasesFor(installed: semver.SemVer, prereleases: string[]):
     line.flatMap(({ parts }) => parts.flatMap((part, index) => (isHash(part) ? [index] : [])))
   )
   const own: string[] = []
-  let elsewhere: string | undefined
+  const elsewhere: string[] = []
   for (const { version, parsed, parts } of line) {
     if (parsed.compare(installed) <= 0 || follows(from, parts, hashPlaces)) own.push(version)
-    else if (!elsewhere && hasOrder(parts, hashPlaces)) elsewhere = version
+    else if (hasOrder(parts, hashPlaces)) elsewhere.push(version)
   }
   return { own, elsewhere }
 }

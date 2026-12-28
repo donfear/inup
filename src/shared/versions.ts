@@ -40,6 +40,15 @@ export interface ParsedVersions {
   publishTimes?: Record<string, string>
 }
 
+/** The versions that somebody may be offered: see `selectOffers`. */
+export interface OfferedVersions extends ParsedVersions {
+  /**
+   * For somebody on a prerelease: the one that the latest tag is on, when that is of another version
+   * or channel, and there is no newer stable version. Only the latest goes there, never the range.
+   */
+  taggedPrerelease?: string
+}
+
 export function parseVersions(raw: string): ParsedVersions {
   const data = JSON.parse(raw) as {
     'dist-tags'?: { latest?: unknown } | null

@@ -886,6 +886,35 @@ describe('what is known of the other versions', () => {
     expect(report.outdated[1]).not.toHaveProperty('advisoriesByVersion')
   })
 
+  it('has the versions of a vulnerable package that are not on offer, prereleases aside', () => {
+    const above = { version: '3.0.0', reason: 'aboveLatestTag' as const, latestTag: '1.0.0' }
+    const pkg = makePackageInfo({
+      latestVersion: '1.0.0',
+      rangeVersion: '^1.0.0',
+      notOffered: [{ version: '3.0.0-rc.1', reason: 'prerelease' }, above],
+      newerVersions: () => [
+        { version: '2.0.0', reason: 'notNewest' },
+        above,
+        { ...above, version: '4.0.0' },
+      ],
+    })
+    // The prerelease was asked about because another package.json declares it. npm knows of nothing
+    // that affects one, which is no answer.
+    const versions = ['2.0.0', '3.0.0-rc.1', '3.0.0', '4.0.0']
+    const known = new KnownAdvisories(versions.map((version) => ({ name: 'test-pkg', version })))
+    const asked = (found: HeadlessVulnerability | undefined) => {
+      const report = buildHeadlessReport([pkg], [pkg], new Map(found ? [[pkg, found]] : []), {
+        known,
+        installed: new Map([[pkg, undefined]]),
+      })
+      return Object.keys(report.outdated[0].advisoriesByVersion ?? {})
+    }
+    expect(asked(vulnerability())).toEqual(['3.0.0', '4.0.0'])
+    const notOfferedFix = { version: '2.0.0', reason: 'notNewest' as const, clears: 2 }
+    expect(asked(vulnerability({ notOfferedFix }))).toEqual(['2.0.0', '3.0.0', '4.0.0'])
+    expect(asked(undefined)).toEqual([])
+  })
+
   it('is left out without an audit, but not what is installed', () => {
     const pkg = makePackageInfo()
     const absent = makePackageInfo({ name: 'absent' })

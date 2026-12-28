@@ -118,7 +118,7 @@ export interface PackageInfo {
   enginesNode?: string // declared engines.node range for the latest version, if any
   vulnerability?: VulnerabilitySummary // Security vulnerability info (loaded on demand)
   allVersions?: string[] // The versions up to the ones on offer, as far as the package's own channel goes
-  skippedVersions?: string[] // Of those, the newer ones that are not on offer because they are deprecated
+  skippedVersions?: string[] // Of those, the newer ones that are not for every target: deprecated, or a prerelease only the latest goes to
   notOffered?: NotOffered[] // What would be on offer otherwise, and why it is not
   newerVersions?: () => NotOffered[] // Every newer stable version, the lowest first, with why it isn't on offer in case it isn't
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it

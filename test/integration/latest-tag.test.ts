@@ -79,6 +79,14 @@ const PACKAGES: Record<string, Record<string, number>> = {
   // The release candidate is out, and somebody is still on the previews.
   preview: published('0.9.0', '1.0.0-preview.2', '1.0.0-rc.1', '1.0.0-rc-2363bc2b-20261105'),
   nightly: published('0.9.0', '1.0.0-canary-1620f7b9-20261111', '1.0.0-canary-2363bc2b-20261105'),
+  // Like @mui/lab: never anything but betas, and the tag is on the one of the next major version.
+  lab: published('7.0.1-beta.25', '7.0.1-beta.26', '9.0.0-beta.11', '9.0.0-beta.12'),
+  // The tag is on a prerelease too, but there is a stable version on the way.
+  risen: published('2.0.0-beta.1', '2.0.0', '3.0.0-rc.1'),
+  crossing: published('2.0.0-beta.1', '2.0.0-beta.2', '2.0.0-canary.7'),
+  fickle: published('1.0.0-canary-1620f7b9-20261111', '1.0.0-canary-2363bc2b-20261105'),
+  recalled: published('1.0.0-beta.1', '1.0.0-beta.2', '2.0.0-beta.1'),
+  sudden: { '1.0.0-beta.1': OLD, '1.0.0-beta.2': OLD, '2.0.0-beta.1': 1 },
 }
 const TAGS = {
   accident: '0.89.1',
@@ -97,12 +105,19 @@ const TAGS = {
   hasty: '1.0.0',
   preview: '0.9.0',
   nightly: '0.9.0',
+  lab: '9.0.0-beta.11',
+  risen: '3.0.0-rc.1',
+  crossing: '2.0.0-canary.7',
+  fickle: '1.0.0-canary-2363bc2b-20261105',
+  recalled: '2.0.0-beta.1',
+  sudden: '2.0.0-beta.1',
 }
 const DEPRECATED = {
   taken: { '1.0.2': 'broken build', '1.2.0': 'use 1.1.0' },
   abandoned: { '1.0.0': 'no longer maintained', '1.1.0': 'no longer maintained' },
   withdrawn: { '1.1.0': 'use another' },
   hopeless: { '1.1.0': 'use another' },
+  recalled: { '2.0.0-beta.1': 'broken' },
 }
 const affected = (range: string) => ({ severity: 'high', vulnerable_versions: range })
 const ADVISORIES = {
@@ -238,6 +253,20 @@ describe('the version on offer is the one the author means', () => {
     ['waiting', '^2.0.0-beta.1', ['^2.0.0-rc.1', '^2.0.0-rc.1', '^2.0.0-rc.1']],
     // By its hash, the build of 2019 is the highest.
     ['canary', HASHES[0], [HASHES[0], HASHES[0], '0.9.0']],
+    // The tag is on a prerelease of the next major version: only the latest goes there.
+    ['lab', '^7.0.1-beta.25', ['^7.0.1-beta.26', '^7.0.1-beta.26', '^9.0.0-beta.11']],
+    ['lab', '7.0.1-beta.26', ['7.0.1-beta.26', '7.0.1-beta.26', '9.0.0-beta.11']],
+    ['lab', '^9.0.0-beta.11', ['^9.0.0-beta.11', '^9.0.0-beta.11', '^9.0.0-beta.11']],
+    // Past the tag: nobody goes back.
+    ['lab', '^9.0.0-beta.12', ['^9.0.0-beta.12', '^9.0.0-beta.12', '^9.0.0-beta.12']],
+    // Or on one of another channel.
+    ['crossing', '^2.0.0-beta.1', ['^2.0.0-beta.2', '^2.0.0-beta.2', '^2.0.0-canary.7']],
+    // A stable version comes first.
+    ['risen', '^2.0.0-beta.1', ['^2.0.0', '^2.0.0', '^2.0.0']],
+    ['risen', '^2.0.0', ['^2.0.0', '^2.0.0', '^2.0.0']],
+    // Nobody can say which of the two is newer, and one that was taken back is no better.
+    ['fickle', '^1.0.0-canary-1620f7b9-20261111', Array(3).fill('^1.0.0-canary-1620f7b9-20261111')],
+    ['recalled', '^1.0.0-beta.1', ['^1.0.0-beta.2', '^1.0.0-beta.2', '^1.0.0-beta.2']],
   ])(
     'a prerelease, %s %s: minor, patch and latest write %j',
     async (name, range, expected) => {
@@ -348,6 +377,50 @@ describe('the version on offer is the one the author means', () => {
     )
     const report = await reportOn({ dependencies: { preview: '^1.0.0-preview.2' } })
     expect(report.notOffered).toMatchObject([{ version: '1.0.0-rc.1', reason: 'otherChannel' }])
+  }, 30_000)
+
+  it('says where the tag is when it is on a prerelease that is not on offer, unless nobody can tell which is newer', async () => {
+    const dependencies = {
+      fickle: '1.0.0-canary-1620f7b9-20261111',
+      lab: '^7.0.1-beta.25',
+      recalled: '^1.0.0-beta.2',
+      risen: '^2.0.0',
+    }
+    const report = await reportOn({ dependencies })
+    expect(report.outdated).toMatchObject([
+      { name: 'lab', range: '7.0.1-beta.26', latest: '9.0.0-beta.11', hasMajorUpdate: true },
+    ])
+    const { stdout } = await run({ dependencies }, { audit: false })
+    expect(stdout).toBe(
+      [
+        'lab  ^7.0.1-beta.25 → 9.0.0-beta.11  [dependencies] (major)',
+        '',
+        '1 package(s) outdated across 1 file(s).',
+        '',
+        'Not offered (2):',
+        '  recalled  2.0.0-beta.1  deprecated',
+        '  risen  3.0.0-rc.1  a prerelease',
+      ].join('\n')
+    )
+    const ignoring = { 'inup.config.json': '{ "ignoreMajor": ["lab"] }' }
+    const [lab] = (await reportOn({ dependencies: { lab: '^7.0.1-beta.25' } }, ignoring)).outdated
+    expect(lab).toMatchObject({ hasMajorUpdate: false, majorIgnored: true })
+  }, 30_000)
+
+  it('stays within the channel while the cooldown holds the prerelease the tag is on', async () => {
+    const cooldown = { 'pnpm-workspace.yaml': 'minimumReleaseAge: 10080\n' }
+    const manifest = { dependencies: { sudden: '^1.0.0-beta.1' } }
+    const report = await reportOn(manifest, cooldown)
+    expect(report.outdated).toMatchObject([
+      {
+        range: '1.0.0-beta.2',
+        latest: '1.0.0-beta.2',
+        heldByCooldown: { version: '2.0.0-beta.1', count: 1 },
+      },
+    ])
+    expect(report.notOffered).toEqual([])
+    await run(manifest, { apply: true, target: 'latest', audit: false }, cooldown)
+    expect(JSON.parse(read('package.json')).dependencies).toEqual({ sudden: '^1.0.0-beta.2' })
   }, 30_000)
 
   it('stays below the tag while the cooldown holds the version it is on', async () => {
