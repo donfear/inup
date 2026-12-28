@@ -497,6 +497,14 @@ describe('credentials', () => {
         files: { 'app/.npmrc': AUTH, 'home/.npmrc': `registry=${OURS}` },
       },
       {
+        name: 'the bunfig of the user, for the one of a project',
+        packageManager: 'bun@1.3.14',
+        files: {
+          'app/.npmrc': AUTH,
+          'home/.bunfig.toml': `[install]\nregistry = "${OURS}"\n`,
+        },
+      },
+      {
         name: 'the same folder above',
         packageManager: 'yarn@1.22.22',
         files: { '.npmrc': AUTH, '.yarnrc': `registry "${OURS}"\n` },
