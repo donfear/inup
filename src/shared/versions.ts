@@ -117,6 +117,17 @@ function sortPrereleasesDescending(keys: string[]): string[] {
  * (the lowest version actually allowed) where coerce yielded 2.0.0.
  */
 export function parseCurrentVersion(specifier: string): semver.SemVer | null {
+  const known = parsedSpecifiers.get(specifier)
+  if (known !== undefined) return known
+  const version = parseSpecifier(specifier)
+  parsedSpecifiers.set(specifier, version)
+  return version
+}
+
+/** A monorepo has the same few specifiers in thousands of places, and each is compared many times. */
+const parsedSpecifiers = new Map<string, semver.SemVer | null>()
+
+function parseSpecifier(specifier: string): semver.SemVer | null {
   const trimmed = specifier.trim()
   // Pure wildcards ('x', 'x.x', '*', '') pin nothing — minVersion would
   // resolve them to 0.0.0 and flag every such dep as outdated (and a later

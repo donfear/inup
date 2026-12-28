@@ -218,6 +218,12 @@ describe('version utils', () => {
   })
 
   describe('parseCurrentVersion()', () => {
+    it('reads each specifier once, also one that pins nothing', () => {
+      expect(parseCurrentVersion('^7.6.5')).toBe(parseCurrentVersion('^7.6.5'))
+      expect(parseCurrentVersion('*')).toBeNull()
+      expect(parseCurrentVersion('*')).toBeNull()
+    })
+
     it('preserves prerelease tags on bare versions', () => {
       expect(parseCurrentVersion('1.0.0-beta.2')?.version).toBe('1.0.0-beta.2')
       expect(parseCurrentVersion('16.0.0-preview.9')?.version).toBe('16.0.0-preview.9')
