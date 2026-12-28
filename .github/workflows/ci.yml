@@ -140,6 +140,11 @@ jobs:
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.node == '24' }}
         run: node test/e2e/run-scripts.mjs
 
+      # Which registry hears the name of a package is the same for inup and for the package manager.
+      - name: Compare registries with real package managers
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.node == '24' }}
+        run: node test/e2e/registries.mjs
+
       # Smoke run of the offline benchmark: proves the harness still executes
       # and prints the numbers for the log. Not a gate — CI runners are too
       # noisy to assert on timings.
