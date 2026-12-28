@@ -400,5 +400,32 @@ describe('PackageManagerDetector', () => {
         errorSpy.mockRestore()
       }
     })
+
+    it('looks into each folder once for all projects that are asked about together', () => {
+      const known = new Map()
+      const detect = (...path: string[]) =>
+        PackageManagerDetector.detectQuietly(join(testDir, ...path), known)
+      for (const name of ['a', 'b']) mkdirSync(join(testDir, name))
+      writeFileSync(join(testDir, 'yarn.lock'), '')
+      expect(detect('a')).toBe('yarn')
+
+      rmSync(join(testDir, 'yarn.lock'))
+      writeFileSync(join(testDir, 'b', 'pnpm-lock.yaml'), '')
+      expect(detect('b')).toBe('pnpm')
+      expect(detect('a')).toBe('yarn')
+      expect(detect('c')).toBe('yarn')
+    })
+
+    it('counts a lockfile in the home directory for that folder only, whoever is first', () => {
+      home.dir = testDir
+      try {
+        writeFileSync(join(testDir, 'pnpm-lock.yaml'), '')
+        const known = new Map()
+        expect(PackageManagerDetector.detectQuietly(testDir, known)).toBe('pnpm')
+        expect(PackageManagerDetector.detectQuietly(join(testDir, 'app'), known)).toBeUndefined()
+      } finally {
+        home.dir = undefined
+      }
+    })
   })
 })

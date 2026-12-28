@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   fetchVulnerabilities: vi.fn(),
   upgradePackages: vi.fn(async (choices: unknown[]) => choices),
   installPlaces: {
-    of: vi.fn((dir: string) => [{ dir }]),
+    reachOf: vi.fn((directory: string) => ({ directory, root: directory })),
     whyNotInstalled: vi.fn((dir: string) =>
       dir.startsWith('/repo/templates') ? 'neverInstalled' : undefined
     ),

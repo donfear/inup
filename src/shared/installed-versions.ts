@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import * as semver from 'semver'
 import { findUp } from './fs/find-up'
-import { isWithin, realFolder } from './fs/paths'
 import type { InstallPlaces } from './install-places'
 
 /**
@@ -15,7 +14,6 @@ import type { InstallPlaces } from './install-places'
 export class InstalledVersions {
   // A monorepo asks for the same hoisted package once per workspace.
   private readonly known = new Map<string, string | undefined>()
-  private readonly projects = new Map<string, { directory: string; root: string }>()
   private readonly withModules = new Map<string, boolean>()
 
   constructor(private readonly places: InstallPlaces) {}
@@ -31,7 +29,8 @@ export class InstalledVersions {
   }
 
   private findFor(name: string, range: string, folder: string): string | undefined {
-    const { directory, root } = this.projectIn(folder)
+    // Node.js looks from the real folder of a project that is linked.
+    const { directory, root } = this.places.reachOf(folder)
     const nearest = findUp(directory, (dir) => {
       const version = this.versionIn(dir, name)
       return version || dir === root ? { dir, version } : undefined
@@ -42,20 +41,6 @@ export class InstalledVersions {
     const { dir, version } = nearest
     const own = dir === directory || semver.satisfies(version, range, { includePrerelease: true })
     return own ? version : undefined
-  }
-
-  /** The folder as Node.js sees it, and the last one above that can have something installed for it. */
-  private projectIn(folder: string): { directory: string; root: string } {
-    let project = this.projects.get(folder)
-    if (!project) {
-      const directory = realFolder(folder)
-      const roots = this.places.of(folder).map(({ dir }) => realFolder(dir))
-      const around = roots.filter((root) => isWithin(root, directory))
-      const [root = directory] = around.sort((a, b) => a.length - b.length)
-      project = { directory, root }
-      this.projects.set(folder, project)
-    }
-    return project
   }
 
   private versionIn(directory: string, name: string): string | undefined {

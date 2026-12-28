@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { readOptionalFile } from './fs/io'
-import { findLinks, type Link, pathsThrough } from './fs/links'
+import { findLinks, isPassedOver, type Link, pathsThrough } from './fs/links'
 import { isWithin, realFolder } from './fs/paths'
-import { hasLockFile, PackageManagerDetector } from './package-manager'
+import { type FolderHints, hasLockFile, PackageManagerDetector } from './package-manager'
 import { declaredVersion, yarnVersion } from './package-manager-version'
 import type { PackageManager, PackageManagerInfo } from './types'
 import {
@@ -55,6 +55,8 @@ export class InstallPlaces {
   private readonly byRoot = new Map<string, InstallPlace>()
   private readonly rootsByFolder = new Map<string, WorkspaceOf[]>()
   private readonly managers = new Map<string, PackageManagerInfo>()
+  private readonly hints: FolderHints = new Map()
+  private readonly realPaths = new Map<string, string>()
   private readonly files = new Map<string, { value?: unknown; error?: unknown }>()
   private links?: Link[]
 
@@ -87,6 +89,18 @@ export class InstallPlaces {
     return places
   }
 
+  /**
+   * The real folder of the project, and the last one above it that an install can put packages in for
+   * it. That is its own when nothing above belongs to it.
+   */
+  reachOf(projectDir: string): { directory: string; root: string } {
+    const directory = this.real(resolve(projectDir))
+    const roots = this.of(projectDir).map(({ dir }) => this.real(dir))
+    const around = roots.filter((root) => isWithin(root, directory))
+    const [root = directory] = around.sort((a, b) => a.length - b.length)
+    return { directory, root }
+  }
+
   /** Why the versions in `projectDir` are written without any install, when that is so. */
   whyNotInstalled(projectDir: string): NotInstalledReason | undefined {
     const [{ skipped }, ...others] = this.of(projectDir)
@@ -96,12 +110,12 @@ export class InstallPlaces {
   /** The project's folder, and with a package.json that is linked those of the links as well. */
   private foldersOf(dir: string): string[] {
     const own = join(dir, 'package.json')
-    const manifest = realFolder(own)
+    const manifest = this.real(own)
     const links = this.findLinks().filter(({ target }) => target === manifest)
     const files = [own, manifest, ...links.map(({ path }) => path)]
     const folders = files
       .filter((file) => basename(file) === 'package.json')
-      .map((file) => realFolder(dirname(file)))
+      .map((file) => this.real(dirname(file)))
     const projects = [...new Set(folders)]
     if (projects.length === 1) return [dir]
     // Such as the root and `config/`, which only holds the file.
@@ -121,7 +135,7 @@ export class InstallPlaces {
 
   /** The place of all projects that are installed at `root`. */
   private placeAt(root: string, member: string): InstallPlace {
-    const real = realFolder(root)
+    const real = this.real(root)
     let place = this.byRoot.get(real)
     if (!place) {
       place = this.describe(root, member)
@@ -143,7 +157,7 @@ export class InstallPlaces {
       case 'pnpm': {
         // In a project that the workspace around it doesn't list, pnpm 9 and 10 install that
         // workspace and leave the project out. Newer versions need no flag, and take it.
-        const real = realFolder(root)
+        const real = this.real(root)
         const around = findPnpmWorkspace(real, this.read)
         if (around && around.root !== real) place.command += ' --ignore-workspace'
         break
@@ -157,7 +171,7 @@ export class InstallPlaces {
         // process started in it is somewhere else.
         if (
           findListingRoot(root, () => packageManager.name, this.read).root &&
-          isWithin(realFolder(root), realFolder(member))
+          isWithin(this.real(root), this.real(member))
         ) {
           place.cwd = member
         }
@@ -167,23 +181,22 @@ export class InstallPlaces {
 
   /** Whether an install was run in `folder`, or inup is started there. */
   private isInstalled(folder: string): boolean {
-    if (hasLockFile(folder) || isWithin(realFolder(folder), this.startedIn)) return true
+    if (hasLockFile(folder) || isWithin(this.real(folder), this.startedIn)) return true
     // In a member it comes from the install of the workspace, too.
     return existsSync(join(folder, 'node_modules')) && this.workspacesAbove(folder).length === 0
   }
 
   /** Inside a workspace, that is: other projects are installed all the same. */
   private wasNeverInstalled(root: string): boolean {
-    if (this.isInstalled(root)) return false
-    return (
+    const isInside =
       this.workspacesAbove(root).length > 0 ||
-      findWorkspacesAround(realFolder(root), this.read).length > 0
-    )
+      findWorkspacesAround(this.real(root), this.read).length > 0
+    return isInside && !this.isInstalled(root)
   }
 
   private workspacesAbove(folder: string): WorkspaceOf[] {
-    const real = realFolder(folder)
-    return this.workspacesOf(folder).filter(({ root }) => realFolder(root) !== real)
+    const real = this.real(folder)
+    return this.workspacesOf(folder).filter(({ root }) => this.real(root) !== real)
   }
 
   /** The workspaces that have the project in `folder` in them, by any path that leads to it. */
@@ -192,7 +205,7 @@ export class InstallPlaces {
     if (!found) {
       // Two workspaces can have each other for a member.
       this.rootsByFolder.set(folder, [])
-      const real = realFolder(folder)
+      const real = this.real(folder)
       const paths = [
         ...[...new Set([folder, real])].map((path) => ({ path })),
         ...pathsThrough(this.findLinks(), real),
@@ -238,6 +251,29 @@ export class InstallPlaces {
     return this.links
   }
 
+  /**
+   * `realFolder`, asked once, and not at all below the folder inup is started in: that one is real, and
+   * all links in it are known. With thousands of projects that is most of the time this class takes.
+   */
+  private real(path: string): string {
+    let real = this.realPaths.get(path)
+    if (real === undefined) {
+      const isBelow = path.startsWith(this.startedIn + sep)
+      const names = isBelow ? path.slice(this.startedIn.length).split(sep) : []
+      if (!isBelow || names.some(isPassedOver)) real = realFolder(path)
+      else {
+        const folder = dirname(path)
+        const parent = this.real(folder)
+        real =
+          parent === folder
+            ? (this.findLinks().find((link) => link.path === path)?.target ?? path)
+            : this.real(join(parent, basename(path)))
+      }
+      this.realPaths.set(path, real)
+    }
+    return real
+  }
+
   /** Yarn 2 and newer take a project without a yarn.lock for a part of the one above it. */
   private yarnRefuses(dir: string): boolean {
     if (declaredVersion(dir, 'yarn', this.read) || existsSync(join(dir, 'yarn.lock'))) return false
@@ -253,7 +289,7 @@ export class InstallPlaces {
     if (!found) {
       const name: PackageManager | undefined = this.forAll
         ? undefined
-        : PackageManagerDetector.detectQuietly(dir)
+        : PackageManagerDetector.detectQuietly(dir, this.hints)
       found = name ? PackageManagerDetector.getInfo(name) : this.packageManager
       this.managers.set(dir, found)
     }

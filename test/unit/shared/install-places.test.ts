@@ -780,5 +780,9 @@ describe('InstallPlaces', () => {
       expect(asked.of(join(root, path))[0]).toBe(place)
     }
     expect(asked.of(join(root, 'same-repo', 'packages', 'a'))[0]).toBe(place)
+
+    // Nobody walks through node_modules to find links there.
+    link('repo/packages/a', 'repo/node_modules/a')
+    expect(asked.of(join(root, 'repo', 'node_modules', 'a'))[0]).toBe(place)
   })
 })

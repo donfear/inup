@@ -3,10 +3,10 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import chalk from 'chalk'
 import { findUp } from './fs/find-up'
-import { readPackageJson } from './fs/io'
+import { readOptionalFile } from './fs/io'
 import { realFolder } from './fs/paths'
 import { PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
-import type { PackageManager, PackageManagerInfo, UpgradeOptions } from './types'
+import type { PackageJson, PackageManager, PackageManagerInfo, UpgradeOptions } from './types'
 import { findWorkspaces } from './workspace'
 
 /**
@@ -80,6 +80,9 @@ const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerInfo> = {
 /** Every supported package manager name (the valid values of --package-manager). */
 export const PACKAGE_MANAGER_NAMES = Object.keys(PACKAGE_MANAGERS) as PackageManager[]
 
+/** What the files in each folder say about the package manager, as far as somebody looked. */
+export type FolderHints = Map<string, PackageManagerInfo | null | undefined>
+
 // biome-ignore lint/complexity/noStaticOnlyClass: intentional namespace-style API used throughout the codebase
 export class PackageManagerDetector {
   /**
@@ -110,59 +113,55 @@ export class PackageManagerDetector {
 
   /**
    * The package manager that `dir`, or the nearest parent with a hint, names: without warnings,
-   * without a fallback, and without asking whether a workspace lists the project.
+   * without a fallback, and without asking whether a workspace lists the project. Whoever asks about
+   * many projects passes a `known` that keeps what each folder says.
    */
-  static detectQuietly(dir: string): PackageManager | undefined {
-    return PackageManagerDetector.find(dir, { quiet: true })?.name
+  static detectQuietly(dir: string, known?: FolderHints): PackageManager | undefined {
+    return PackageManagerDetector.find(dir, { quiet: true, known })?.name
   }
 
-  private static find(cwd: string, { quiet = false } = {}): PackageManagerInfo | null {
+  private static find(
+    cwd: string,
+    { quiet, known = new Map() }: { quiet: boolean; known?: FolderHints }
+  ): PackageManagerInfo | null {
     const start = resolve(cwd)
     const home = homedir()
     const detected = findUp<PackageManagerInfo | null>(start, (dir) => {
       // A lockfile in the home directory is a stray from an install run there, not this project's.
       if (dir === home && dir !== start) return null
-
-      // 1. packageManager field in package.json, 2. lock files
-      const found =
-        PackageManagerDetector.detectFromPackageJson(dir) ??
-        PackageManagerDetector.detectFromLockFiles(dir, quiet)
-      if (found) return found
-      // 3. Without a lockfile, the file that only pnpm reads: npm would know neither the members
-      // nor the catalogs in it.
-      if (existsSync(join(dir, PNPM_WORKSPACE_FILE))) return PACKAGE_MANAGERS.pnpm
-
-      // Never look above the repository root (`.git` is a file in worktrees and submodules).
-      return existsSync(join(dir, '.git')) ? null : undefined
+      if (!known.has(dir)) known.set(dir, PackageManagerDetector.hintIn(dir, quiet))
+      return known.get(dir)
     })
     return detected ?? null
+  }
+
+  /** The package manager that the files in `dir` name. Null when no folder above it counts either. */
+  private static hintIn(dir: string, quiet: boolean): PackageManagerInfo | null | undefined {
+    // 1. packageManager field in package.json, 2. lock files
+    const found =
+      PackageManagerDetector.detectFromPackageJson(dir) ??
+      PackageManagerDetector.detectFromLockFiles(dir, quiet)
+    if (found) return found
+    // 3. Without a lockfile, the file that only pnpm reads: npm would know neither the members
+    // nor the catalogs in it.
+    if (existsSync(join(dir, PNPM_WORKSPACE_FILE))) return PACKAGE_MANAGERS.pnpm
+
+    // Never look above the repository root (`.git` is a file in worktrees and submodules).
+    return existsSync(join(dir, '.git')) ? null : undefined
   }
 
   /**
    * Detect from package.json packageManager field
    */
   private static detectFromPackageJson(cwd: string): PackageManagerInfo | null {
-    const packageJsonPath = join(cwd, 'package.json')
-    if (!existsSync(packageJsonPath)) {
-      return null
-    }
-
     try {
-      const packageJson = readPackageJson(packageJsonPath)
-
-      if (packageJson.packageManager) {
-        // Parse format: "pnpm@10.28.1" or "npm@9.0.0+sha512.abc..."
-        const match = packageJson.packageManager.match(/^(npm|yarn|pnpm|bun)(@|$)/)
-        if (match) {
-          const pmName = match[1] as PackageManager
-          return PACKAGE_MANAGERS[pmName]
-        }
-      }
+      const manifest = readOptionalFile<PackageJson>(join(cwd, 'package.json'), 'JSON', JSON.parse)
+      // Parse format: "pnpm@10.28.1" or "npm@9.0.0+sha512.abc..."
+      const match = manifest?.packageManager?.match(/^(npm|yarn|pnpm|bun)(@|$)/)
+      return match ? PACKAGE_MANAGERS[match[1] as PackageManager] : null
     } catch {
-      // Invalid package.json, continue to lock file detection
+      return null // Invalid package.json, continue to lock file detection
     }
-
-    return null
   }
 
   /**
