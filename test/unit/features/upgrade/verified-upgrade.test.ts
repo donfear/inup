@@ -144,6 +144,27 @@ describe('VerifiedUpgrade', () => {
     expect(lines.some((line) => line.includes('Reverted 1 that fail it: a'))).toBe(true)
   })
 
+  it('puts back every byte of a lockfile that is not text, whatever installing again does', async () => {
+    const bytes = Buffer.from([0x23, 0xff, 0x00, 0xfe, 0x0a])
+    writeFileSync(lockfile, bytes)
+    breaking.add('a')
+    upgrader.reinstall.mockImplementation(async () => {
+      installed.clear()
+      writeFileSync(lockfile, 'lock after installing again')
+    })
+    await verified().run([choice('a')])
+    expect(readFileSync(lockfile)).toEqual(bytes)
+
+    rmSync(lockfile)
+    upgrader.reinstall.mockImplementation(async () => {
+      writeFileSync(lockfile, 'half a lockfile')
+      throw new Error('no network')
+    })
+    await expect(verified().run([choice('a')])).rejects.toThrow('no network')
+    expect(existsSync(lockfile)).toBe(false)
+    expect(readFileSync(manifest, 'utf-8')).toBe('before')
+  })
+
   it('treats an upgrade whose install fails as one that breaks it', async () => {
     upgrader.upgradePackages.mockImplementation(async (choices: PackageUpgradeChoice[]) => {
       writeFileSync(manifest, 'half-written')

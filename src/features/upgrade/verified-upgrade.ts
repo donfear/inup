@@ -21,7 +21,7 @@ export interface VerifyResult {
 }
 
 /** Each file an upgrade can write, with its contents before it (null: it did not exist). */
-type Snapshot = Map<string, string | null>
+type Snapshot = Map<string, Buffer | null>
 
 /**
  * `--verify <command>`, or `verify` in the config file: upgrade, then run the command. When it fails,
@@ -81,7 +81,12 @@ export class VerifiedUpgrade {
       this.log(chalk.yellow(`Upgrade failed ${label}: ${(error as Error).message}`))
     }
     this.restore(before)
-    await this.upgrader.reinstall(choices)
+    try {
+      await this.upgrader.reinstall(choices)
+    } finally {
+      // That install creates a lockfile where there was none.
+      this.restore(before)
+    }
     return false
   }
 
@@ -95,7 +100,7 @@ export class VerifiedUpgrade {
     return new Map(
       this.upgrader
         .filesWrittenBy(choices)
-        .map((file) => [file, existsSync(file) ? readFileSync(file, 'utf-8') : null])
+        .map((file) => [file, existsSync(file) ? readFileSync(file) : null])
     )
   }
 
