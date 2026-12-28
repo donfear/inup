@@ -35,6 +35,8 @@ So an exact version stays exact and moves as far as `^` would take it. Anything 
 
 `--apply` never rewrites `peerDependencies`, at any target. A peer range says which versions of the host your package supports, and raising its floor would quietly drop support for everything below it. Outdated peer ranges still show up in the report so you can widen them yourself.
 
+There is one exception: a pnpm catalog entry that one package uses as a peer range (`"react": "catalog:"` under `peerDependencies`) and another as a regular dependency. It is one version for both, so `--apply` upgrades it, and a warning on stderr names the packages whose peer range moved with it. To keep such a range, write it in that `package.json` instead of `catalog:`. An entry that is only ever used as a peer range is left alone.
+
 With pnpm, `--apply` also skips a package whose patch in `patchedDependencies` is pinned to a version the upgrade would leave (`next@16.3.5`). pnpm refuses to install with an unused patch, so the upgrade is left to you: bump the package and re-create the patch with `pnpm patch`. The skipped packages are named in a warning on stderr and carry `heldByPatch` in the `--json` report. In the picker such a package has a `[PATCH]` badge (press `i` for the patch it is tied to), and `m` and `l` skip it; you can still select it by hand.
 
 With `--verify "npm test"`, or [`verify`](configuration.md#verify) in the config file, `--apply` keeps only the upgrades the command passes with and puts the rest back. An upgrade that can't even be installed is put back the same way. In the `--json` report, each upgrade it put back carries `revertedByVerify` with the command, and `installFailed: true` when it was the install that failed.

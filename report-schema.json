@@ -320,7 +320,7 @@
             "optionalDependencies",
             "peerDependencies"
           ],
-          "description": "The dependency section it is declared in. --apply never writes peerDependencies."
+          "description": "The dependency section it is declared in. --apply never writes peerDependencies. A pnpm catalog entry is one only when every package that uses it has it there."
         },
         "packageJsonPath": {
           "type": "string",

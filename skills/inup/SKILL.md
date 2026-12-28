@@ -82,7 +82,9 @@ takes every breaking update in the repo at once: only do that when asked to.
 - **No update fixes everything** means that a known vulnerability stays. Tell the user, with the
   advisory. Don't replace the package or override a version unless asked.
 - **Peer ranges** say what a library supports. inup never writes them. Neither should you, unless
-  asked.
+  asked. One exception: a pnpm catalog entry that is a peer range in one package and a regular
+  dependency in another is upgraded, and a warning on stderr names the packages whose peer range moved.
+  Tell the user which.
 - **Not checked** is not up to date. Say which packages inup could not check, and why.
 
 ## What to tell the user

@@ -30,6 +30,132 @@ describe('a scripted run of the built CLI', () => {
   const start = (manifest: Record<string, unknown>, files: Record<string, unknown> = {}) =>
     project.reset({ 'package.json': { name: 'root', ...manifest }, ...files })
 
+  describe('with a pnpm catalog entry that is a peer range too', () => {
+    const CATALOG = `packages:
+  - 'packages/*' # all of them
+catalog:
+    host:   ^1.0.0   # keep in step with the docs
+    same: "^1.0.0"
+`
+    const UPGRADED = CATALOG.replace('host:   ^1.0.0', 'host:   ^1.5.0')
+    const WARNING = `Warning: 1 pnpm catalog entry is also a peer range, which moved with the upgrade:
+   - host ^1.0.0 → ^1.5.0, in @demo/ui
+To keep a peer range as it is, write it in that package.json instead of "catalog:".
+`
+
+    /** The workspace, with `sections` of the package in each folder that use the entry. */
+    const workspace = (members: Record<string, { name: string; sections: string[] }>) => {
+      const manifests = Object.entries(members).map(([folder, { name, sections }]) => [
+        `packages/${folder}/package.json`,
+        `${JSON.stringify({ name, ...Object.fromEntries(sections.map((section) => [section, { host: 'catalog:' }])) }, null, 4)}\n`,
+      ])
+      const files = Object.fromEntries(manifests)
+      start({ packageManager: 'pnpm@10.0.0' }, { 'pnpm-workspace.yaml': CATALOG, ...files })
+      return files as Record<string, string>
+    }
+    const UI = { name: '@demo/ui', sections: ['peerDependencies'] }
+    const APP = { name: '@demo/app', sections: ['dependencies'] }
+
+    it.each([
+      ['the peer is found first', { a: UI, b: APP }],
+      ['the peer is found last', { a: APP, b: UI }],
+      [
+        'one package has both',
+        { ui: { ...UI, sections: ['peerDependencies', 'devDependencies'] } },
+      ],
+    ])(
+      '--apply upgrades it and says whose peer range moved: %s',
+      async (_, members) => {
+        const manifests = workspace(members)
+        const { stdout, stderr, exitCode } = await project.inup(['--apply'])
+        expect(exitCode).toBe(0)
+        expect(stdout).toContain('Successfully upgraded 1 package(s)')
+        expect(stderr).toContain(WARNING)
+        expect(stderr).not.toContain('@demo/app')
+        expect(project.read('pnpm-workspace.yaml')).toBe(UPGRADED)
+        for (const [path, content] of Object.entries(manifests)) {
+          expect(project.read(path)).toBe(content)
+        }
+      },
+      SLOW
+    )
+
+    it(
+      'says it as well when started in the package that has the regular dependency',
+      async () => {
+        workspace({ app: APP, ui: UI })
+        project.write('packages/app/.npmrc', `registry=${project.registry}/\n`)
+        const { stderr } = await project.inup(['--apply'], { cwd: 'packages/app' })
+        expect(project.read('pnpm-workspace.yaml')).toBe(UPGRADED)
+        expect(stderr).toContain(WARNING)
+      },
+      SLOW
+    )
+
+    it.each(['--json', '--agent'])(
+      '%s keeps stdout to the report and warns on stderr',
+      async (format) => {
+        workspace({ a: UI, b: APP })
+        const { stdout, stderr } = await project.inup(['--apply', format])
+        expect(stderr).toContain(WARNING)
+        expect(stdout).not.toContain('Warning')
+        if (format === '--json') {
+          expect(JSON.parse(stdout).outdated).toMatchObject([
+            { name: 'host', type: 'dependencies', applied: '^1.5.0' },
+          ])
+        }
+      },
+      SLOW
+    )
+
+    it(
+      'warns when the install fails, because the new range stays written',
+      async () => {
+        workspace({ a: UI, b: APP })
+        // The manifest the fake pnpm looks at is the one in the root.
+        project.write('npm-refuses', '"name": "root"')
+        const { stderr, exitCode } = await project.inup(['--apply'])
+        expect(exitCode).toBe(2)
+        expect(project.read('pnpm-workspace.yaml')).toBe(UPGRADED)
+        expect(stderr).toContain(WARNING)
+      },
+      SLOW
+    )
+
+    it(
+      'does not warn when nothing moved: --verify put it back, or the run only looked',
+      async () => {
+        workspace({ a: UI, b: APP })
+        project.write(
+          'old-host.js',
+          "const file = require('node:fs').readFileSync('pnpm-workspace.yaml', 'utf-8')\nprocess.exit(file.includes('^1.0.0   #') ? 0 : 1)\n"
+        )
+        const verified = await project.inup(['--apply', '--verify', 'node old-host.js'])
+        const looked = await project.inup(['--check'])
+        expect(project.read('pnpm-workspace.yaml')).toBe(CATALOG)
+        expect(looked.exitCode).toBe(1)
+        for (const { stderr } of [verified, looked]) expect(stderr).not.toContain('peer range')
+      },
+      SLOW
+    )
+
+    it(
+      'lists an entry that is only ever a peer, and never writes it',
+      async () => {
+        workspace({ a: UI, b: { ...UI, name: '@demo/forms' } })
+        const { stdout, stderr, exitCode } = await project.inup(['--apply', '--target', 'latest'])
+        expect(exitCode).toBe(0)
+        expect(stdout).toContain('host  ^1.0.0 → 2.0.0  [peerDependencies] (major)')
+        expect(stdout).toMatch(
+          /\n\nNothing was upgraded:\n {2}a peer range, which --apply never writes: host\n$/
+        )
+        expect(stderr).not.toContain('Warning')
+        expect(project.read('pnpm-workspace.yaml')).toBe(CATALOG)
+      },
+      SLOW
+    )
+  })
+
   describe('--apply with nothing to write', () => {
     it(
       'names what is left and what keeps each from being upgraded',

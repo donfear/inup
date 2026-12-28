@@ -21,6 +21,7 @@ import {
 import type { ReleaseHistory } from '../changelog'
 import { PackageDetector, PackageUpgrader, VerifiedUpgrade } from '../upgrade'
 import { renderAgentReport } from './agent-report'
+import { describeMovedPeerRanges } from './moved-peer-ranges'
 import {
   buildHeadlessReport,
   failedLookupNames,
@@ -169,6 +170,8 @@ export class HeadlessRunner {
         // Last, below the install's own output, and also when the install failed. The plain report
         // says it on stdout.
         if (!plain) this.warnAboutHeldFixes(assessed.vulnerabilities, options)
+        const movedPeers = await describeMovedPeerRanges([...choices.keys()], this.options)
+        if (movedPeers) console.error(chalk.yellow(movedPeers))
       }
       const { vulnerabilities, installed } = assessed
       const unreadable = this.detector.getUnreadableManifests()

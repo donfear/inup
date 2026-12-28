@@ -96,9 +96,12 @@ export async function createCliProject(
   const bin = join(dir, 'fake-npm')
   mkdirSync(bin)
   writeFileSync(join(bin, 'npm.js'), FAKE_NPM)
-  writeFileSync(join(bin, 'npm'), '#!/bin/sh\nexec node "$(dirname "$0")/npm.js" "$@"\n')
-  writeFileSync(join(bin, 'npm.cmd'), '@node "%~dp0npm.js" %*\r\n')
-  chmodSync(join(bin, 'npm'), 0o755)
+  // For a project with `packageManager: pnpm`, pnpm does the same.
+  for (const name of ['npm', 'pnpm']) {
+    writeFileSync(join(bin, name), '#!/bin/sh\nexec node "$(dirname "$0")/npm.js" "$@"\n')
+    writeFileSync(join(bin, `${name}.cmd`), '@node "%~dp0npm.js" %*\r\n')
+    chmodSync(join(bin, name), 0o755)
+  }
 
   return {
     dir,
