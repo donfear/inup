@@ -35,6 +35,7 @@ test/
 │   └── performance-snapshot-factory.ts # makeSnapshot(overrides)
 └── helpers/                 # Shared test infrastructure
     ├── setup.ts             # hoisted() wrapper around vi.hoisted
+    ├── screen.ts            # screenOf(output) — what a terminal shows after it
     ├── fake-stdin.ts        # installFakeStdin() — raw-mode TTY stand-in
     └── terminal-capture.ts  # captureStdout()/captureStderr() with geometry
 ```

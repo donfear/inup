@@ -495,71 +495,107 @@ describe('modal renderer edge paths', () => {
     expect(rendered).toContain(join('packages', 'a', 'package.json'))
   })
 
-  it('renders a scrolling modal with no footer when the body fits exactly', () => {
-    // Geometry: header(2)+summary(2)+separator = 5 pinned rows, 3 body rows,
-    // maxHeight 10 → the frame is one row too tall for compact mode but the
-    // body fits the scroll window exactly, so no footer status is shown.
-    const result = renderPackageInfoModal(
-      {
-        ...minimalState,
-        packageJsonPaths: [
-          '/repo/packages/a/package.json',
-          '/repo/packages/b/package.json',
-          '/repo/packages/c/package.json',
-        ],
-      },
-      80,
-      12,
-      0,
-      'usedBy'
-    )
+  it('scrolls a list one row too long for the window instead of drawing a taller box', () => {
+    const state = {
+      ...minimalState,
+      packageJsonPaths: ['a', 'b', 'c'].map((name) => `/repo/packages/${name}/package.json`),
+    }
+    const top = renderPackageInfoModal(state, 80, 12, 0, 'usedBy')
+    expect(top.lines).toHaveLength(11) // ten rows, one line lower to center them
+    expect(top.usesInternalScroll).toBe(true)
+    expect(stripAnsi(top.lines.join('\n'))).toContain('Lines 1-')
 
-    expect(result.usesInternalScroll).toBe(true)
-    expect(result.maxScrollOffset).toBe(0)
-    const rendered = stripAnsi(result.lines.join('\n'))
+    const bottom = renderPackageInfoModal(state, 80, 12, top.maxScrollOffset, 'usedBy')
+    const rendered = stripAnsi(bottom.lines.join('\n'))
     expect(rendered).toContain(join('packages', 'c', 'package.json'))
-    expect(rendered).not.toContain('Lines 1-')
-    expect(rendered).not.toContain('End of release notes')
+    expect(rendered).toMatch(/Lines \d+-(\d+) of \1/)
+    expect(rendered).not.toContain('End of release notes') // these are not release notes
   })
 
-  it('builds direction hints while scrolling when newer versions exist', () => {
-    // Empty-rendering notes ('```' fences only) make the body exactly
-    // versionHeader + separator + nav = 3 rows, which fits the floor of 3
-    // visible rows and exercises the hint construction in scroll mode.
-    const result = renderPackageInfoModal(
-      {
-        ...minimalState,
-        deprecated: 'no longer maintained',
-        releaseNotesVersions: ['3.0.0', '2.0.0', '1.0.0'],
-        releaseNotesViewIndex: 2,
-        releaseNotesLoaded: new Map([['1.0.0', '```\n```']]),
-      },
-      80,
-      12,
-      0
-    )
-
-    expect(result.usesInternalScroll).toBe(true)
-    expect(result.maxScrollOffset).toBe(1)
-    expect(stripAnsi(result.lines.join('\n'))).toContain('Lines 1-2 of 3')
+  it.each([
+    ['newer', 2, '← newer'],
+    ['older', 0, '→ older'],
+  ])('keeps the way to %s versions within reach while scrolling', (_name, viewIndex, hint) => {
+    const versions = ['3.0.0', '2.0.0', '1.0.0']
+    const state = {
+      ...minimalState,
+      deprecated: 'no longer maintained',
+      releaseNotesVersions: versions,
+      releaseNotesViewIndex: viewIndex,
+      // Fences only: the notes render to nothing but their heading.
+      releaseNotesLoaded: new Map([[versions[viewIndex], '```\n```']]),
+    }
+    const { maxScrollOffset, usesInternalScroll } = renderPackageInfoModal(state, 80, 12)
+    expect(usesInternalScroll).toBe(true)
+    const bottom = renderPackageInfoModal(state, 80, 12, maxScrollOffset)
+    expect(stripAnsi(bottom.lines.join('\n'))).toContain(hint)
   })
 
-  it('builds direction hints while scrolling when older versions exist', () => {
-    const result = renderPackageInfoModal(
-      {
-        ...minimalState,
-        deprecated: 'no longer maintained',
-        releaseNotesVersions: ['2.0.0', '1.0.0'],
-        releaseNotesViewIndex: 0,
-        releaseNotesLoaded: new Map([['2.0.0', '```\n```']]),
+  describe('in a small window', () => {
+    const url = 'https://example.com/a/very/long/path/that/does/not/fit/in/a/small/box/moved'
+    const everything: PackageSelectionState = {
+      ...baseState,
+      name: '@acme-corporation/a-package-with-quite-a-long-name',
+      deprecated: `use the new one: ${url}`,
+      enginesNode: '>=99',
+      vulnerability: {
+        count: 2,
+        highestSeverity: 'high',
+        advisories: [{ id: 1, title: 'Prototype pollution', severity: 'high', url: '' }],
       },
-      80,
-      12,
-      0
-    )
+      releaseNotesVersions: ['16.2.3', '16.2.2'],
+      releaseNotesLoaded: new Map([['16.2.3', '- first change\n- last change']]),
+    }
 
-    expect(result.usesInternalScroll).toBe(true)
-    expect(result.maxScrollOffset).toBe(1)
-    expect(stripAnsi(result.lines.join('\n'))).toContain('Lines 1-2 of 3')
+    it.each([
+      [40, 8],
+      [50, 11],
+      [58, 20],
+      [100, 12],
+    ])('fits %i columns and %i rows, and everything can be scrolled to', (columns, rows) => {
+      for (const tab of ['info', 'usedBy'] as const) {
+        const { maxScrollOffset } = renderPackageInfoModal(everything, columns, rows, 0, tab)
+        let seen = ''
+        for (let offset = 0; offset <= maxScrollOffset; offset++) {
+          const { lines } = renderPackageInfoModal(everything, columns, rows, offset, tab)
+          expect(lines.length).toBeLessThanOrEqual(rows)
+          const box = lines.filter(Boolean)
+          expect(new Set(box.map(getVisualLength)).size).toBe(1)
+          expect(getVisualLength(box[0])).toBeLessThanOrEqual(columns)
+          const inside = box.map((line) => stripAnsi(line).replace(/[│\s]/g, ''))
+          // Scrolled by one, only the row above the position and the bottom edge is new.
+          seen += offset === 0 ? inside.join('').replace(/Lines.*/, '') : inside.at(-3)
+        }
+        // The tabs stay visible beside a long name: Tab is no use if you can't tell where you are.
+        expect(seen).toContain('Usedby(1)]')
+        if (tab === 'usedBy') continue
+        for (const part of [url, 'Hold:', '^16.1.6', 'Prototypepollution', 'lastchange', 'older']) {
+          expect(seen).toContain(part)
+        }
+      }
+    })
+
+    it('fits a package without release notes, whose details alone are too tall', () => {
+      const state = { ...everything, releaseNotesVersions: undefined }
+      const top = renderPackageInfoModal(state, 50, 9)
+      expect(top.lines.length).toBeLessThanOrEqual(9)
+      expect(top.usesInternalScroll).toBe(true)
+      const bottom = renderPackageInfoModal(state, 50, 9, top.maxScrollOffset)
+      expect(stripAnsi(bottom.lines.join('\n'))).toContain('Changelog:')
+      expect(stripAnsi(bottom.lines.join('\n'))).not.toContain('End of release notes')
+    })
+  })
+
+  it('cuts a long package name in the middle and keeps the tabs whole', () => {
+    const name = `@acme/${'part-'.repeat(30)}end`
+    const lines = renderPackageInfoModal({ ...baseState, name }, 100, 30).lines.map(stripAnsi)
+    const title = lines.find((line) => line.includes('Package: '))!
+    expect(title).toMatch(/Package: @acme\/part-.*….*part-end {2}\[ Info │ Used by \(1\) \] +│$/)
+  })
+
+  it('shows a description with line breaks and tabs as one paragraph', () => {
+    const { lines } = renderPackageInfoModal({ ...baseState, description: 'one\n\ttwo' }, 100, 30)
+    expect(lines.join('')).not.toMatch(/[\n\t]/)
+    expect(stripAnsi(lines.join(''))).toContain('│ one two ')
   })
 })

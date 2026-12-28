@@ -42,9 +42,11 @@ export function stripAnsi(text: string): string {
   return stripVTControlCharacters(text)
 }
 
-// C0 controls except \t and \n, DEL, and the C1 range (\x9b is an 8-bit CSI).
-// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
-const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
+// C0 controls except \t and \n, DEL, the C1 range (\x9b is an 8-bit CSI), and the marks that
+// override text direction, which show a line in another order than it was written.
+const CONTROL_CHARACTERS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g
 
 /**
  * Make untrusted text (registry fields, release notes) safe to print: a package
@@ -55,6 +57,11 @@ const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
  */
 export function stripControlCharacters(text: string): string {
   return stripVTControlCharacters(text).replace(CONTROL_CHARACTERS, '')
+}
+
+/** Untrusted text for a place that holds one line: safe to print, line breaks and tabs become spaces. */
+export function singleLine(text: string): string {
+  return stripControlCharacters(text).replace(/\s+/g, ' ').trim()
 }
 
 /** Terminal columns `text` occupies: ANSI-aware, emoji- and CJK-correct. */
@@ -86,11 +93,12 @@ export function wrapPlainText(text: string, maxWidth: number): string[] {
     return []
   }
 
-  if (maxWidth <= 0 || getVisualLength(text) <= maxWidth) {
-    return [text]
+  const line = text.replace(/\s*[\t\r\n]\s*/g, ' ')
+  if (maxWidth <= 0 || getVisualLength(line) <= maxWidth) {
+    return [line]
   }
 
-  // Soft wrap: words longer than maxWidth get their own (overflowing) line,
-  // matching the previous behavior. ANSI codes are re-balanced per line.
-  return loadWrapAnsi()(text, maxWidth).split('\n')
+  // Hard wrap: a word longer than maxWidth, like a URL, is broken rather than left to run over
+  // the border of its box. ANSI codes are re-balanced per line.
+  return loadWrapAnsi()(line, maxWidth, { hard: true }).split('\n')
 }

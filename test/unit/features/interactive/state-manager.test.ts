@@ -285,10 +285,13 @@ describe('StateManager display state', () => {
     expect(sm.getUIState().maxVisibleItems).toBe(17) // 24 - 5 header lines - 2
   })
 
-  it('never shrinks below five visible items', () => {
-    const sm = new StateManager(0, 8)
+  it('shows no more items than fit a small terminal, and always the one under the cursor', () => {
+    expect(new StateManager(0, 10).getUIState().maxVisibleItems).toBe(3)
+    expect(new StateManager(0, 3).getUIState().maxVisibleItems).toBe(1)
 
-    expect(sm.getUIState().maxVisibleItems).toBe(5)
+    const sm = new StateManager(0, 24)
+    sm.updateTerminalHeight(9)
+    expect(sm.getUIState().maxVisibleItems).toBe(2)
   })
 
   it('reports whether a terminal height update changed anything', () => {

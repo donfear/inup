@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { clamp } from '../../../shared/math'
-import { getVisualLength } from '../../../shared/terminal'
+import { getVisualLength, truncatePlainText } from '../../../shared/terminal'
 import type { ModalSection } from './types'
 
 export interface RenderModalOptions {
@@ -10,21 +10,45 @@ export interface RenderModalOptions {
   maxWidth: number
 }
 
+/** Two borders, a space beside each, and one column of text. */
+const NARROWEST_BOX = 5
+/** Two borders, two title rows, their separator, one row to scroll, and the scroll position. */
+const LOWEST_BOX = 7
+
+/** The terminal's width beats `minWidth`: a box past the edge wraps and breaks every line below. */
 export function getModalWidth(terminalWidth: number, minWidth: number, maxWidth: number): number {
-  return clamp(terminalWidth - 6, minWidth, maxWidth)
+  const wanted = clamp(terminalWidth - 6, minWidth, maxWidth)
+  return Math.max(NARROWEST_BOX, Math.min(wanted, terminalWidth))
 }
 
+/** Columns to the left of a centered box. */
+export function getModalPadding(terminalWidth: number, modalWidth: number): number {
+  return Math.max(0, Math.floor((terminalWidth - modalWidth) / 2))
+}
+
+/** Rows of a box that scrolls: two to spare in a tall window, never more than `availableRows`. */
+export function getModalHeight(availableRows: number): number {
+  return Math.max(LOWEST_BOX, Math.min(Math.max(10, availableRows - 2), availableRows))
+}
+
+// Joined emoji, emoji selectors and most emoji: terminals disagree on how many columns they take.
+const UNCERTAIN_WIDTH = /[\u200d\ufe0e\ufe0f\u{1f000}-\u{1faff}]/u
+
 export function renderModalRow(padding: number, modalWidth: number, text: string): string {
-  const rowLength = getVisualLength(text)
-  const rowPadding = Math.max(0, modalWidth - 4 - rowLength)
+  const width = modalWidth - 4
+  const row = truncatePlainText(text.replace(/[\t\r\n]+/g, ' '), width)
+  const rowPadding = Math.max(0, width - getVisualLength(row))
+  // Then the border goes to its column by address, over whatever stuck out.
+  const toBorder = UNCERTAIN_WIDTH.test(row) ? `\x1b[${padding + modalWidth}G\x1b[K` : ''
 
   return (
     ' '.repeat(padding) +
     chalk.gray('│') +
     ' ' +
-    text +
+    row +
     ' '.repeat(rowPadding) +
     ' ' +
+    toBorder +
     chalk.gray('│')
   )
 }
@@ -79,7 +103,7 @@ export function getModalFrameHeight(sections: ModalSection[]): number {
 
 export function renderModalFrame(sections: ModalSection[], options: RenderModalOptions): string[] {
   const modalWidth = getModalWidth(options.terminalWidth, options.minWidth, options.maxWidth)
-  const padding = Math.floor((options.terminalWidth - modalWidth) / 2)
+  const padding = getModalPadding(options.terminalWidth, modalWidth)
   const contentHeight = getModalFrameHeight(sections)
   const topPadding = Math.max(0, Math.floor((options.terminalHeight - contentHeight) / 2))
   const lines: string[] = []
