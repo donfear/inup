@@ -1,10 +1,9 @@
 import { spawn } from 'node:child_process'
-import { existsSync, rmSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { LabApp, type LaunchOptions } from './app.mts'
+import { closeAll, LabApp, type LaunchOptions } from './app.mts'
 import { checkFrame, checkProtocol, checkRedraw, type Finding, frameOf } from './checks.mts'
 import { parseKeys, RESIZE } from './fuzz.mts'
 import { measure } from './metrics.mts'
@@ -16,6 +15,8 @@ import { sleep } from './terminal.mts'
 
 /** Every session has a name, so that several agents can each have their own. */
 const socketOf = (name: string) => join(tmpdir(), `inup-lab-${name}.sock`)
+/** Set for the background process, which gets the same arguments as `open`. */
+export const SERVES = 'INUP_LAB_SERVES'
 /** A forgotten session ends by itself. */
 const IDLE_MS = 15 * 60_000
 
@@ -109,14 +110,18 @@ async function answer(app: LabApp, { command, args }: Request): Promise<Reply> {
 /** The background process. */
 export async function serve(options: LaunchOptions, name: string, early = false): Promise<void> {
   const path = socketOf(name)
-  const app = await LabApp.launch(options)
-  await (early ? app.terminal.idle() : app.settle())
   const clear = async () => {
-    await app.close()
+    await closeAll()
     rmSync(path, { force: true })
   }
-  const end = () => clear().then(() => process.exit(0))
-  const idle = setTimeout(end, IDLE_MS)
+  const app = await LabApp.launch(options)
+  try {
+    await (early ? app.terminal.idle() : app.settle())
+  } catch (error) {
+    await clear()
+    throw error
+  }
+  const idle = setTimeout(() => clear().then(() => process.exit(0)), IDLE_MS)
   rmSync(path, { force: true })
   createServer({ allowHalfOpen: true }, (socket) => {
     idle.refresh()
@@ -139,7 +144,7 @@ export async function serve(options: LaunchOptions, name: string, early = false)
       socket.end(JSON.stringify(reply))
     })
   }).listen(path)
-  process.on('SIGTERM', end)
+  process.on('exit', () => rmSync(path, { force: true }))
 }
 
 export function ask(name: string, command: string, args: string[] = []): Promise<Reply> {
@@ -160,11 +165,28 @@ export function ask(name: string, command: string, args: string[] = []): Promise
 }
 
 /** Starts the background process and waits until its picker is up. */
-export async function open(name: string, flags: string[]): Promise<Reply> {
+export async function open(name: string): Promise<Reply> {
   const path = socketOf(name)
   if (existsSync(path)) await ask(name, 'close').catch(() => rmSync(path, { force: true }))
-  const cli = fileURLToPath(new URL('./cli.mts', import.meta.url))
-  spawn(process.execPath, [cli, 'serve', ...flags], { detached: true, stdio: 'ignore' }).unref()
-  for (let tries = 0; tries < 200 && !existsSync(path); tries++) await sleep(50)
+  const errors = `${path}.log`
+  const log = openSync(errors, 'w')
+  const child = spawn(process.execPath, process.argv.slice(1), {
+    detached: true,
+    stdio: ['ignore', 'ignore', log],
+    env: { ...process.env, [SERVES]: '1' },
+  })
+  closeSync(log)
+  try {
+    for (let tries = 0; tries < 1200 && !existsSync(path) && child.exitCode === null; tries++) {
+      await sleep(50)
+    }
+    if (!existsSync(path)) {
+      child.kill()
+      throw new Error(`no picker: ${readFileSync(errors, 'utf8').trim() || 'not within 60 s'}`)
+    }
+  } finally {
+    child.unref()
+    rmSync(errors, { force: true })
+  }
   return ask(name, 'screen')
 }

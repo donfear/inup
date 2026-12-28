@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { KNOWN, knownFailure } from '../../lab/known.mts'
 import {
   changesOf,
   mainFinding,
@@ -115,10 +116,12 @@ describe('render', () => {
       Object.assign(one.manifests[0], { layout, decoys: true })
       const before = render(one)['package.json']
       const after = render(one, changesOf(one))['package.json']
-      const at = before.indexOf('^1.2.3', before.lastIndexOf('"dependencies":'))
+      // The first section of that name is a decoy, and so are the ones after the second.
+      const real = before.indexOf('"dependencies":', before.indexOf('"dependencies":') + 1)
+      const at = before.indexOf('^1.2.3', real)
       expect(after).toBe(`${before.slice(0, at)}^1.9.0${before.slice(at + 6)}`)
       // The decoys still have the old one.
-      expect(after.match(/\^1\.2\.3/g)?.length).toBe(3)
+      expect(after.match(/\^1\.2\.3/g)?.length).toBe(5)
     }
   })
 })
@@ -206,5 +209,21 @@ describe('mainFinding', () => {
       ...{ check, detail: '' },
     }))
     expect(mainFinding(findings).check).toBe('should-have-stayed')
+  })
+})
+
+describe('knownFailure', () => {
+  it('goes by the check and by everything the entry names', () => {
+    const symlink = KNOWN.find(({ traits }) => traits.includes('symlink'))
+    expect(knownFailure('should-have-stayed', ['symlink', 'tabs'])).toBe(symlink)
+    expect(knownFailure('wrong-version', ['symlink'])).toBeUndefined()
+    expect(knownFailure('should-have-stayed', ['tabs'])).toBeUndefined()
+  })
+
+  it('has only entries that random repositories can still show', () => {
+    const traits = Array.from({ length: 3000 }, (_, seed) => traitsOf(randomUpgrade(seed)))
+    const possible = (known: string[]) =>
+      traits.some((all) => known.every((trait) => all.includes(trait)))
+    expect(KNOWN.filter((known) => !possible(known.traits))).toEqual([])
   })
 })

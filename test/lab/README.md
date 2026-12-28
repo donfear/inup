@@ -2,7 +2,7 @@
 
 Runs the built CLI the way a person does: in a real pseudo-terminal, drawn by a terminal emulator
 (xterm.js), against a made-up project, registry, GitHub and package manager. Nothing touches the
-network, your home directory or your terminal. It needs a Unix system and `python3`.
+network, your home directory or your terminal. It needs a Unix system and `python3`, 3.9 or newer.
 
 Unit tests say that a function returns the right lines. The lab says what a user ends up with:
 
@@ -19,7 +19,7 @@ pnpm lab                  # every scenario, about 40 s; exits 1 when one finds s
 pnpm lab keys boxes       # some of them
 pnpm lab list             # scenarios, presets and networks
 pnpm lab fuzz             # random projects, windows and keys, checked after every key
-pnpm lab upgrades         # random repositories, upgraded and compared
+pnpm lab upgrades         # random repositories, upgraded and compared, a few minutes
 pnpm lab speed --against ../other/dist/cli.js
 pnpm lab hunt             # all but speed, with new seeds, and an issue for every new bug
 pnpm lab --help
@@ -73,8 +73,9 @@ have to change and how, runs inup, and compares all of them, together with the i
 the report and a second run. It uses semver and none of inup's code. When the guide changes, change
 `upgradeOf` and its table in `test/unit/lab/upgrades.test.ts` too.
 
-The package managers are stand-ins that write down how they were called. Whether a real one accepts
-the result is not tested here.
+`known.mts` lists the bugs it finds that nobody has fixed yet, one line each: the rule, what is special
+about the repository, and why it happens. They are counted; everything else makes the run fail. Whoever
+fixes one deletes its line, and the run says so when one never shows up any more.
 
 ## Using it yourself
 
@@ -111,17 +112,20 @@ Close it before `pnpm lab speed`: drawing takes processor time.
 
 | Rule                                                                                           | Finds                                                                                                                |
 | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `lost-row`, `unexpected-row`, `duplicate-row`, `order`, `wrong-version`                        | The whole list against what the preset must give. The expected rows are worked out with semver, not with inup's code |
+| `lost-row`, `unexpected-row`, `duplicate-row`, `order`, `wrong-version`, `wrong-badge`         | The whole list against what the preset must give. The expected rows are worked out with semver, not with inup's code |
 | `row-count`, `cursor`, `selection-dots`, `column-alignment`, `gap`                             | A list that contradicts itself                                                                                       |
 | `box-crooked`, `box-cut-off`, `lost-header`, `blank-screen`, `junk-text`, `invisible-text`     | A frame that is drawn wrong                                                                                          |
 | `stale-text`, `stale-color`                                                                    | An update that left the screen different from a full redraw of the same view                                         |
 | `wrong-result`, `wrong-view`                                                                   | A key that did something else than `model.mts`, which follows the README's key table                                 |
-| `rows-vanished`, `blank-frame`, `flicker`, `cursor-moved`, `held-back`                         | Trouble while loading                                                                                                |
+| `rows-vanished`, `blank-frame`, `cursor-moved`, `held-back`, `held-count`                      | Trouble while loading, and with the cooldown                                                                         |
+| `flicker`                                                                                      | An update of the list that erases the whole screen first                                                             |
 | `protocol`, `escape-injection`                                                                 | Output that real terminals show differently, or that registry text got into                                          |
 | `exit`, `terminal-left-raw`, `cursor-left-hidden`, `left-on-alternate-screen`, `color-left-on` | A terminal that is not given back as it was                                                                          |
-| `wrong-write`, `install`, `silent-failure`, `wrong-message`                                    | What happens around the picker                                                                                       |
-| `too-slow`, `not-cached`                                                                       | Budgets, about five times what a laptop needs                                                                        |
-| `died`, `stuck`                                                                                | A crash, or something that never came                                                                                |
+| `wrong-write`, `install`, `silent-failure`, `wrong-confirmation`, `wrong-message`              | What happens around the picker                                                                                       |
+| `too-slow`                                                                                     | Time limits, about five times what a laptop needs. In CI they are only printed                                       |
+| `too-much-work`, `not-cached`                                                                  | More screen updates, bytes or downloads than the same thing needs today                                              |
+| `died`, `stuck`                                                                                | A crash, or something that never came. Everything has a limit: 2 minutes for a scenario                              |
+| `left-the-machine`                                                                             | A connection to anywhere but the lab. It is refused                                                                  |
 
 For upgrades:
 
@@ -134,14 +138,26 @@ For upgrades:
 | `silent-skip`                                         | "Up to date" about something that was not checked                     |
 | `second-run`                                          | A command that is not done after one run                              |
 | `exit`, `report`                                      | An exit code or `--json` that says something else than what happened  |
+| `wrong-confirmation`, `wrong-message`                 | The question before, or the number after, is not what was upgraded    |
+
+## What it does not notice
+
+- That every update got a little slower: `pnpm lab speed --against` a build from before shows it.
+- What the boxes say. They have to be drawn right, scroll and close; nobody compares their text.
+- A color that is wrong but readable.
+- What a real package manager makes of the result, and anything on Windows. The package managers are
+  stand-ins that write down how they were called.
+- The native core. It connects without Node, so the lab keeps it off.
+- With random keys, anything after the confirmation: they never confirm. The `pick-and-install` scenario and
+  `pnpm lab upgrades` do. And only the `hostile` preset has emoji in its boxes.
 
 ## How it fits together
 
 `app.mts` sets up the project, the registry and a home directory in a temporary folder and starts
 inup in it. `terminal.mts` runs it through `pty-host.py` and draws the output. `probe.cjs` is loaded
-into inup: it sends requests for public hosts to the lab, records freezes, and reports when inup has
-nothing left to do, so no check depends on a pause being long enough. `presets.mts` and `registry.mts`
-make the world, `picker.mts` reads the screen, `checks.mts` and `model.mts` judge it, and
+into inup: it sends requests for public hosts to the lab, refuses other connections, records freezes,
+and reports when inup has nothing left to do, so no check depends on a pause being long enough.
+`presets.mts` and `registry.mts` make the world, `picker.mts` reads the screen, `checks.mts` and `model.mts` judge it, and
 `scenarios.mts` and `fuzz.mts` press the keys. `upgrades.mts` does the same for whole repositories.
 `hunt.mts` brings what they find to `issues.mts`, and `evidence.mts` puts the pictures for a pull
 request on a branch of their own. `test/unit/lab` shows each check a broken screen, to

@@ -5,6 +5,7 @@ import type { Finding } from './checks.mts'
 import { publish } from './evidence.mts'
 import { parseKeys } from './fuzz.mts'
 import type { Issue, IssueStore, NewIssue } from './issues.mts'
+import { SCENARIOS } from './scenarios.mts'
 import {
   mainFinding,
   randomUpgrade,
@@ -27,22 +28,32 @@ export interface UpgradeFailure {
 export const describeFailure = ({ found, traits }: UpgradeFailure) =>
   `${found.check}${traits.length > 0 ? ` with ${traits.join(', ')}` : ''}`
 
-/** Runs one random upgrade. A failure that is `explained` is not looked into. */
+/**
+ * Runs one random upgrade and returns every kind of failure once, made small. One that shows up in
+ * the small repository of another is a consequence of that. What is `explained` is not looked into.
+ */
 export async function tryUpgrade(
   seed: number,
   cli: string | undefined,
   explained: (check: string, traits: string[]) => boolean = () => false
-): Promise<UpgradeFailure | null> {
+): Promise<UpgradeFailure[]> {
   const one = randomUpgrade(seed)
-  const findings = await runUpgrade(one, cli)
-  if (findings.length === 0) return null
-  const { check } = mainFinding(findings)
-  if (explained(check, traitsOf(one))) return null
-  const small = await shrinkCase(one, async (candidate) =>
-    (await runUpgrade(candidate, cli).catch(() => [])).some((again) => again.check === check)
-  )
-  const found = (await runUpgrade(small, cli)).find((again) => again.check === check)
-  return { seed, found: found ?? mainFinding(findings), traits: traitsOf(small), small }
+  const failures: UpgradeFailure[] = []
+  let left = await runUpgrade(one, cli)
+  while (left.length > 0) {
+    const main = mainFinding(left)
+    const { check } = main
+    if (explained(check, traitsOf(one))) break
+    const fails = async (candidate: UpgradeCase) =>
+      (await runUpgrade(candidate, cli)).some((finding) => finding.check === check)
+    // Every try at one that hangs would take minutes.
+    const small = check === 'stuck' ? one : await shrinkCase(one, fails)
+    const findings = small === one ? left : await runUpgrade(small, cli)
+    const found = findings.find((finding) => finding.check === check) ?? main
+    failures.push({ seed, found, traits: traitsOf(small), small })
+    left = left.filter((other) => ![main, ...findings].some((seen) => seen.check === other.check))
+  }
+  return failures
 }
 
 /** Issues found by one hunt: every known one is counted once, however often it turned up. */
@@ -101,11 +112,25 @@ export class Catch {
   }
 }
 
-/** Runs `pnpm lab <args>` and returns its exit code: 1 means it found something. */
-export function runLab(args: string, cli?: string): number | null {
-  const words = [process.execPath, process.argv[1]].map((word) => JSON.stringify(word))
-  const build = cli ? ` --cli ${JSON.stringify(cli)}` : ''
-  return spawnSync(`${words.join(' ')} ${args}${build}`, { shell: true, stdio: 'ignore' }).status
+/**
+ * The words of a command as the lab writes them into an issue, or null for anything else: an issue
+ * is a file that anybody can have edited, and what stands there gets run.
+ */
+export function ownCommand(text: string): string[] | null {
+  const words = Array.from(text.matchAll(/'([^']*)'|\S+/g), ([word, quoted]) => quoted ?? word)
+  const commands = ['replay', 'upgrade', 'fuzz', 'upgrades', ...SCENARIOS.map(({ name }) => name)]
+  const flags = ['--preset', '--size', '--network', '--seeds', '--from', '--steps']
+  const own = words.every((word) => !word.startsWith('-') || flags.includes(word))
+  return own && commands.includes(words[0]) ? words : null
+}
+
+/** Runs `pnpm lab <command>` and returns its exit code: 1 means it found something. */
+export function runLab(command: string, cli?: string): number | null {
+  const words = ownCommand(command)
+  if (!words) return null
+  const build = cli ? ['--cli', cli] : []
+  const args = [process.argv[1], ...words, ...build]
+  return spawnSync(process.execPath, args, { stdio: 'ignore' }).status
 }
 
 /** Runs the command of every issue, or of some. What no longer fails is fixed. */
@@ -116,7 +141,7 @@ export function checkIssues(store: IssueStore, ids: number[], cli?: string): num
       : store.all().filter(({ status }) => status !== 'fixed' && status !== 'rejected')
   let left = 0
   for (const issue of chosen) {
-    const code = issue.again ? runLab(issue.again, cli) : null
+    const code = runLab(issue.again, cli)
     if (code !== 0) left++
     // A build from somewhere else, or a branch in review, says nothing about this checkout.
     else if (!cli && issue.status !== 'review') store.fixed(issue.id)

@@ -9,9 +9,10 @@ import {
 import { dirname, join, posix, relative } from 'node:path'
 import semver from 'semver'
 import { LabApp } from './app.mts'
-import type { Finding } from './checks.mts'
+import { checkAnnounced, checkOutside, type Finding } from './checks.mts'
 import { type DependencyType, Random, targets } from './presets.mts'
 import { saveScreenshot } from './screenshot.mts'
+import { within } from './terminal.mts'
 
 // Upgrades made-up repositories with the built CLI and compares every file, byte for byte, with
 // what docs/guide says has to come out. The right answer is worked out here with semver: nothing
@@ -184,7 +185,10 @@ export function render(one: UpgradeCase, changes: Change[] = []): Record<string,
         declared.map(({ name, spec }) => [name, now(file, type, name, spec)])
       )
     }
-    if (manifest.decoys) body.dependenciesMeta = was
+    if (manifest.decoys) {
+      body.dependenciesMeta = was
+      body.pnpm = { packageExtensions: { other: { dependencies: was, devDependencies: was } } }
+    }
     const { layout } = manifest
     const indent = layout === 'tabs' ? '\t' : layout === 'one-line' ? undefined : 2
     let text = JSON.stringify(body, null, indent)
@@ -344,103 +348,119 @@ export async function runUpgrade(
     { files: inside, packages, rows: [] }
   )
   try {
-    const outside = join(dirname(app.directory), 'outside')
-    for (const { dir, linked } of one.manifests) {
-      if (!linked) continue
-      mkdirSync(join(outside, dir), { recursive: true })
-      writeFileSync(join(outside, dir, 'package.json'), files[posix.join(dir, 'package.json')])
-      symlinkSync(join(outside, dir), join(app.directory, dir))
-    }
-    const all = () => ({
-      ...filesIn(app.directory),
-      ...(existsSync(outside) && filesIn(outside)),
-    })
-    const before = all()
-    const changes = changesOf(one)
-
-    const flags = [...(one.only ?? [])]
-    if (one.saveExact) flags.push('--save-exact')
-    if (one.breaks) {
-      const script = join(dirname(app.directory), 'verify.cjs')
-      writeFileSync(script, verifier(one, app.directory))
-      flags.push('--verify', `node ${JSON.stringify(script)}`)
-    }
-    const command = ['--apply', '--target', one.target, ...flags]
-    if (one.how === 'json') command.push('--json')
-
-    const findings: Finding[] = []
-    const expect = (holds: boolean, check: string, detail: string) => {
-      if (!holds) findings.push({ check, detail })
-    }
-    let output = ''
-    let exitCode: number | null
-    if (one.how === 'picker' || picture) {
-      if (one.how === 'picker') exitCode = await pick(app, one, flags)
-      else ({ exitCode } = await app.start(command).exited)
-      output = app.terminal.transcript()
-      if (picture) saveScreenshot(app.terminal, picture)
-    } else {
-      const result = await app.headless(command)
-      output = `${result.stdout}\n${result.stderr}`
-      exitCode = result.exitCode
-      if (one.how === 'json' && !one.installFails) {
-        findings.push(...compareReport(result.stdout, app.directory, changes))
-      }
-    }
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: that is what a color is
-    output = output.replace(/\x1b\[[\d;]*m/g, '')
-
-    const fails = one.installFails && changes.length > 0
-    expect(
-      exitCode === (fails ? 2 : 0) || (one.how === 'picker' && fails === true),
-      'exit',
-      `ended with ${exitCode}: ${output.trim().split('\n').slice(-3).join(' / ')}`
-    )
-    findings.push(...compare(one, all(), changes, before))
-
-    const elsewhere = app.registry.requests
-      .map(({ path }) => /^\/__host\/registry\.npmjs\.org\/(.+)/.exec(path)?.[1])
-      .filter((path) => path && !path.startsWith('inup/'))
-    expect(
-      elsewhere.length === 0,
-      'wrong-registry',
-      `asked registry.npmjs.org about ${elsewhere.join(', ')}, the .npmrc names another registry`
-    )
-
-    const installs = app
-      .installs()
-      .map(
-        ({ command: ran, directory }) => `${ran} in ${relative(app.directory, directory) || '.'}`
-      )
-    const right = installsOf(one, changes)
-    // To find out which upgrade fails, `verify` installs many times.
-    const ran = one.breaks ? [...new Set(installs)].sort() : installs.sort()
-    const enough = one.breaks
-      ? right.every((install) => ran.includes(install))
-      : `${ran}` === `${right}`
-    expect(enough, 'install', `ran [${ran.join(', ')}], expected [${right.join(', ')}]`)
-
-    if (/up to date/i.test(output)) {
-      for (const skipped of outdatedButSkipped(one)) {
-        expect(
-          output.includes(skipped.split('@').slice(0, -1).join('@')),
-          'silent-skip',
-          `says everything is up to date and nothing about ${skipped}, which it did not check`
-        )
-      }
-    }
-
-    if (findings.length === 0 && repeatable(one) && !picture) {
-      const written = all()
-      await app.headless(command)
-      const again = all()
-      const moved = Object.keys(again).filter((file) => again[file] !== written[file])
-      expect(moved.length === 0, 'second-run', `the same command again changes ${moved.join(', ')}`)
-    }
-    return findings
+    const findings = await within(120_000, upgradeWith(app, one, files, picture))
+    return [...findings, ...checkOutside(app)]
+  } catch (error) {
+    return [{ check: 'stuck', detail: (error as Error).message }]
   } finally {
     await app.close()
   }
+}
+
+async function upgradeWith(
+  app: LabApp,
+  one: UpgradeCase,
+  files: Record<string, string>,
+  picture?: string
+): Promise<Finding[]> {
+  const outside = join(dirname(app.directory), 'linked')
+  for (const { dir, linked } of one.manifests) {
+    if (!linked) continue
+    mkdirSync(join(outside, dir), { recursive: true })
+    writeFileSync(join(outside, dir, 'package.json'), files[posix.join(dir, 'package.json')])
+    symlinkSync(join(outside, dir), join(app.directory, dir))
+  }
+  const all = () => ({
+    ...filesIn(app.directory),
+    ...(existsSync(outside) && filesIn(outside)),
+  })
+  const before = all()
+  const changes = changesOf(one)
+
+  const flags = [...(one.only ?? [])]
+  if (one.saveExact) flags.push('--save-exact')
+  if (one.breaks) {
+    const script = join(dirname(app.directory), 'verify.cjs')
+    writeFileSync(script, verifier(one, app.directory))
+    flags.push('--verify', `node ${JSON.stringify(script)}`)
+  }
+  const command = ['--apply', '--target', one.target, ...flags]
+  if (one.how === 'json') command.push('--json')
+
+  const findings: Finding[] = []
+  const expect = (holds: boolean, check: string, detail: string) => {
+    if (!holds) findings.push({ check, detail })
+  }
+  let output = ''
+  let report = ''
+  let exitCode: number | null
+  if (one.how === 'picker' || picture) {
+    if (one.how === 'picker') exitCode = await pick(app, one, flags)
+    else ({ exitCode } = await app.start(command).ended())
+    output = app.terminal.transcript()
+    if (picture) saveScreenshot(app.terminal, picture)
+  } else {
+    const result = await app.headless(command)
+    output = `${result.stdout}\n${result.stderr}`
+    exitCode = result.exitCode
+    report = result.stdout
+  }
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: that is what a color is
+  output = output.replace(/\x1b\[[\d;]*m/g, '')
+
+  const fails = one.installFails && changes.length > 0
+  expect(
+    exitCode === (fails ? 2 : 0) || (one.how === 'picker' && fails === true),
+    'exit',
+    `ended with ${exitCode}: ${output.trim().split('\n').slice(-3).join(' / ')}`
+  )
+  findings.push(...compare(one, all(), changes, before))
+  // With the wrong files, what it says about them has to differ too.
+  if (findings.length === 0 && !one.installFails) {
+    if (one.how === 'json') findings.push(...compareReport(report, app.directory, changes))
+    const confirmed = one.how === 'picker' && changes.length > 0
+    // `verify` upgrades, installs and says so several times.
+    if (!one.breaks) findings.push(...checkAnnounced(output, changes, confirmed))
+  }
+
+  const elsewhere = app.registry.requests
+    .map(({ path }) => /^\/__host\/registry\.npmjs\.org\/(.+)/.exec(path)?.[1])
+    .filter((path) => path && !path.startsWith('inup/'))
+  expect(
+    elsewhere.length === 0,
+    'wrong-registry',
+    `asked registry.npmjs.org about ${elsewhere.join(', ')}, the .npmrc names another registry`
+  )
+
+  const installs = app
+    .installs()
+    .map(({ command: ran, directory }) => `${ran} in ${relative(app.directory, directory) || '.'}`)
+  const right = installsOf(one, changes)
+  // To find out which upgrade fails, `verify` installs many times.
+  const ran = one.breaks ? [...new Set(installs)].sort() : installs.sort()
+  const enough = one.breaks
+    ? right.every((install) => ran.includes(install))
+    : `${ran}` === `${right}`
+  expect(enough, 'install', `ran [${ran.join(', ')}], expected [${right.join(', ')}]`)
+
+  if (/up to date/i.test(output)) {
+    for (const skipped of outdatedButSkipped(one)) {
+      expect(
+        output.includes(skipped.split('@').slice(0, -1).join('@')),
+        'silent-skip',
+        `says everything is up to date and nothing about ${skipped}, which it did not check`
+      )
+    }
+  }
+
+  if (findings.length === 0 && repeatable(one) && !picture) {
+    const written = all()
+    await app.headless(command)
+    const again = all()
+    const moved = Object.keys(again).filter((file) => again[file] !== written[file])
+    expect(moved.length === 0, 'second-run', `the same command again changes ${moved.join(', ')}`)
+  }
+  return findings
 }
 
 /** Whether a second run has to leave everything alone. */
@@ -485,7 +505,9 @@ function compareReport(stdout: string, directory: string, changes: Change[]): Fi
 async function pick(app: LabApp, one: UpgradeCase, flags: string[]): Promise<number | null> {
   const terminal = app.start(flags)
   // With nothing to offer the picker ends by itself.
-  await Promise.race([app.loaded().catch(() => {}), terminal.exited])
+  await app.loaded().catch((error) => {
+    if (!terminal.exit) throw error
+  })
   if (!terminal.exit) await terminal.press(one.target === 'latest' ? 'l' : 'm')
   if (!terminal.exit && !app.picker().selected) terminal.send('q')
   else if (!terminal.exit) {
@@ -493,8 +515,7 @@ async function pick(app: LabApp, one: UpgradeCase, flags: string[]): Promise<num
     await terminal.waitFor(() => app.picker().view === 'confirm', 'the confirmation')
     terminal.send('y')
   }
-  const { exitCode } = await terminal.exited
-  return exitCode
+  return (await terminal.ended()).exitCode
 }
 
 const OPERATORS = ['^', '^', '^', '~', '', '>=', '=', '^v'] as const
@@ -754,8 +775,9 @@ export function traitsOf(one: UpgradeCase): string[] {
 
 // A failure often breaks several rules at once. The first of these says the most about its cause.
 const TELLING = [
-  ...['wrong-registry', 'should-have-stayed', 'wrong-version', 'not-upgraded', 'other-file'],
-  ...['wrong-layout', 'install', 'silent-skip', 'second-run', 'exit', 'report'],
+  ...['stuck', 'left-the-machine', 'wrong-registry', 'should-have-stayed', 'wrong-version'],
+  ...['not-upgraded', 'other-file', 'wrong-layout', 'install', 'silent-skip', 'second-run'],
+  ...['exit', 'report', 'wrong-confirmation', 'wrong-message'],
 ]
 
 /** The finding to look into first. */
