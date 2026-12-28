@@ -646,6 +646,36 @@ describe('render-pr-body release-age cooldown section', () => {
     expect(body).toContain('### ↩️ Reverted: fails `npm test`')
     expect(body).toContain('they are **not in this PR**')
     expect(body).toContain('| `broken` | ^1.0.0 | 1.2.0 |')
+    expect(body).not.toContain('install fails')
+  })
+
+  it('says which upgrades --verify put back because the install failed', async () => {
+    const entry = {
+      current: '^1.0.0',
+      range: '1.2.0',
+      latest: '1.2.0',
+      type: 'dependencies',
+      packageJsonPath: '/repo/package.json',
+      hasMajorUpdate: false,
+      revertedByVerify: 'npm test',
+    }
+    const summary = { ...baseSummary, total: 2, outdated: 2 }
+    const uninstallable = { ...entry, name: 'uninstallable', installFailed: true }
+    const both = await renderPrBody({
+      schemaVersion: 2,
+      summary,
+      outdated: [uninstallable, { ...entry, name: 'broken' }],
+    })
+    const [, failsTests, failsInstall] = both.split('### ↩️ Reverted: ')
+    expect(failsTests).toMatch(/^fails `npm test`\n/)
+    expect(failsTests).toContain('| `broken` | ^1.0.0 | 1.2.0 |')
+    expect(failsTests).not.toContain('| `uninstallable` |')
+    expect(failsInstall).toMatch(/^the install fails\n/)
+    expect(failsInstall).toContain('they are **not in this PR**')
+    expect(failsInstall).toContain('| `uninstallable` | ^1.0.0 | 1.2.0 |')
+
+    const one = await renderPrBody({ schemaVersion: 2, summary, outdated: [uninstallable] })
+    expect(one).not.toContain('npm test')
   })
 })
 

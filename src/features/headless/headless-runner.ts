@@ -273,11 +273,12 @@ export class HeadlessRunner {
 
     const cwd = this.options?.cwd ?? process.cwd()
     const verified = new VerifiedUpgrade(upgrader, { command, cwd, quiet, captureOutput: agent })
-    const { reverted, written } = await verified.run([...choices.values()])
+    const { reverted, installFailed, written } = await verified.run([...choices.values()])
     markApplied(choices, written)
     // So the report never lists an upgrade --verify put back as applied.
     for (const [pkg, choice] of choices) {
       if (reverted.includes(choice.name)) pkg.revertedByVerify = command
+      if (installFailed.includes(choice.name)) pkg.installFailed = true
     }
   }
 

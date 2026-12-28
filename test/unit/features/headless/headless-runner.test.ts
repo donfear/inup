@@ -55,6 +55,7 @@ vi.mock('../../../../src/shared/package-manager', () => ({
       const name = options?.packageManager ?? 'npm'
       return { name, displayName: name }
     }),
+    findProjectRoot: (dir: string) => dir,
   },
 }))
 
@@ -859,7 +860,12 @@ describe('HeadlessRunner.run', () => {
   describe('--apply', () => {
     it('with a verify command, hands the choices to the verified upgrade instead', async () => {
       mocks.scanResult.mockResolvedValue([OUTDATED])
-      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: [], written: [] })
+      mocks.verifiedRun.mockResolvedValue({
+        kept: ['axios'],
+        reverted: [],
+        installFailed: [],
+        written: [],
+      })
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
       await new HeadlessRunner({ cwd: '/repo', verify: 'npm test' }).run({
@@ -882,7 +888,12 @@ describe('HeadlessRunner.run', () => {
 
     it('runs the verify command in the current directory when none is given', async () => {
       mocks.scanResult.mockResolvedValue([OUTDATED])
-      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: [], written: [] })
+      mocks.verifiedRun.mockResolvedValue({
+        kept: ['axios'],
+        reverted: [],
+        installFailed: [],
+        written: [],
+      })
 
       await new HeadlessRunner({ verify: 'npm test' }).run({ apply: true })
 
@@ -913,6 +924,7 @@ describe('HeadlessRunner.run', () => {
       mocks.verifiedRun.mockImplementation(async (choices: { name: string }[]) => ({
         kept: ['axios'],
         reverted: ['lodash-ish', 'lodash'],
+        installFailed: ['lodash'],
         written: choices.filter(({ name }) => name === 'axios'),
       }))
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -930,6 +942,12 @@ describe('HeadlessRunner.run', () => {
         ['lodash-ish', 'dependencies', 'npm test'],
         ['lodash', 'dependencies', 'npm test'],
         ['lodash', 'peerDependencies', undefined],
+      ])
+      expect(report.outdated.map((e: any) => e.installFailed)).toEqual([
+        undefined,
+        undefined,
+        true,
+        undefined,
       ])
       // Only what stayed written counts as applied.
       expect(report.outdated.map((e: any) => e.applied)).toEqual([

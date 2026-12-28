@@ -55,7 +55,7 @@ and the optional `cooldown` block were added, along with the optional `heldByCoo
 `summary.failed` and the top-level `failed` array were added later without a bump, because they
 are additions only. So were `summary.auditFailed` and the optional `auditFailed` field on
 `PackageEntry`, the `unreadable` array with `summary.unreadable`, and `applied` with
-`summary.applied`, and `changelogs`.
+`summary.applied`, `installFailed`, and `changelogs`.
 
 ### With `--apply`
 
@@ -95,7 +95,7 @@ One entry per outdated package.
 | `packageJsonPath` | `string` | Absolute path of the file the range is declared in — `pnpm-workspace.yaml` for catalog entries. |
 | `catalog` | `string?` | Present only for pnpm catalog entries: the catalog name (`default` or a named catalog). |
 | `hasMajorUpdate` | `boolean` | `true` when `latest` is newer than `range` — an update the in-range target doesn't reach: a new major, below `1.0.0` a new `0.y` (or `0.0.z`), or, for `~x.y.z` only, a new minor, which isn't breaking. |
-| `installed` | `string?` | The version in `node_modules` for this manifest when the run ended, so after `--apply` the one it installed. For a catalog entry, the version that every scanned `package.json` using it has. Absent when that can't be told: it isn't installed, not everywhere the same, or Yarn Plug'n'Play is used. A copy in a directory above counts only when `current` (or `applied`) allows it. |
+| `installed` | `string?` | The version in `node_modules` for this manifest when the run ended, so after `--apply` the one it installed. For a catalog entry, the version that every scanned `package.json` using it has. Absent when that can't be told: it isn't installed, not everywhere the same, or Yarn Plug'n'Play is used. A copy in a directory above counts only up to the project's own root, the workspace's or else the manifest's directory, and only when `current` (or `applied`) allows it. |
 | `majorIgnored` | `true?` | Present only when [`ignoreMajor`](configuration.md#ignoremajor) suppresses a newer major. `hasMajorUpdate` is then `false`, and `--apply` stays in range even with `--target latest`. |
 | `deprecated` | `string?` | npm deprecation message for `latest`, if the package is deprecated. |
 | `enginesNode` | `string?` | Declared `engines.node` range for `latest`, if any. |
@@ -105,6 +105,7 @@ One entry per outdated package.
 | `heldByPatch` | `string?` | Present only with `--apply`: the pnpm `patchedDependencies` key (e.g. `next@16.3.5`) pinned to the installed version. The package was **not** upgraded. |
 | `applied` | `string?` | Present only with `--apply`: the specifier inup wrote. Absent when the entry was left as it was. |
 | `revertedByVerify` | `string?` | Present only with `--apply` and [`--verify`](configuration.md#verify): the command this package's upgrade fails. The upgrade was put back. |
+| `installFailed` | `true?` | Present only next to `revertedByVerify`: it was the install that failed, so the command never ran with this upgrade. |
 
 ## `CooldownHold`
 

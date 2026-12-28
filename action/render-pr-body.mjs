@@ -204,27 +204,43 @@ export function patchedSection(entries) {
 }
 
 /**
- * Upgrades `--verify` put back because the verify command (from `.inuprc`) failed with them.
- * Listed so the reviewer knows the update exists and needs code changes before it can land.
+ * Upgrades `--verify` put back, because the verify command (from `.inuprc`) or already the install
+ * failed with them. Listed so the reviewer knows the update exists and what it needs to land.
  */
 export function revertedSection(entries) {
   const reverted = entries.filter((e) => e.revertedByVerify)
-  if (reverted.length === 0) return []
+  const failing = reverted.filter((e) => !e.installFailed)
+  const command = failing.length > 0 ? `\`${escapeCell(failing[0].revertedByVerify)}\`` : ''
+  return [
+    ...revertedTable(
+      failing,
+      `fails ${command}`,
+      `With these upgrades ${command} fails`,
+      'once your code is ready for them'
+    ),
+    ...revertedTable(
+      reverted.filter((e) => e.installFailed),
+      'the install fails',
+      'With these upgrades the install fails',
+      'once you know why: often a peer range or an engine rules them out'
+    ),
+  ]
+}
 
-  const command = escapeCell(reverted[0].revertedByVerify)
-  const lines = [`### ↩️ Reverted: fails \`${command}\``, '']
-  lines.push(
-    `With these upgrades \`${command}\` fails, so inup put them back and they are **not in this PR**. ` +
-      'Upgrade them by hand once your code is ready for them.'
-  )
-  lines.push('')
-  lines.push('| Package | Current | Available |')
-  lines.push('|---|---|---|')
-  for (const e of reverted) {
-    lines.push(`| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${escapeCell(e.latest)} |`)
-  }
-  lines.push('')
-  return lines
+function revertedTable(entries, title, reason, when) {
+  if (entries.length === 0) return []
+  return [
+    `### ↩️ Reverted: ${title}`,
+    '',
+    `${reason}, so inup put them back and they are **not in this PR**. Upgrade them by hand ${when}.`,
+    '',
+    '| Package | Current | Available |',
+    '|---|---|---|',
+    ...entries.map(
+      (e) => `| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${escapeCell(e.latest)} |`
+    ),
+    '',
+  ]
 }
 
 export function render(report) {

@@ -243,6 +243,48 @@ describe('inup --agent', () => {
     ])
   }, 20_000)
 
+  it('knows nothing of an install in the folder that a project happens to be in', async () => {
+    stubHole()
+    install('1.4.0')
+    root = join(root, 'cloned')
+    mkdirSync(root)
+    writeFileSync(join(root, 'package.json'), '{"dependencies":{"zod":"^1.0.0"}}\n')
+
+    const report = await inup('--agent', '--audit')
+    expect(report).toContain('- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory\n')
+    expect(report).not.toContain('not affected')
+    const { outdated } = JSON.parse(await inup('--json'))
+    expect(outdated[0]).not.toHaveProperty('installed')
+
+    root = join(root, '..')
+  }, 20_000)
+
+  it('tells an upgrade that can’t be installed from one the tests fail with', async () => {
+    // npm refuses zod, the tests don't like vite.
+    mocks.spawnSync.mockImplementation((command: string) => {
+      const { vite, zod } = JSON.parse(readFileSync(manifest, 'utf-8')).dependencies
+      const fails = command === 'npm test' ? vite !== '^1.0.0' : zod !== '^1.0.0'
+      return { status: fails ? 1 : 0, stdout: '', stderr: '' }
+    })
+    const before = readFileSync(manifest, 'utf-8')
+
+    const report = await inup('--apply', '--verify', 'npm test', '--agent')
+    expect(report).toContain(
+      'Nothing was written.\nPut back because the install fails with them: zod.\nPut back because `npm test` fails with them: vite.\n'
+    )
+    expect(report).toContain('- vite ^1.0.0 → 1.5.0, breaking 2.0.0: put back: `npm test` fails')
+    expect(report).toContain('- zod ^1.0.0 → 1.5.0, breaking 2.0.0: put back: the install fails')
+    expect(readFileSync(manifest, 'utf-8')).toBe(before)
+
+    const { outdated } = JSON.parse(await inup('--apply', '--verify', 'npm test', '--json'))
+    expect(outdated).toMatchObject([
+      { name: 'vite', revertedByVerify: 'npm test' },
+      { name: 'zod', revertedByVerify: 'npm test', installFailed: true },
+    ])
+    expect(outdated[0]).not.toHaveProperty('installFailed')
+    expect(readFileSync(manifest, 'utf-8')).toBe(before)
+  }, 20_000)
+
   it('exits 1 with --check when there is something to do', async () => {
     await inup('--agent', '--check')
     expect(process.exitCode).toBe(1)

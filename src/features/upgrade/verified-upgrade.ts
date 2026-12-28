@@ -27,9 +27,14 @@ export interface VerifyResult {
   kept: string[]
   /** Packages whose upgrade failed the command (or its install), put back as they were. */
   reverted: string[]
+  /** Those of the reverted whose install failed, so the command never ran with them. */
+  installFailed: string[]
   /** The choices of the kept packages that were written. */
   written: PackageUpgradeChoice[]
 }
+
+/** What was written, or what kept it from staying. */
+type Attempt = { written: PackageUpgradeChoice[] } | { failed: 'install' | 'command' }
 
 /** Each file an upgrade can write, with its contents before it (null: it did not exist). */
 type Snapshot = Map<string, string | null>
@@ -66,45 +71,46 @@ export class VerifiedUpgrade {
     }
 
     const byName = groupByName(choices)
+    const names = [...byName.keys()]
     const all = await this.tryUpgrade(choices, 'with every upgrade')
-    if (all) return this.report({ kept: [...byName.keys()], reverted: [], written: all })
+    if ('written' in all) {
+      return this.report({ kept: names, reverted: [], installFailed: [], ...all })
+    }
     // With a single package, the round that just failed was already its own.
     if (byName.size === 1) {
-      return this.report({ kept: [], reverted: [...byName.keys()], written: [] })
+      const installFailed = all.failed === 'install' ? names : []
+      return this.report({ kept: [], reverted: names, installFailed, written: [] })
     }
 
     this.log(chalk.yellow('\nRetrying one package at a time to find the upgrades that break it.'))
-    const result: VerifyResult = { kept: [], reverted: [], written: [] }
+    const result: VerifyResult = { kept: [], reverted: [], installFailed: [], written: [] }
     for (const [name, group] of byName) {
-      const written = await this.tryUpgrade(group, `with ${name} upgraded`)
-      if (written) {
+      const attempt = await this.tryUpgrade(group, `with ${name} upgraded`)
+      if ('written' in attempt) {
         result.kept.push(name)
-        result.written.push(...written)
+        result.written.push(...attempt.written)
       } else {
         result.reverted.push(name)
+        if (attempt.failed === 'install') result.installFailed.push(name)
       }
     }
     return this.report(result)
   }
 
-  /**
-   * Upgrade and run the command. Returns what was written, or null when either failed and the
-   * files were put back and installed again.
-   */
-  private async tryUpgrade(
-    choices: PackageUpgradeChoice[],
-    label: string
-  ): Promise<PackageUpgradeChoice[] | null> {
+  /** Upgrade and run the command. When either fails, the files are put back and installed again. */
+  private async tryUpgrade(choices: PackageUpgradeChoice[], label: string): Promise<Attempt> {
     const before = this.snapshot(choices)
+    let failed: 'install' | 'command' = 'command'
     try {
       const written = await this.upgrader.upgradePackages(choices)
-      if (this.passes(label)) return written
+      if (this.passes(label)) return { written }
     } catch (error) {
+      failed = 'install'
       this.log(chalk.yellow(`Upgrade failed ${label}: ${(error as Error).message}`))
     }
     this.restore(before)
     await this.upgrader.reinstall(choices)
-    return null
+    return { failed }
   }
 
   private passes(label: string): boolean {
@@ -143,13 +149,21 @@ export class VerifiedUpgrade {
   }
 
   private report(result: VerifyResult): VerifyResult {
-    const { kept, reverted } = result
+    const { kept, reverted, installFailed } = result
     const names = (list: string[]) => (list.length > 0 ? `: ${list.join(', ')}` : '')
     this.log(
       chalk.green(`\n✅ Kept ${kept.length} upgrade(s) that pass \`${this.command}\`${names(kept)}`)
     )
-    if (reverted.length > 0) {
-      this.log(chalk.yellow(`↩️  Reverted ${reverted.length} that fail it${names(reverted)}`))
+    const failing = reverted.filter((name) => !installFailed.includes(name))
+    if (failing.length > 0) {
+      this.log(chalk.yellow(`↩️  Reverted ${failing.length} that fail it${names(failing)}`))
+    }
+    if (installFailed.length > 0) {
+      this.log(
+        chalk.yellow(
+          `↩️  Reverted ${installFailed.length} that can't be installed${names(installFailed)}`
+        )
+      )
     }
     return result
   }

@@ -120,14 +120,12 @@ describe('report-schema.json', () => {
         }
       }
     )
-    // Installs work; `npm test` fails while `breaks` is upgraded.
-    mocks.spawnSync.mockImplementation((command: string) => ({
-      status:
-        command === 'npm test' &&
-        readFileSync(join(root, 'package.json'), 'utf-8').includes('"breaks": "^1.5.0"')
-          ? 1
-          : 0,
-    }))
+    // `npm test` fails while `breaks` is upgraded, and the install while `refused` is.
+    mocks.spawnSync.mockImplementation((command: string) => {
+      const manifest = readFileSync(join(root, 'package.json'), 'utf-8')
+      const culprit = command === 'npm test' ? 'breaks' : 'refused'
+      return { status: manifest.includes(`"${culprit}": "^1.5.0"`) ? 1 : 0 }
+    })
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
       if (String(url) === 'https://registry.npmjs.org/fine/2.0.0') {
         return Response.json({ repository: { url: 'git+https://github.com/octo/fine.git' } })
@@ -195,6 +193,7 @@ describe('report-schema.json', () => {
       dependencies: {
         fine: '^1.0.0',
         breaks: '^1.0.0',
+        refused: '^1.0.0',
         capped: '^1.0.0',
         young: '^1.0.0',
         patched: '^1.0.0',
@@ -228,6 +227,7 @@ describe('report-schema.json', () => {
       ['capped', '^1.5.0'],
       ['fine', '^1.5.0'],
       ['patched', 'patched@1.0.0'],
+      ['refused', 'npm test'],
       ['shared', '^1.5.0'],
       ['young', '^1.5.0'],
     ])
@@ -241,6 +241,7 @@ describe('report-schema.json', () => {
     expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')).dependencies).toEqual({
       fine: '^1.5.0',
       breaks: '^1.0.0',
+      refused: '^1.0.0',
       capped: '^1.5.0',
       young: '^1.5.0',
       patched: '^1.0.0',
