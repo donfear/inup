@@ -25,6 +25,8 @@ describe('majorVersion', () => {
     expect(major('npm')).toBeUndefined()
     declare('pnpm')
     expect(major('pnpm')).toBeUndefined()
+    writeFileSync(join(dir, 'package.json'), '{ "packageManager": "pnpm@10.28.1", }')
+    expect(major('pnpm')).toBeUndefined()
   })
 
   it('tells Yarn 1 by its lockfile', () => {

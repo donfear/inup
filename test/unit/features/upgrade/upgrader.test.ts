@@ -973,6 +973,16 @@ catalogs:
         expect(ran()).toEqual(['npm --version in a', 'npm --version in b'])
       })
 
+      it('installs a workspace before the folder that has a lockfile of its own as well', async () => {
+        const root = writeFixture(testDir)
+        writeFileSync(root, '{"workspaces":["packages/*","!packages/old"]}')
+        writeFileSync(join(testDir, 'yarn.lock'), '# yarn lockfile v1\n')
+        const excluded = project('packages/old', 'yarn.lock', '# yarn lockfile v1\n')
+        await new PackageUpgrader(makePackageManager()).upgradePackages([excluded])
+        const yarn = 'yarn install --no-immutable in'
+        expect(ran()).toEqual([`${yarn} ${basename(testDir)}`, `${yarn} old`])
+      })
+
       it('names each command with its folders, and asks for the one that is missing', async () => {
         const choices = [
           project('a', 'yarn.lock'),
