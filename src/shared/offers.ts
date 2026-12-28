@@ -28,7 +28,9 @@ export function selectOffers(
 ): Offers {
   const published = parsed.prereleaseVersions ?? []
   const isPrerelease = installed.prerelease.length > 0
-  const prereleases = isPrerelease ? prereleasesFor(installed, published) : []
+  const { own: prereleases, elsewhere } = isPrerelease
+    ? prereleasesFor(installed, published)
+    : { own: [] }
   const leftOut = new Set<string>()
   // The newest first: these prereleases are all older than any newer stable version.
   const newer: string[] = []
@@ -84,6 +86,10 @@ export function selectOffers(
   }
 
   const latestVersion = highestOverallVersion(allVersions, prereleaseVersions) ?? installed.version
+  // Not once there is something newer to go to.
+  if (elsewhere && elsewhere !== prerelease && semver.gt(elsewhere, latestVersion)) {
+    notOffered.push({ version: elsewhere, reason: 'otherChannel' })
+  }
   return {
     data: { ...parsed, latestVersion, allVersions, prereleaseVersions },
     deprecated,
@@ -97,6 +103,7 @@ export function describeNotOffered({
   latestTag,
 }: Pick<NotOffered, 'reason' | 'latestTag'>): string {
   if (reason === 'aboveLatestTag') return `above the registry's latest tag (${latestTag})`
+  if (reason === 'otherChannel') return 'a prerelease of another channel'
   return reason === 'deprecated' ? 'deprecated' : 'a prerelease'
 }
 

@@ -55,7 +55,7 @@ export interface IgnoredFix extends HeldVersion, FixedAdvisories {}
  */
 export interface NotOffered {
   version: string
-  reason: 'aboveLatestTag' | 'deprecated' | 'prerelease'
+  reason: 'aboveLatestTag' | 'deprecated' | 'prerelease' | 'otherChannel'
   latestTag?: string // With aboveLatestTag: the version the tag is on
   deprecated?: string // With deprecated: what its author says
 }

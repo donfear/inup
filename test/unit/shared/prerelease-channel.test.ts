@@ -2,16 +2,19 @@ import semver from 'semver'
 import { describe, expect, it, vi } from 'vitest'
 import { prereleasesFor } from '../../../src/shared/prerelease-channel'
 
-/** The newer ones of `others` that somebody on `installed` is offered. All are of 1.0.0. */
-function newer(installed: string, ...others: string[]): string[] {
+/** What there is for somebody on `installed`. All are of 1.0.0. */
+function prereleases(installed: string, others: string[]) {
   const from = semver.parse(`1.0.0-${installed}`) as semver.SemVer
-  return prereleasesFor(
-    from,
-    others.map((one) => `1.0.0-${one}`)
-  )
-    .filter((version) => semver.gt(version, from))
-    .map((version) => version.slice('1.0.0-'.length))
+  const { own, elsewhere } = prereleasesFor(from, semver.rsort(others.map((one) => `1.0.0-${one}`)))
+  const name = (version: string) => version.slice('1.0.0-'.length)
+  return {
+    newer: own.filter((version) => semver.gt(version, from)).map(name),
+    elsewhere: elsewhere && name(elsewhere),
+  }
 }
+const newer = (installed: string, ...others: string[]) => prereleases(installed, others).newer
+const elsewhere = (installed: string, ...others: string[]) =>
+  prereleases(installed, others).elsewhere
 
 describe('prereleasesFor()', () => {
   it.each([
@@ -76,6 +79,31 @@ describe('prereleasesFor()', () => {
     expect(newer('canary.1', 'canary.2', 'canary.0363bc2b')).toEqual(['canary.2'])
   })
 
+  it.each([
+    ['preview.2', 'rc.1'],
+    ['canary-1620f7b9-20261111', 'rc.1'],
+    ['beta.9', 'next.1'],
+    ['dev-20261111', 'nightly-20261112'],
+    ['next.3', 'next.4.with-local-changes'],
+  ])('knows for %s that there is %s on another channel', (from, to) => {
+    expect(prereleases(from, [to])).toEqual({ newer: [], elsewhere: to })
+  })
+
+  it('names the newest of the other channels, and none that is older or its own', () => {
+    expect(elsewhere('dev.5', 'dev.6', 'next.1', 'preview.1', 'canary.7')).toBe('preview.1')
+    expect(elsewhere('dev.5', 'dev.6', 'canary.7')).toBeUndefined()
+  })
+
+  it.each([
+    ['another commit', 'canary-1620f7b9-20261111', ['canary-2363bc2b-20261105']],
+    ['a commit of another channel', 'dev.5', ['experimental-2363bc2b-20261105']],
+    ['another pull request', 'pr.23096', ['pr.23151']],
+    ['a pull request of another channel', 'dev.5', ['experimental.PR.23151']],
+    ['a hash without a letter', 'dev-1620f7b9', ['next-23634425', 'canary-0363bc2b']],
+  ])('names no build that nobody can order: %s', (_, from, others) => {
+    expect(elsewhere(from, ...others)).toBeUndefined()
+  })
+
   it('has only prereleases of the same major.minor.patch, and the older ones too', () => {
     const installed = semver.parse('1.0.0-canary-1620f7b9-20261111') as semver.SemVer
     const older = [
@@ -85,7 +113,7 @@ describe('prereleasesFor()', () => {
     ]
     expect(
       prereleasesFor(installed, ['2.0.0-beta.1', '1.0.1-canary.1', ...older, 'not a version'])
-    ).toEqual(older)
+    ).toEqual({ own: older })
   })
 
   it('has twice as much to do for twice as many versions', () => {
@@ -95,7 +123,7 @@ describe('prereleasesFor()', () => {
       const builds = Array.from({ length: count }, (_, i) => `0.0.0-${72345678901 + i * 977}`)
       const from = semver.parse('0.0.0-72345678900') as semver.SemVer
       try {
-        expect(prereleasesFor(from, builds)).toHaveLength(count)
+        expect(prereleasesFor(from, builds).own).toHaveLength(count)
         return test.mock.calls.length
       } finally {
         test.mockRestore()

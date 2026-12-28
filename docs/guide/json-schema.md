@@ -209,8 +209,8 @@ A newer version that inup leaves out, and why. Reported at the **top level** as 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `name`, `current`, `type`, `packageJsonPath`, `catalog` | | As on `PackageEntry`. Top-level entries only. |
-| `version` | `string` | The version: the newest one above the tag, or the one that `range` or `latest` would have been. |
-| `reason` | `string` | `aboveLatestTag`: the registry's `latest` tag is on an older version. `deprecated`: its author deprecated it, and another version that isn't fits. `prerelease`: it is one, and the project is not on its channel. |
+| `version` | `string` | The version: the newest one above the tag or of another channel, or the one that `range` or `latest` would have been. |
+| `reason` | `string` | `aboveLatestTag`: the registry's `latest` tag is on an older version. `deprecated`: its author deprecated it, and another version that isn't fits. `prerelease`: it is one, and the package has no other or the tag is on it. `otherChannel`: a prerelease of the `major.minor.patch` in use, but [of another channel](ci.md#which-versions-are-offered), such as `1.0.0-rc.1` for a project on `1.0.0-preview.2`. |
 | `latestTag` | `string?` | Only with `aboveLatestTag`: the version the tag is on. |
 | `deprecated` | `string?` | Only with `deprecated`: the author's message. |
 

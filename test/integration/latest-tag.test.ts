@@ -69,6 +69,9 @@ const PACKAGES: Record<string, Record<string, number>> = {
   channel: published('2.0.0-beta.1', '2.0.0-beta.2', '2.0.0', '2.1.0', '3.0.0-rc.1'),
   waiting: published('1.9.0', '2.0.0-beta.1', '2.0.0-canary.7', '2.0.0-rc.1', '3.0.0-beta.1'),
   hole: published('1.0.0', '1.1.0', '2.0.0'),
+  // The release candidate is out, and somebody is still on the previews.
+  preview: published('0.9.0', '1.0.0-preview.2', '1.0.0-rc.1', '1.0.0-rc-2363bc2b-20261105'),
+  nightly: published('0.9.0', '1.0.0-canary-1620f7b9-20261111', '1.0.0-canary-2363bc2b-20261105'),
 }
 const TAGS = {
   accident: '0.89.1',
@@ -80,6 +83,8 @@ const TAGS = {
   eager: '2.0.0-beta.2',
   waiting: '1.9.0',
   hole: '1.1.0',
+  preview: '0.9.0',
+  nightly: '0.9.0',
 }
 const DEPRECATED = {
   taken: { '1.0.2': 'broken build', '1.2.0': 'use 1.1.0' },
@@ -300,6 +305,23 @@ describe('the version on offer is the one the author means', () => {
         '- taken 1.2.0: deprecated: `use 1.1.0`',
       ].join('\n')
     )
+  }, 30_000)
+
+  it('names the release candidate to somebody on another channel, and no build without an order', async () => {
+    const { stdout } = await run(
+      { dependencies: { nightly: '1.0.0-canary-1620f7b9-20261111', preview: '^1.0.0-preview.2' } },
+      { check: true, audit: false }
+    )
+    expect(stdout).toBe(
+      [
+        'No updates found.',
+        '',
+        'Not offered (1):',
+        '  preview  1.0.0-rc.1  a prerelease of another channel',
+      ].join('\n')
+    )
+    const report = await reportOn({ dependencies: { preview: '^1.0.0-preview.2' } })
+    expect(report.notOffered).toMatchObject([{ version: '1.0.0-rc.1', reason: 'otherChannel' }])
   }, 30_000)
 
   it('stays below the tag while the cooldown holds the version it is on', async () => {

@@ -620,9 +620,10 @@
           "enum": [
             "aboveLatestTag",
             "deprecated",
-            "prerelease"
+            "prerelease",
+            "otherChannel"
           ],
-          "description": "aboveLatestTag: the registry's `latest` tag is on an older version. deprecated: its author deprecated it, and another version that is not fits. prerelease: it is one, and the project is not on its channel."
+          "description": "aboveLatestTag: the registry's `latest` tag is on an older version. deprecated: its author deprecated it, and another version that is not fits. prerelease: it is one, and the package has no other or the tag is on it. otherChannel: a prerelease of the version in use, but of another channel, such as an rc for somebody on a preview."
         },
         "latestTag": {
           "type": "string",
@@ -681,9 +682,10 @@
           "enum": [
             "aboveLatestTag",
             "deprecated",
-            "prerelease"
+            "prerelease",
+            "otherChannel"
           ],
-          "description": "aboveLatestTag: the registry's `latest` tag is on an older version. deprecated: its author deprecated it, and another version that is not fits. prerelease: it is one, and the project is not on its channel."
+          "description": "aboveLatestTag: the registry's `latest` tag is on an older version. deprecated: its author deprecated it, and another version that is not fits. prerelease: it is one, and the package has no other or the tag is on it. otherChannel: a prerelease of the version in use, but of another channel, such as an rc for somebody on a preview."
         },
         "latestTag": {
           "type": "string",

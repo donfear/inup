@@ -29,6 +29,10 @@ const wordsAfter = (parts: string[], index: number) =>
     .filter((part) => !isNumber(part) && !isHash(part))
     .join()
 
+/** Some hashes have no letter in them. The other builds show what stands in that place. */
+const isMaybeHash = (part: string, index: number, hashPlaces: Set<number>) =>
+  part.length >= 6 && isNumber(part) && hashPlaces.has(index)
+
 /**
  * Whether the build with the parts `to` came after the one with the parts `from`. `hashPlaces` are
  * the places where one of the other builds has a hash.
@@ -45,19 +49,28 @@ function follows(from: string[], to: string[], hashPlaces: Set<number>): boolean
   // The number of a pull request says nothing about when it was built.
   if (Number(after) <= Number(before) || lead === 'pr') return false
   if (isDate(before) && isDate(after)) return true
-  // Some hashes have no letter in them. The other builds show what stands in this place.
-  if (after.length >= 6 && hashPlaces.has(index)) return false
+  if (isMaybeHash(after, index, hashPlaces)) return false
   // `canary.23096.df8dd7a` is a pull request and a commit, `beta.2-5e64efc` the second beta.
   return STAGES.includes(lead) || !to.slice(index).some(isHash)
 }
 
+export interface Prereleases {
+  /** Those of the same channel, or of its next stages, and all that are older. */
+  own: string[]
+  /** The newest one of another channel, if it comes after the installed version. */
+  elsewhere?: string
+}
+
 /**
- * The prereleases that somebody on the prerelease `installed` may see: those of its own
- * major.minor.patch, without the newer ones that don't follow it. By semver's rules
- * `canary-2363bc2b-20261105` comes after `canary-1620f7b9-20261111`, because of the hash. A hash says
- * nothing about time, and neither does the name of another channel.
+ * The prereleases of the major.minor.patch that somebody on the prerelease `installed` is on. By
+ * semver's rules `canary-2363bc2b-20261105` comes after `canary-1620f7b9-20261111`, because of the
+ * hash. A hash says nothing about time, nor does the number of a pull request, so such builds are in
+ * neither of the two when they are not older. The name of another channel says nothing either, but
+ * there somebody can look which of the two is newer.
+ *
+ * `prereleases` has the newest first.
  */
-export function prereleasesFor(installed: semver.SemVer, prereleases: string[]): string[] {
+export function prereleasesFor(installed: semver.SemVer, prereleases: string[]): Prereleases {
   const line = prereleases.flatMap((version) => {
     const parsed = semver.parse(version)
     return parsed?.compareMain(installed) === 0 ? [{ version, parsed, parts: partsOf(parsed) }] : []
@@ -66,9 +79,21 @@ export function prereleasesFor(installed: semver.SemVer, prereleases: string[]):
   const hashPlaces = new Set(
     line.flatMap(({ parts }) => parts.flatMap((part, index) => (isHash(part) ? [index] : [])))
   )
-  return line
-    .filter(
-      ({ parsed, parts }) => parsed.compare(installed) <= 0 || follows(from, parts, hashPlaces)
-    )
-    .map(({ version }) => version)
+  const own: string[] = []
+  let elsewhere: string | undefined
+  for (const { version, parsed, parts } of line) {
+    if (parsed.compare(installed) <= 0 || follows(from, parts, hashPlaces)) own.push(version)
+    else if (!elsewhere && hasOrder(parts, hashPlaces)) elsewhere = version
+  }
+  return { own, elsewhere }
+}
+
+/** Whether nothing in a version is a hash or the number of a pull request. */
+function hasOrder(parts: string[], hashPlaces: Set<number>): boolean {
+  return !parts.some(
+    (part, index) =>
+      isHash(part) ||
+      part.toLowerCase() === 'pr' ||
+      (!isDate(part) && isMaybeHash(part, index, hashPlaces))
+  )
 }

@@ -199,6 +199,18 @@ describe('selectOffers()', () => {
       expect(offersFor(installed, only)).toMatchObject(nothing)
     })
 
+    it('are named when they are of another channel and newer than what is on offer', () => {
+      const all = ['1.0.0-preview.1', '1.0.0-preview.2', '1.0.0-rc.1']
+      expect(offersFor('^1.0.0-preview.1', published(all))).toMatchObject({
+        latest: '1.0.0-preview.2',
+        notOffered: [{ version: '1.0.0-rc.1', reason: 'otherChannel' }],
+      })
+      const released = published([...all, '1.0.0'])
+      expect(offersFor('^1.0.0-preview.1', released)).toMatchObject({ notOffered: [] })
+      const tagged = published(all, { tag: '1.0.0-rc.1' })
+      expect(offersFor('^1.0.0-preview.1', tagged).notOffered).toHaveLength(1)
+    })
+
     it('are named when there is nothing else', () => {
       const all = ['1.0.0-alpha.1', '1.0.0-alpha.2']
       const newest = [{ version: '1.0.0-alpha.2', reason: 'prerelease' }]
@@ -233,6 +245,9 @@ describe('describeNotOffered()', () => {
     ).toBe("above the registry's latest tag (1.5.0)")
     expect(describeNotOffered({ version: '2.0.0', reason: 'deprecated' })).toBe('deprecated')
     expect(describeNotOffered({ version: '2.0.0-rc.1', reason: 'prerelease' })).toBe('a prerelease')
+    expect(describeNotOffered({ version: '2.0.0-rc.1', reason: 'otherChannel' })).toBe(
+      'a prerelease of another channel'
+    )
   })
 })
 
