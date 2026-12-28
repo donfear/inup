@@ -48,6 +48,7 @@ function start(root: string, port: number, { dir = 'app', cwd = dir, env, packag
       APPDATA: root,
       NO_COLOR: '1',
       TEST_PORT: String(port),
+      TEST_SHOW_ENV: '1',
       TEST_EXEC_PATH: join(root, 'node', 'bin', 'node'),
       ...Object.fromEntries(
         Object.entries(env ?? {}).map(([name, value]) => [name, value.replaceAll('<root>', root)])
@@ -77,10 +78,12 @@ for (const [group, rows] of Object.entries(ROWS)) {
         writeRow(root, row)
         const { code, stdout, stderr } = await start(root, registries.port, row)
 
+        const names = Object.keys({ ...process.env, ...isolatedEnv(root) })
+        const seen = `${root} ${names.filter((name) => /^(home|path|prefix|npm_config)/i.test(name))} ${stderr}`
         // Neither a crash, nor a connection to elsewhere, nor a warning of Node.js.
         expect(stderr).not.toMatch(/REFUSED|^\(node:|ExperimentalWarning/m)
         expect(code).toBe(0)
-        expect(askedNames(registries.requests)).toEqual(row.asked)
+        expect(askedNames(registries.requests), seen).toEqual(row.asked)
         expect(outcome(root, stdout, stderr.split('\n'))).toEqual(expectedOutcome(row))
       } finally {
         await registries.close()
