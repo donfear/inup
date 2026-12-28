@@ -183,6 +183,31 @@
       },
       "description": "The declared packages that the ignore list leaves out, by name: neither their updates nor their vulnerabilities were looked up."
     },
+    "notInstalled": {
+      "type": "array",
+      "description": "With --apply: the files inup wrote versions in without running an install for them.",
+      "items": {
+        "type": "object",
+        "description": "One file.",
+        "required": [
+          "packageJsonPath",
+          "reason"
+        ],
+        "properties": {
+          "packageJsonPath": {
+            "type": "string",
+            "description": "Absolute path of the file. The pnpm-workspace.yaml for catalog entries."
+          },
+          "reason": {
+            "enum": [
+              "neverInstalled",
+              "refusedByYarn"
+            ],
+            "description": "neverInstalled: the project lies inside a workspace that does not list it, and has neither a lockfile nor a node_modules directory, like a template. refusedByYarn: Yarn 2 and newer install a project below another one only when a workspace lists it or it has a yarn.lock."
+          }
+        }
+      }
+    },
     "cooldown": {
       "type": "object",
       "description": "The release-age cooldown in effect. Absent when there is none.",

@@ -172,7 +172,7 @@ export class PackageUpgrader {
     for (const [place, folders] of projects) {
       if (!place.skipped || this.saidSkipped.has(place)) continue
       this.saidSkipped.add(place)
-      if (place.skipped === 'never installed') {
+      if (place.skipped === 'neverInstalled') {
         neverInstalled.push(...folders)
         continue
       }

@@ -10,7 +10,12 @@ const mocks = vi.hoisted(() => ({
   hasPackageJson: vi.fn(),
   fetchVulnerabilities: vi.fn(),
   upgradePackages: vi.fn(async (choices: unknown[]) => choices),
-  installPlaces: { of: vi.fn((dir: string) => [{ dir }]) },
+  installPlaces: {
+    of: vi.fn((dir: string) => [{ dir }]),
+    whyNotInstalled: vi.fn((dir: string) =>
+      dir.startsWith('/repo/templates') ? 'neverInstalled' : undefined
+    ),
+  },
   upgraderCtor: vi.fn(),
   verifiedCtor: vi.fn(),
   verifiedRun: vi.fn(),
@@ -1446,6 +1451,50 @@ describe('HeadlessRunner.run', () => {
       })
 
       logSpy.mockRestore()
+    })
+
+    describe('of a project that inup does not install', () => {
+      const inTemplate = (pkg: object, name = 'a') => ({
+        ...pkg,
+        // The other tests share these packages, and a run marks what it upgrades.
+        applied: undefined,
+        packageJsonPath: `/repo/templates/${name}/package.json`,
+      })
+      const printed = async (options: object) => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+        await new HeadlessRunner({ cwd: '/repo' }).run(options)
+        return String(log.mock.calls.at(-1)?.[0])
+      }
+      const a = { packageJsonPath: '/repo/templates/a/package.json', reason: 'neverInstalled' }
+
+      beforeEach(() => {
+        mocks.scanResult.mockImplementation(async () => [
+          { ...OUTDATED },
+          // Only a peer range, which is never written, and a major that this run doesn't take.
+          inTemplate(LODASH_PEER, 'b'),
+          inTemplate(MAJOR_ONLY, 'c'),
+          inTemplate(OUTDATED),
+          inTemplate(MINOR_ONLY),
+        ])
+      })
+
+      it('lists the files that were written in the JSON report', async () => {
+        const report = JSON.parse(await printed({ apply: true, json: true }))
+        expect(report.notInstalled).toEqual([a])
+        expect(JSON.parse(await printed({ json: true }))).not.toHaveProperty('notInstalled')
+      })
+
+      it('lists none that --verify put back', async () => {
+        mocks.upgradePackages.mockResolvedValueOnce([])
+        const report = JSON.parse(await printed({ apply: true, json: true }))
+        expect(report.notInstalled).toEqual([])
+      })
+
+      it('tells an agent beforehand', async () => {
+        expect(await printed({ agent: true })).toContain(
+          'templates and fixtures: templates/a/package.json, templates/c/package.json. To'
+        )
+      })
     })
 
     it('--apply without --json runs the upgrader in non-quiet mode', async () => {

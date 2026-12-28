@@ -408,13 +408,17 @@ describe('projects in a workspace that were never installed', { timeout: 60_000 
     expect(Object.keys(contents()).sort()).toEqual(before)
     for (const dir of names) expect(read(`${dir}/package.json`)).toBe(manifest({}, '^1.1.0'))
     expect(code).toBe(0)
-    // On stderr once, and nothing of it in the report.
+    // On stderr once.
     expect(stderr.split('\n').filter((line) => /install(ed)?:|No install/i.test(line))).toEqual([
       expect.stringContaining(LINE),
     ])
     expect(stderr).not.toMatch(/fail/i)
-    expect(JSON.parse(stdout).outdated).toHaveLength(9)
-    expect(stdout).not.toContain('nstalled:')
+    const { outdated, notInstalled } = JSON.parse(stdout)
+    expect(outdated).toHaveLength(9)
+    const reported = names.map((dir) => {
+      return { packageJsonPath: join(repo, dir, 'package.json'), reason: 'neverInstalled' }
+    })
+    expect(notInstalled).toEqual(reported)
   })
 
   it('get no files as members of a member, whose own dependencies are installed', async () => {
@@ -479,6 +483,122 @@ describe('projects in a workspace that were never installed', { timeout: 60_000 
     const started = await inup(['--apply'], { cwd: names[1] })
     expect(started.installs).toEqual([`npm install in ${names[1]}`])
     expect(named.stdout + started.stdout).not.toContain('Not installed')
+  })
+})
+
+describe('--agent', { timeout: 60_000 }, () => {
+  const NO_INSTALL = 'Versions only, no install'
+  /** The first of the next steps, what is said of `left`, and the section on what isn't installed. */
+  const parts = (report: string) => {
+    const [headline, ...sections] = report.split(/^## /m)
+    const steps = sections.find((part) => part.startsWith('Next steps')) ?? ''
+    return {
+      upgraded: headline.split('\n').find((line) => line.startsWith('Upgraded')),
+      step: steps.split('\n').find((line) => line.startsWith('- ')),
+      installed: /installed ([\d.]+)/.exec(report)?.[1],
+      noInstall: sections
+        .find((part) => part.startsWith(NO_INSTALL))
+        ?.split('\n')
+        .filter((line) => line.startsWith('- ')),
+    }
+  }
+  const TESTS =
+    'Add `--verify "npm test"`, or whatever runs the tests here, to put back the ones they fail with.'
+  const NEVER = (...files: string[]) =>
+    `- Never installed before, as is usual for templates and fixtures: ${files.join(', ')}. To have one installed, start inup in its folder.`
+  const REFUSED =
+    '- Yarn refuses to install these, because no workspace lists them and they have no yarn.lock: tools/x/package.json. An empty yarn.lock next to it makes one a project of its own. Whether it should be one is for the user to decide.'
+  const left = (version: string) => JSON.stringify({ name: 'left', version })
+
+  it.each([
+    {
+      name: 'a project with another package manager than the one above it',
+      files: {
+        'package.json': manifest(),
+        'package-lock.json': '{}',
+        'node_modules/left/package.json': left('1.0.5'),
+        'examples/a/package.json': manifest({}, '~1.0.0'),
+        'examples/a/yarn.lock': '# yarn lockfile v1\n',
+      },
+      args: ['--target', 'latest'],
+      look: {
+        step: `- \`inup --apply --agent\` writes the compatible updates and installs. ${TESTS}`,
+        installed: '1.0.5',
+      },
+      apply: {
+        upgraded: 'Upgraded 1 package in 2 files and installed.',
+        step: '- Run the build and the tests, then commit the changed manifests together with the lockfile.',
+      },
+      installs: ['npm install in .', 'yarn install --no-immutable in examples/a'],
+    },
+    {
+      name: 'one that was never installed, beside a member',
+      files: {
+        'package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+        'package-lock.json': '{}',
+        'packages/a/package.json': manifest(),
+        'templates/a/package.json': manifest(),
+      },
+      look: {
+        step: `- \`inup --apply --agent\` writes the compatible updates and installs, except where "${NO_INSTALL}" says so. ${TESTS}`,
+        noInstall: [NEVER('templates/a/package.json')],
+      },
+      apply: {
+        upgraded: `Upgraded 1 package in 2 files and installed, except where "${NO_INSTALL}" says so.`,
+        step: '- Run the build and the tests, then commit the changed manifests together with the lockfile.',
+        noInstall: [NEVER('templates/a/package.json')],
+      },
+      installs: ['npm install in .'],
+    },
+    {
+      name: 'only one that was never installed, without the version that the workspace has',
+      files: {
+        'package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+        'package-lock.json': '{}',
+        'node_modules/left/package.json': left('1.0.5'),
+        'templates/a/package.json': manifest(),
+      },
+      look: {
+        step: `- \`inup --apply --agent\` writes the compatible updates. It installs nothing: see "${NO_INSTALL}".`,
+        noInstall: [NEVER('templates/a/package.json')],
+      },
+      apply: {
+        upgraded: `Upgraded 1 package in 1 file. Nothing was installed: see "${NO_INSTALL}".`,
+        step: '- Commit the changed manifests. No lockfile changed, because nothing was installed.',
+        noInstall: [NEVER('templates/a/package.json')],
+      },
+      installs: [],
+    },
+    {
+      name: 'one that Yarn refuses to install',
+      files: {
+        'package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+        'yarn.lock': '__metadata:\n  version: 8\n',
+        'tools/x/package.json': manifest(),
+        'tools/x/node_modules/left/package.json': left('1.0.5'),
+      },
+      look: {
+        step: `- \`inup --apply --agent\` writes the compatible updates. It installs nothing: see "${NO_INSTALL}".`,
+        installed: '1.0.5',
+        noInstall: [REFUSED],
+      },
+      apply: {
+        upgraded: `Upgraded 1 package in 1 file. Nothing was installed: see "${NO_INSTALL}".`,
+        step: '- Commit the changed manifests. No lockfile changed, because nothing was installed.',
+        noInstall: [REFUSED],
+      },
+      installs: [],
+    },
+  ])('is right about $name', async ({ files, args = [], look, apply, installs }) => {
+    writeAll(files)
+    const before = contents()
+    expect(parts((await inup(['--agent'])).stdout)).toEqual(look)
+    expect(contents()).toEqual(before)
+
+    const applied = await inup(['--apply', ...args, '--agent'])
+    expect(parts(applied.stdout)).toEqual(apply)
+    expect(applied.installs).toEqual(installs)
+    expect(applied.code).toBe(0)
   })
 })
 

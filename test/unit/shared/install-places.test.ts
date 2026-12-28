@@ -18,7 +18,7 @@ const NPM = 'npm install'
 const PNPM = 'pnpm install --no-frozen-lockfile'
 const YARN = 'yarn install --no-immutable'
 const BUN = 'bun install'
-const NEVER = 'never installed'
+const NEVER = 'neverInstalled'
 
 const YARN_1 = '# yarn lockfile v1\n'
 const YARN_4 = '__metadata:\n  version: 9\n'
@@ -650,6 +650,23 @@ describe('InstallPlaces', () => {
     expect(Object.fromEntries(found)).toEqual(installs)
   })
 
+  it('has the reason when a project is installed nowhere, not when it is only in some places', () => {
+    write('package.json', members('packages/*', '!packages/old'))
+    write('yarn.lock', YARN_1)
+    write('packages/old/yarn.lock', YARN_1)
+    write('packages/old/package.json')
+    write('templates/a/package.json')
+    write('site/yarn.lock', YARN_4)
+    write('site/package.json')
+    write('site/tools/x/package.json')
+    write('site/tools/x/node_modules/left/package.json')
+
+    const why = (project: string) => places().whyNotInstalled(join(root, project))
+    expect(why('packages/old')).toBeUndefined()
+    expect(why('templates/a')).toBe(NEVER)
+    expect(why('site/tools/x')).toBe('refusedByYarn')
+  })
+
   describe('a project that Yarn takes for a part of the one above it', () => {
     const skipped = (project: string) => places().of(join(root, project))[0].skipped
 
@@ -662,7 +679,7 @@ describe('InstallPlaces', () => {
     })
 
     it('is refused when no workspace lists it and it has no yarn.lock', () => {
-      expect(skipped('tools/x')).toBe('refused by Yarn')
+      expect(skipped('tools/x')).toBe('refusedByYarn')
       expect(skipped('packages/a')).toBeUndefined()
       expect(skipped('.')).toBeUndefined()
 
@@ -673,9 +690,9 @@ describe('InstallPlaces', () => {
     it('is refused below a project that is no workspace too, and where inup is started', () => {
       write('package.json')
       rmSync(join(root, 'tools/x/node_modules'), { recursive: true })
-      expect(skipped('tools/x')).toBe('refused by Yarn')
+      expect(skipped('tools/x')).toBe('refusedByYarn')
       const started = places('yarn', { start: 'tools/x' })
-      expect(started.of(join(root, 'tools/x'))[0].skipped).toBe('refused by Yarn')
+      expect(started.of(join(root, 'tools/x'))[0].skipped).toBe('refusedByYarn')
     })
 
     it('is started when it says itself that it uses Yarn: then the error is worth seeing', () => {

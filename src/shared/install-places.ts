@@ -25,8 +25,10 @@ export interface InstallPlace {
   /** The install that may change the lockfile. */
   command: string
   /** Why no install runs here, though the versions are written. */
-  skipped?: 'never installed' | 'refused by Yarn'
+  skipped?: NotInstalledReason
 }
+
+export type NotInstalledReason = 'neverInstalled' | 'refusedByYarn'
 
 /** A workspace that has a project in it, and the path by which it has it. */
 interface WorkspaceOf extends FoundWorkspace {
@@ -78,11 +80,17 @@ export class InstallPlaces {
     let places = this.byProject.get(dir)
     if (!places) {
       const all = new Set(this.foldersOf(dir).flatMap((folder) => this.placesOf(folder)))
-      const installed = [...all].filter(({ skipped }) => skipped !== 'never installed')
+      const installed = [...all].filter(({ skipped }) => skipped !== 'neverInstalled')
       places = installed.length > 0 ? installed : [...all]
       this.byProject.set(dir, places)
     }
     return places
+  }
+
+  /** Why the versions in `projectDir` are written without any install, when that is so. */
+  whyNotInstalled(projectDir: string): NotInstalledReason | undefined {
+    const [{ skipped }, ...others] = this.of(projectDir)
+    return others.every((place) => place.skipped) ? skipped : undefined
   }
 
   /** The project's folder, and with a package.json that is linked those of the links as well. */
@@ -127,7 +135,7 @@ export class InstallPlaces {
     const command = packageManager.writeInstallCommand ?? packageManager.installCommand
     const place: InstallPlace = { dir: root, cwd: root, packageManager, command }
     if (this.wasNeverInstalled(root)) {
-      place.skipped = 'never installed'
+      place.skipped = 'neverInstalled'
       return place
     }
 
@@ -141,7 +149,7 @@ export class InstallPlaces {
         break
       }
       case 'yarn':
-        if (this.yarnRefuses(root)) place.skipped = 'refused by Yarn'
+        if (this.yarnRefuses(root)) place.skipped = 'refusedByYarn'
         break
       default:
         // A root that is a member itself: started there, npm and Bun install the workspace above,

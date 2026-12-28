@@ -30,6 +30,7 @@ The same contract as a JSON Schema: [`report-schema.json`](../../report-schema.j
   unaudited: UnauditedRegistry[]  // every registry that did not answer the advisory request
   unreadable: UnreadableManifest[] // every package.json inup could not read
   ignored: string[]               // declared packages the `ignore` list leaves out: neither updates nor vulnerabilities were looked up
+  notInstalled?: NotInstalled[]   // present only with --apply: the files it wrote without running an install
   cooldown?: {                    // present only when a cooldown was configured
     minimumReleaseAge: number     // the window in effect, in minutes
     source: string                // where it was set: "--minimum-release-age", "the inup config file", or the package manager's file (e.g. "pnpm-workspace.yaml")
@@ -63,7 +64,7 @@ are additions only. So were `summary.auditFailed` and the optional `auditFailed`
 `summary.applied`, `installFailed` and `changelogs`, and then `summary.heldFixes`, `heldFix` on
 `Vulnerability`, and `current`, `vulnerability` and `auditFailed` on the top-level `heldByCooldown`
 entries, and the `vulnerableWithoutUpdate`, `unaudited` and `ignored` arrays, `installed` and
-`advisoriesByVersion`, and `fixUnknown` on `Vulnerability`. Since those, `summary.vulnerable` and
+`advisoriesByVersion`, and `fixUnknown` on `Vulnerability`, and `notInstalled`. Since those, `summary.vulnerable` and
 `summary.auditFailed` cover every scanned package, not only the outdated. To count the outdated
 ones that are vulnerable, use `[.outdated[] | select(.vulnerability)] | length`.
 
@@ -224,6 +225,15 @@ A `package.json` the scan found but could not read. Nothing it declares was chec
 | --- | --- | --- |
 | `packageJsonPath` | `string` | Absolute path of the file. |
 | `reason` | `string` | Why it could not be read, such as the JSON syntax error. |
+
+## `NotInstalled`
+
+A file that `--apply` wrote versions in without running an install for it. The array is empty when everything was installed. [CI & scripting](ci.md#--apply) says which projects are installed where.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `packageJsonPath` | `string` | Absolute path of the file; `pnpm-workspace.yaml` for catalog entries. |
+| `reason` | `string` | `neverInstalled`: the project lies inside a workspace that doesn't list it, and has neither a lockfile nor a `node_modules` folder, like a template. `refusedByYarn`: Yarn 2 and newer install a project below another one only when a workspace lists it or it has a `yarn.lock`. |
 
 ## `ReleaseHistory`
 

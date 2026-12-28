@@ -23,6 +23,7 @@ import {
   type HeadlessCooldownHold,
   type HeadlessCooldownStatus,
   type HeadlessFailedLookup,
+  type HeadlessNotInstalled,
   type HeadlessReport,
   type HeadlessReportEntry,
   type NoUpdateReason,
@@ -50,6 +51,8 @@ export interface HeadlessRunFindings {
   /** The names the ignore list left out. */
   ignored?: string[]
   changelogs?: ReleaseHistory[]
+  /** The files whose versions are written without an install. */
+  notInstalled?: HeadlessNotInstalled[]
   /** What the registries said about the versions they were asked about. */
   known?: KnownAdvisories
   /** The version in node_modules of each package it was looked up for, where there is one. */
@@ -97,6 +100,7 @@ export function buildHeadlessReport(
     unreadable = [],
     ignored = [],
     changelogs,
+    notInstalled,
     known,
     installed,
   }: HeadlessRunFindings = {}
@@ -220,6 +224,7 @@ export function buildHeadlessReport(
     })),
     unreadable,
     ignored,
+    ...(notInstalled ? { notInstalled } : {}),
     ...(cooldown ? { cooldown } : {}),
     ...(changelogs ? { changelogs } : {}),
   }

@@ -141,6 +141,10 @@ const full = (): HeadlessReport =>
       },
     ],
     unreadable: [{ packageJsonPath: '/repo/b/package.json', reason: 'Unexpected token' }],
+    notInstalled: [
+      { packageJsonPath: '/repo/templates/a/package.json', reason: 'neverInstalled' },
+      { packageJsonPath: '/repo/tools/x/package.json', reason: 'refusedByYarn' },
+    ],
     cooldown: { minimumReleaseAge: 1440, source: 'bunfig.toml', publishTimesAvailable: true },
     changelogs: [
       {

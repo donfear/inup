@@ -1,3 +1,4 @@
+import { dirname } from 'node:path'
 import chalk from 'chalk'
 import { packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
@@ -31,7 +32,7 @@ import {
   renderPlainReport,
   upToFive,
 } from './report'
-import type { ApplyTarget, HeadlessOptions } from './types'
+import type { ApplyTarget, HeadlessNotInstalled, HeadlessOptions } from './types'
 import { upgradePaths } from './upgrade-paths'
 
 /**
@@ -181,6 +182,7 @@ export class HeadlessRunner {
         unreadable,
         ignored: this.detector.getIgnoredPackages(),
         changelogs,
+        notInstalled: this.findNotInstalled(outdated, options),
         known,
         installed,
       }
@@ -285,6 +287,25 @@ export class HeadlessRunner {
         return [pkg, installed.find(pkg.name, pkg.applied ?? pkg.currentVersion, manifests)]
       })
     )
+  }
+
+  /**
+   * The files that --apply wrote without an install. An agent hears it before as well, because the
+   * report has the command that writes them.
+   */
+  private findNotInstalled(
+    outdated: PackageInfo[],
+    { apply, agent }: HeadlessOptions
+  ): HeadlessNotInstalled[] | undefined {
+    if (!apply && !agent) return undefined
+    const written = outdated.filter(({ type, applied }) =>
+      agent ? type !== 'peerDependencies' : applied !== undefined
+    )
+    const paths = [...new Set(written.map((pkg) => pkg.packageJsonPath))].sort()
+    return paths.flatMap((packageJsonPath) => {
+      const reason = this.detector.installPlaces.whyNotInstalled(dirname(packageJsonPath))
+      return reason ? [{ packageJsonPath, reason }] : []
+    })
   }
 
   /** Loaded on demand: most headless runs never read release notes. */
