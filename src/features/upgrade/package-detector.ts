@@ -18,6 +18,7 @@ import {
 } from '../../shared/fs'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
 import { InstallPlaces } from '../../shared/install-places'
+import { listNames, MAX_LISTED } from '../../shared/list-names'
 import { PackageManagerDetector } from '../../shared/package-manager'
 import { comparePackageNames } from '../../shared/package-names'
 import { isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
@@ -65,8 +66,6 @@ interface PreparedDependencies {
   localPackageNames: Set<string>
   declaredVersions: Array<{ name: string; version: string }>
 }
-
-const MAX_LISTED = 5
 
 /** The lines of a warning's list: a few entries and a count, as there can be hundreds. */
 function listSome(entries: string[]): string {
@@ -125,7 +124,7 @@ export class PackageDetector {
     useNpmConfigFrom(this.cwd, options?.packageManager)
     const packageManager = PackageManagerDetector.resolve(options, { quiet: true })
     this.patches = new PnpmPatches(
-      new InstallPlaces(packageManager, options?.packageManager !== undefined)
+      new InstallPlaces(packageManager, { forAll: options?.packageManager !== undefined })
     )
     this.excludePatterns = options?.excludePatterns || []
     this.configExclude = options?.configExclude
@@ -868,12 +867,10 @@ export class PackageDetector {
   /** Names the links the scan did not follow, or a linked project would just be missing. */
   private warnLinksOutside(links: string[], onEvent: StreamOutdatedPackagesCallback): void {
     if (links.length === 0) return
-    const list = links.sort().slice(0, MAX_LISTED).join(', ')
-    const more = links.length > MAX_LISTED ? ` and ${links.length - MAX_LISTED} more` : ''
     onEvent({
       type: 'warning',
       payload: {
-        message: `⚠️  Not checked, because the link leads out of ${this.cwd}: ${list}${more}`,
+        message: `⚠️  Not checked, because the link leads out of ${this.cwd}: ${listNames(links.sort())}`,
       },
     })
   }

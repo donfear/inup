@@ -240,9 +240,16 @@ describe('inup --apply installs', { timeout: 60_000 }, () => {
       'package-lock.json': '{}',
       'packages/a/package.json': manifest(),
       'tools/x/package.json': manifest(),
+      'tools/x/package-lock.json': '{}',
+      'tools/y/package.json': manifest(),
+      'tools/y/node_modules/left/package.json': '{}',
     })
     const { installs } = await inup(['--apply'])
-    expect(installs).toEqual(['npm install in .', 'npm install in tools/x'])
+    expect(installs).toEqual([
+      'npm install in .',
+      'npm install in tools/x',
+      'npm install in tools/y',
+    ])
   })
 
   it('one below a pnpm workspace so that pnpm does not take the workspace for it', async () => {
@@ -315,12 +322,113 @@ describe('inup --apply installs', { timeout: 60_000 }, () => {
       'yarn.lock': '__metadata:\n  version: 8\n',
       'packages/a/package.json': manifest(),
       'tools/x/package.json': manifest(),
+      'tools/x/node_modules/left/package.json': '{}',
     })
     const { code, installs, stdout } = await inup(['--apply'])
     expect(installs).toEqual(['yarn install --no-immutable in .'])
     expect(stdout).toContain(`No install in ${join(repo, 'tools', 'x')}: no workspace lists it`)
     expect(read('tools/x/package.json')).toContain('^1.1.0')
     expect(code).toBe(0)
+  })
+})
+
+describe('projects in a workspace that were never installed', { timeout: 60_000 }, () => {
+  const YAML = { 'pnpm-workspace.yaml': 'packages: [packages/*]\n' }
+  const KINDS = [
+    { name: 'npm', lockfile: 'package-lock.json', content: '{}', install: 'npm install' },
+    {
+      name: 'pnpm',
+      lockfile: 'pnpm-lock.yaml',
+      content: "lockfileVersion: '9.0'\n",
+      install: 'pnpm install --no-frozen-lockfile',
+      inside: ' --ignore-workspace',
+      files: YAML,
+    },
+    {
+      name: 'Yarn 1',
+      lockfile: 'yarn.lock',
+      content: '# yarn lockfile v1\n',
+      install: 'yarn install --no-immutable',
+    },
+    {
+      name: 'Yarn 4',
+      lockfile: 'yarn.lock',
+      content: '__metadata:\n  version: 8\n',
+      install: 'yarn install --no-immutable',
+    },
+    { name: 'Bun', lockfile: 'bun.lock', content: '{}', install: 'bun install' },
+  ]
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `packages/create-app/template-${name}`)
+  const templates = Object.fromEntries(names.map((dir) => [`${dir}/package.json`, manifest()]))
+  const LINE = `Not installed: 6 projects without a lockfile that no workspace lists (${names.slice(0, 5).join(', ')} and 1 more)`
+
+  it.each(KINDS)('get their versions but no files, with $name', async (kind) => {
+    const { lockfile, content, install, inside = '', files = {} } = kind
+    writeAll({
+      ...files,
+      ...templates,
+      'package.json': members('packages/*'),
+      [lockfile]: content,
+      'packages/create-app/package.json': manifest(),
+      'packages/create-app/template-locked/package.json': manifest(),
+      [`packages/create-app/template-locked/${lockfile}`]: content,
+    })
+    const before = Object.keys(contents()).sort()
+    const { code, installs, stdout, stderr } = await inup(['--apply', '--json'])
+
+    expect(installs).toEqual([
+      `${install} in .`,
+      `${install}${inside} in packages/create-app/template-locked`,
+    ])
+    expect(Object.keys(contents()).sort()).toEqual(before)
+    for (const dir of names) expect(read(`${dir}/package.json`)).toBe(manifest({}, '^1.1.0'))
+    expect(code).toBe(0)
+    // On stderr once, and nothing of it in the report.
+    expect(stderr.split('\n').filter((line) => /install(ed)?:|No install/i.test(line))).toEqual([
+      expect.stringContaining(LINE),
+    ])
+    expect(stderr).not.toMatch(/fail/i)
+    expect(JSON.parse(stdout).outdated).toHaveLength(9)
+    expect(stdout).not.toContain('nstalled:')
+  })
+
+  it('stay as they are when --verify fails, whatever the command leaves in them', async () => {
+    writeAll({
+      ...templates,
+      'package.json': members('packages/*'),
+      'package-lock.json': '{}',
+      'check.js': `const { mkdirSync, readFileSync, writeFileSync } = require('node:fs')
+        const dirs = ${JSON.stringify(names)}
+        for (const dir of dirs) {
+          mkdirSync(dir + '/node_modules', { recursive: true })
+          writeFileSync(dir + '/package-lock.json', 'by the check')
+        }
+        if (readFileSync('package.json', 'utf8').includes('1.1.0')) process.exit(1)`,
+    })
+    const { code, installs, stdout } = await inup([
+      '--apply',
+      '--verify',
+      `"${process.execPath}" check.js`,
+    ])
+    expect(code).toBe(0)
+    // The upgrade, and once more after the files were put back.
+    expect(installs).toEqual(['npm install in .', 'npm install in .'])
+    expect(stdout.split(LINE)).toHaveLength(2)
+    expect(read('package-lock.json')).toBe('{}')
+    for (const dir of names) {
+      expect(read(`${dir}/package.json`)).toBe(manifest())
+      // inup didn't write this one, so it doesn't take it away.
+      expect(read(`${dir}/package-lock.json`)).toBe('by the check')
+    }
+  })
+
+  it('are installed when inup is started there', async () => {
+    writeAll({ ...templates, 'package.json': members('packages/*'), 'package-lock.json': '{}' })
+    const named = await inup(['--apply', '--dir', names[0]])
+    expect(named.installs).toEqual([`npm install in ${names[0]}`])
+    const started = await inup(['--apply'], { cwd: names[1] })
+    expect(started.installs).toEqual([`npm install in ${names[1]}`])
+    expect(named.stdout + started.stdout).not.toContain('Not installed')
   })
 })
 
@@ -373,6 +481,7 @@ describe('a version that pnpm holds with a patch', { timeout: 60_000 }, () => {
       'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
       'packages/a/package.json': manifest(),
       'examples/x/package.json': manifest(),
+      'examples/x/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
     })
     const { installs } = await inup(['--apply'])
     expect(installs).toEqual(['pnpm install --no-frozen-lockfile --ignore-workspace in examples/x'])

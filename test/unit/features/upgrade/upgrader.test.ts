@@ -1006,6 +1006,57 @@ catalogs:
         ])
       })
 
+      it('leaves out what was never installed, and says so in one line for the run', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        const member = makeChoice(writeFixture(join(testDir, 'packages', 'a')))
+        const templates = ['g', 'f', 'e', 'd', 'c', 'b'].map((name) =>
+          makeChoice(writeFixture(join(testDir, 'templates', name)))
+        )
+        const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir })
+        const choices = [...templates, member]
+        expect(upgrader.filesWrittenBy(choices)).toEqual([
+          ...choices.map((choice) => choice.packageJsonPath),
+          join(testDir, 'package-lock.json'),
+        ])
+
+        const said = () =>
+          log.mock.calls.flat().filter((line) => /not installed/i.test(String(line)))
+        await upgrader.upgradePackages(choices)
+        expect(ran()).toEqual([`npm --version in ${basename(testDir)}`])
+        const names = ['b', 'c', 'd', 'e', 'f'].map((name) => `templates/${name}`).join(', ')
+        expect(said().map((line) => stripVTControlCharacters(String(line)).trim())).toEqual([
+          `ℹ️  Not installed: 6 projects without a lockfile that no workspace lists (${names} and 1 more)`,
+        ])
+        expect(readFileSync(templates[0].packageJsonPath, 'utf-8')).toContain('^4.17.21')
+
+        // Whatever was left there in the meantime.
+        writeFileSync(join(testDir, 'templates', 'b', 'package-lock.json'), '{}')
+        await upgrader.reinstall(choices)
+        await upgrader.upgradePackages([templates[5]])
+        expect(ran()).toHaveLength(2)
+        expect(said()).toHaveLength(1)
+      })
+
+      it('says it on stderr in quiet mode, also when an install fails', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        const member = makeChoice(writeFixture(join(testDir, 'packages', 'a')))
+        const template = makeChoice(writeFixture(join(testDir, 'template')))
+        spawnSyncMock.mockReturnValue({ status: 1, signal: null })
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+          const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir, quiet: true })
+          const { message } = await upgrader.upgradePackages([member, template]).catch((e) => e)
+          expect(message).toContain('the install did not finish')
+          expect(message).not.toContain('template')
+          expect(error.mock.calls.join('\n')).toContain(
+            'Not installed: 1 project without a lockfile that no workspace lists (template)'
+          )
+          expect(log).not.toHaveBeenCalled()
+        } finally {
+          error.mockRestore()
+        }
+      })
+
       it('counts every lockfile that is there among the files it can write', () => {
         writeFileSync(join(testDir, 'pnpm-workspace.yaml'), 'packages: [packages/*]')
         const member = project(join('packages', 'a'), 'pnpm-lock.yaml')

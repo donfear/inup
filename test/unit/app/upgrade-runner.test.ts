@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   selectPackagesToUpgrade: vi.fn(),
   confirmUpgrade: vi.fn(),
   upgradePackages: vi.fn(),
+  upgraderCtor: vi.fn(),
   verifiedCtor: vi.fn(),
   verifiedRun: vi.fn(),
   clearProgress: vi.fn(),
@@ -58,6 +59,9 @@ vi.mock('../../../src/app/interactive-ui', () => ({
 
 vi.mock('../../../src/features/upgrade/upgrader', () => ({
   PackageUpgrader: class {
+    constructor(...args: unknown[]) {
+      mocks.upgraderCtor(...args)
+    }
     upgradePackages = mocks.upgradePackages
   },
 }))
@@ -897,6 +901,14 @@ describe('UpgradeRunner terminal handoff', () => {
     expect(mocks.upgradePackages).not.toHaveBeenCalled()
     expect(mocks.verifiedCtor.mock.calls[0][1]).toEqual({ command: 'npm test', cwd })
     expect(mocks.verifiedRun).toHaveBeenCalledWith([choice])
+  })
+
+  it('tells the upgrader where it is started and which package manager was asked for', () => {
+    new UpgradeRunner({ cwd: '/repo/templates/a', packageManager: 'pnpm' })
+    expect(mocks.upgraderCtor.mock.calls[0][1]).toEqual({
+      cwd: '/repo/templates/a',
+      forcedPackageManager: 'pnpm',
+    })
   })
 
   it('exits 2 (error) when no package.json is found', async () => {

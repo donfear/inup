@@ -6,7 +6,8 @@ import {
   type Stats,
   statSync,
 } from 'node:fs'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { join, relative } from 'node:path'
+import { isWithin } from './paths'
 
 /**
  * Normalize a relative path to forward slashes before matching the config file exclude patterns.
@@ -237,8 +238,7 @@ export async function findAllPackageJsonFilesAsync(
 
   async function followLink(path: string, depth: number, isDirectory: boolean): Promise<void> {
     const realPath = await realPathOf(path)
-    const fromRoot = relative(realRoot, realPath)
-    if (fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+    if (!isWithin(realRoot, realPath)) {
       if (!isDirectory || prunedDirHoldsPackage(path)) {
         options.onLinkOutside?.(toPosixPath(relative(rootDir, path)))
       }

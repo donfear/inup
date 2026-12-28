@@ -23,9 +23,16 @@ export interface PnpmWorkspace {
   unreadable?: UnreadableFileError
 }
 
-/** The workspace at or above the project in `dir` that pnpm sees: the nearest pnpm-workspace.yaml. */
-export function findPnpmWorkspace(dir: string, read = readOptionalFile): PnpmWorkspace | null {
-  const found = findUp<PnpmWorkspace>(dir, (root) => {
+/**
+ * The workspace at or above the project in `dir` that pnpm sees: the nearest pnpm-workspace.yaml,
+ * looked for from `start` upward.
+ */
+export function findPnpmWorkspace(
+  dir: string,
+  read = readOptionalFile,
+  start = dir
+): PnpmWorkspace | null {
+  const found = findUp<PnpmWorkspace>(start, (root) => {
     const file = join(root, PNPM_WORKSPACE_FILE)
     if (!existsSync(file)) return undefined
     try {
@@ -41,6 +48,8 @@ export function findPnpmWorkspace(dir: string, read = readOptionalFile): PnpmWor
 export interface ListingRoot {
   /** The nearest folder above whose package.json lists the project in `workspaces`. */
   root?: string
+  /** Whether a package.json above has `workspaces` at all, listing the project or not. */
+  isInside: boolean
   /** The package.json files before it that can't be read. One of them may list the project, too. */
   unreadable: UnreadableFileError[]
 }
@@ -52,6 +61,7 @@ export function findListingRoot(
   read = readOptionalFile
 ): ListingRoot {
   const unreadable: UnreadableFileError[] = []
+  let isInside = false
   const root = findUp(dirname(dir), (folder) => {
     try {
       const manifest = read<{ workspaces?: { packages?: unknown } }>(
@@ -61,6 +71,7 @@ export function findListingRoot(
       )
       const workspaces = manifest?.workspaces
       if (!workspaces) return undefined
+      isInside = true
       const globs = workspaces.packages ?? workspaces
       return lists(globs, folder, dir, packageManagerOf(folder)) ? folder : undefined
     } catch (error) {
@@ -68,7 +79,7 @@ export function findListingRoot(
       return undefined
     }
   })
-  return { root, unreadable }
+  return { root, isInside, unreadable }
 }
 
 /**
@@ -92,6 +103,19 @@ export function findWorkspaceRoot(
   // A member may be a link, and a project may be reached through one.
   const real = realFolder(dir)
   return real === dir ? undefined : findWorkspaceRoot(real, packageManagerOf, read)
+}
+
+/** Whether the project in `dir` lies in the folder of a workspace, and none lists it. */
+export function isUnlisted(
+  dir: string,
+  packageManagerOf: (root: string) => PackageManager,
+  read = readOptionalFile
+): boolean {
+  const pnpm = findPnpmWorkspace(dir, read, dirname(dir))
+  if (pnpm?.lists && packageManagerOf(pnpm.root) === 'pnpm') return false
+  const { root, isInside } = findListingRoot(dir, packageManagerOf, read)
+  if (root && packageManagerOf(root) !== 'pnpm') return false
+  return pnpm !== null || isInside
 }
 
 /**

@@ -184,6 +184,20 @@ describe('VerifiedUpgrade', () => {
     ).toBe(true)
   })
 
+  it('decides what is installed before the command can leave files behind', async () => {
+    const order: string[] = []
+    upgrader.filesWrittenBy.mockImplementation(() => {
+      order.push('decide')
+      return [manifest]
+    })
+    spawnSyncMock.mockImplementation(() => {
+      order.push('command')
+      return { status: 0 }
+    })
+    await verified().run([choice('a')])
+    expect(order[0]).toBe('decide')
+  })
+
   it('refuses to start when the command already fails', async () => {
     spawnSyncMock.mockReturnValue({ status: 1 })
 

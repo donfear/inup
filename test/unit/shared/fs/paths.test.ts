@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { findPackageJson, realFolder } from '../../../../src/shared/fs/paths'
+import { findPackageJson, isWithin, realFolder } from '../../../../src/shared/fs/paths'
 
 let tempDir: string
 
@@ -23,6 +23,19 @@ describe('findPackageJson', () => {
 
   it('returns null when the directory has no package.json', () => {
     expect(findPackageJson(tempDir)).toBeNull()
+  })
+})
+
+describe('isWithin', () => {
+  it.each([
+    ['repo', true],
+    ['repo/packages/a', true],
+    ['repo/..a', true],
+    ['.', false],
+    ['repo-2', false],
+    ['other/repo', false],
+  ])('%s: %s', (path, expected) => {
+    expect(isWithin(join(tempDir, 'repo'), join(tempDir, path))).toBe(expected)
   })
 })
 

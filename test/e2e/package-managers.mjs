@@ -9,7 +9,15 @@
 //
 // Yarn must be Corepack's (`corepack enable`): the checks are for Yarn 4, not Yarn 1.
 import { exec } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -159,18 +167,26 @@ async function testManager(name, root, tarball) {
     }
     await checkInstall(workspace, ['packages/a', 'packages/b'])
 
-    // In a folder of the workspace that it doesn't list, a project is installed by itself.
+    // In folders of the workspace that it doesn't list: a project that is installed by itself, and
+    // a template, which never was and doesn't get any files.
     const own = project('workspace/examples/own', {
       'package.json': manifest({ name: 'own', dependencies: { semver: OLD } }),
     })
+    await sh(own, name === 'pnpm' ? `${pm.install} --ignore-workspace` : pm.install)
+    const template = project('workspace/templates/new', {
+      'package.json': manifest({ name: 'new', dependencies: { semver: OLD } }),
+    })
+    rmSync(join(template, pm.lockfile), { force: true })
     const lockfile = readFileSync(join(workspace, pm.lockfile), 'utf-8')
     await upgrade(workspace)
     const nested = rangeIn(own, 'package.json', 'dependencies')
     check(isNew(nested), `a project that the workspace does not list is upgraded (${nested})`)
-    check(readFileSync(join(own, pm.lockfile), 'utf-8').includes('semver'), 'it has its lockfile')
     const isUntouched = readFileSync(join(workspace, pm.lockfile), 'utf-8') === lockfile
     check(isUntouched, 'the lockfile of the workspace stays as it is')
     await checkInstall(own, ['.'])
+    const fromTemplate = rangeIn(template, 'package.json', 'dependencies')
+    check(isNew(fromTemplate), `a template is upgraded (${fromTemplate})`)
+    check(readdirSync(template).join() === 'package.json', 'no install adds files to the template')
     return { name, log }
   } catch (error) {
     return { name, log: [...log, error.stdout ?? '', error.stderr ?? ''], error }

@@ -10,6 +10,7 @@ const NPM = 'npm install'
 const PNPM = 'pnpm install --no-frozen-lockfile'
 const YARN = 'yarn install --no-immutable'
 const BUN = 'bun install'
+const NEVER = 'never installed'
 
 const YARN_1 = '# yarn lockfile v1\n'
 const YARN_4 = '__metadata:\n  version: 9\n'
@@ -20,8 +21,13 @@ interface Row {
   name: string
   /** Beside a package.json for each project that is asked about. */
   files: Record<string, string | object>
-  /** Project to `<command> in <folder>`, with `, started in <folder>` when that is another one. */
+  /**
+   * Project to `<command> in <folder>`, with `, started in <folder>` when that is another one, or to
+   * why nothing is installed.
+   */
   installs: Record<string, string>
+  /** The folder inup is started in, when that is not the root. */
+  start?: string
   run?: PackageManager
   forAll?: true
 }
@@ -59,6 +65,7 @@ const ROWS: Row[] = [
       'examples/old-bun/bun.lockb': '',
       'examples/shrunk/npm-shrinkwrap.json': '{}',
       'examples/field/package.json': { packageManager: 'pnpm@10.0.0' },
+      'examples/field/package-lock.json': '{}',
     },
     installs: {
       'examples/yarn': `${YARN} in examples/yarn`,
@@ -70,24 +77,33 @@ const ROWS: Row[] = [
     },
   },
   {
-    name: 'one without a lockfile in its own folder too, with the package manager above it',
+    name: 'one without a lockfile that was installed there too, with the package manager above it',
     files: {
       'repo/package.json': members('packages/*'),
       'repo/yarn.lock': YARN_1,
+      'repo/tools/x/node_modules/left/package.json': {},
       'plain/package.json': {},
       'plain/bun.lock': '',
     },
     installs: {
       'repo/tools/x': `${YARN} in repo/tools/x`,
-      // Nothing in the folder above is for it: that package.json lists no members.
+      // Without a workspace around it, no matter whether it was installed before.
       'plain/tools/x': `${BUN} in plain/tools/x`,
       other: `${NPM} in other`,
     },
   },
   {
     name: 'an excluded folder like one that no workspace lists',
-    files: { 'package.json': members('packages/*', '!packages/old'), 'package-lock.json': '{}' },
-    installs: { 'packages/a': `${NPM} in .`, 'packages/old': `${NPM} in packages/old` },
+    files: {
+      'package.json': members('packages/*', '!packages/old', '!packages/new'),
+      'package-lock.json': '{}',
+      'packages/old/package-lock.json': '{}',
+    },
+    installs: {
+      'packages/a': `${NPM} in .`,
+      'packages/old': `${NPM} in packages/old`,
+      'packages/new': NEVER,
+    },
   },
   {
     name: 'a pnpm project in the folder of a pnpm workspace that does not list it',
@@ -96,11 +112,13 @@ const ROWS: Row[] = [
       'pnpm-lock.yaml': '',
       'examples/locked/pnpm-lock.yaml': '',
       'examples/npm/package-lock.json': '{}',
+      'examples/installed/node_modules/.modules.yaml': '',
       'examples/root/pnpm-workspace.yaml': 'nodeLinker: hoisted',
+      'examples/root/pnpm-lock.yaml': '',
     },
     installs: {
       'examples/locked': `${PNPM} --ignore-workspace in examples/locked`,
-      'examples/bare': `${PNPM} --ignore-workspace in examples/bare`,
+      'examples/installed': `${PNPM} --ignore-workspace in examples/installed`,
       'examples/npm': `${NPM} in examples/npm`,
       // The nearest pnpm-workspace.yaml is its own.
       'examples/root': `${PNPM} in examples/root`,
@@ -108,8 +126,16 @@ const ROWS: Row[] = [
   },
   {
     name: 'a pnpm workspace whose file has settings only',
-    files: { 'pnpm-workspace.yaml': 'nodeLinker: hoisted', 'pnpm-lock.yaml': '' },
-    installs: { '.': `${PNPM} in .`, docs: `${PNPM} --ignore-workspace in docs` },
+    files: {
+      'pnpm-workspace.yaml': 'nodeLinker: hoisted',
+      'pnpm-lock.yaml': '',
+      'docs/pnpm-lock.yaml': '',
+    },
+    installs: {
+      '.': `${PNPM} in .`,
+      docs: `${PNPM} --ignore-workspace in docs`,
+      template: NEVER,
+    },
   },
   {
     name: 'every project below a pnpm-workspace.yaml that cannot be read at its folder',
@@ -130,12 +156,16 @@ const ROWS: Row[] = [
       'pnpm/package.json': members('packages/*'),
       'pnpm/pnpm-workspace.yaml': yaml('libs/*'),
       'pnpm/pnpm-lock.yaml': '',
+      'yarn/libs/a/node_modules/left/package.json': {},
+      'pnpm/packages/a/node_modules/left/package.json': {},
     },
     installs: {
       'yarn/packages/a': `${YARN} in yarn`,
       'yarn/libs/a': `${YARN} in yarn/libs/a`,
       // pnpm doesn't read `workspaces`.
       'pnpm/packages/a': `${PNPM} --ignore-workspace in pnpm/packages/a`,
+      'yarn/libs/new': NEVER,
+      'pnpm/packages/new': NEVER,
       'pnpm/libs/a': `${PNPM} in pnpm`,
     },
   },
@@ -201,8 +231,8 @@ const ROWS: Row[] = [
   },
   {
     name: 'the package manager of the run where nothing names one',
-    files: { 'package.json': members('packages/*') },
-    installs: { 'packages/a': `${BUN} in .`, 'tools/x': `${BUN} in tools/x` },
+    files: { 'package.json': members('packages/*'), 'tools/x/node_modules/left/package.json': {} },
+    installs: { '.': `${BUN} in .`, 'packages/a': `${BUN} in .`, 'tools/x': `${BUN} in tools/x` },
     run: 'bun',
   },
   {
@@ -211,11 +241,14 @@ const ROWS: Row[] = [
       'package.json': members('packages/*'),
       'pnpm-workspace.yaml': yaml('libs/*'),
       'pnpm-lock.yaml': '',
+      'libs/a/node_modules/left/package.json': {},
       'examples/yarn/yarn.lock': YARN_4,
     },
     installs: {
       'packages/a': `${NPM} in .`,
       'libs/a': `${NPM} in libs/a`,
+      'libs/new': NEVER,
+      // Any lockfile shows that it is installed by itself.
       'examples/yarn': `${NPM} in examples/yarn`,
     },
     run: 'npm',
@@ -227,6 +260,7 @@ const ROWS: Row[] = [
       'package.json': members('packages/*'),
       'pnpm-workspace.yaml': yaml('libs/*'),
       'package-lock.json': '{}',
+      'packages/a/node_modules/left/package.json': {},
     },
     installs: {
       'packages/a': `${PNPM} --ignore-workspace in packages/a`,
@@ -234,6 +268,68 @@ const ROWS: Row[] = [
     },
     run: 'pnpm',
     forAll: true,
+  },
+  {
+    name: 'nothing in a project in a workspace that was never installed, with each package manager',
+    files: {
+      ...Object.fromEntries(
+        ['npm', 'yarn1', 'yarn4', 'bun'].map((root) => [
+          `${root}/package.json`,
+          members('packages/*'),
+        ])
+      ),
+      'npm/package-lock.json': '{}',
+      'npm/templates/locked/package-lock.json': '{}',
+      'npm/templates/field/package.json': { packageManager: 'pnpm@10.0.0' },
+      'yarn1/yarn.lock': YARN_1,
+      'yarn4/yarn.lock': YARN_4,
+      'yarn4/templates/field/package.json': { packageManager: 'yarn@4.12.0' },
+      'bun/bun.lock': '',
+      'pnpm/pnpm-workspace.yaml': yaml('packages/*'),
+      'pnpm/pnpm-lock.yaml': '',
+    },
+    installs: {
+      'npm/packages/create-app': `${NPM} in npm`,
+      'npm/packages/create-app/template-a': NEVER,
+      'npm/templates/locked': `${NPM} in npm/templates/locked`,
+      'npm/templates/field': NEVER,
+      'yarn1/templates/a': NEVER,
+      'yarn4/templates/a': NEVER,
+      'yarn4/templates/field': NEVER,
+      'bun/templates/a': NEVER,
+      'pnpm/templates/a': NEVER,
+    },
+  },
+  {
+    name: 'nothing for a template that is a workspace itself, nor for its members',
+    files: {
+      'package.json': members('packages/*'),
+      'package-lock.json': '{}',
+      'templates/npm/package.json': members('apps/*'),
+      'templates/pnpm/pnpm-workspace.yaml': yaml('apps/*'),
+    },
+    installs: {
+      'templates/npm': NEVER,
+      'templates/npm/apps/a': NEVER,
+      'templates/pnpm': NEVER,
+      'templates/pnpm/apps/a': NEVER,
+    },
+  },
+  {
+    name: 'the folder inup is started in, installed before or not',
+    files: { 'package.json': members('packages/*'), 'package-lock.json': '{}' },
+    installs: { 'templates/a': `${NPM} in templates/a`, 'templates/a/nested': NEVER },
+    start: 'templates/a',
+  },
+  {
+    name: 'the workspace of a member that inup is started in, installed before or not',
+    files: {
+      'package.json': members('packages/*'),
+      'package-lock.json': '{}',
+      'templates/a/package.json': members('apps/*'),
+    },
+    installs: { 'templates/a/apps/web': `${NPM} in templates/a` },
+    start: 'templates/a/apps/web',
   },
 ]
 
@@ -245,8 +341,8 @@ describe('InstallPlaces', () => {
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content))
   }
-  const places = (run: PackageManager = 'npm', forAll?: true) =>
-    new InstallPlaces(PackageManagerDetector.getInfo(run), forAll)
+  const places = (run: PackageManager = 'npm', { start = '.', forAll = false } = {}) =>
+    new InstallPlaces(PackageManagerDetector.getInfo(run), { cwd: join(root, start), forAll })
   const shown = (folder: string) => folder.slice(root.length + 1).replaceAll('\\', '/') || '.'
 
   beforeEach(() => {
@@ -259,14 +355,14 @@ describe('InstallPlaces', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it.each(ROWS)('installs $name', ({ files, installs, run, forAll }) => {
+  it.each(ROWS)('installs $name', ({ files, installs, run, forAll, start }) => {
     for (const project of Object.keys(installs)) write(join(project, 'package.json'))
     for (const [path, content] of Object.entries(files)) write(path, content)
 
-    const asked = places(run, forAll)
+    const asked = places(run, { forAll, start })
     const found = Object.keys(installs).map((project) => {
-      const { dir, cwd, command, refusal } = asked.of(join(root, project))
-      expect(refusal).toBeUndefined()
+      const { dir, cwd, command, skipped } = asked.of(join(root, project))
+      if (skipped) return [project, skipped]
       const start = cwd === dir ? '' : `, started in ${shown(cwd)}`
       return [project, `${command} in ${shown(dir)}${start}`]
     })
@@ -274,36 +370,45 @@ describe('InstallPlaces', () => {
   })
 
   describe('a project that Yarn takes for a part of the one above it', () => {
-    const refusal = (project: string) => places().of(join(root, project)).refusal
+    const skipped = (project: string) => places().of(join(root, project)).skipped
 
     beforeEach(() => {
       write('package.json', members('packages/*'))
       write('yarn.lock', YARN_4)
       write('packages/a/package.json')
       write('tools/x/package.json')
+      write('tools/x/node_modules/left/package.json')
     })
 
     it('is refused when no workspace lists it and it has no yarn.lock', () => {
-      expect(refusal('tools/x')).toContain('create an empty yarn.lock')
-      expect(refusal('packages/a')).toBeUndefined()
-      expect(refusal('.')).toBeUndefined()
+      expect(skipped('tools/x')).toBe('refused by Yarn')
+      expect(skipped('packages/a')).toBeUndefined()
+      expect(skipped('.')).toBeUndefined()
 
       write('tools/x/yarn.lock', '')
-      expect(refusal('tools/x')).toBeUndefined()
+      expect(skipped('tools/x')).toBeUndefined()
+    })
+
+    it('is refused below a project that is no workspace too, and where inup is started', () => {
+      write('package.json')
+      rmSync(join(root, 'tools/x/node_modules'), { recursive: true })
+      expect(skipped('tools/x')).toBe('refused by Yarn')
+      const started = places('yarn', { start: 'tools/x' })
+      expect(started.of(join(root, 'tools/x')).skipped).toBe('refused by Yarn')
     })
 
     it('is started when it says itself that it uses Yarn: then the error is worth seeing', () => {
       write('tools/x/package.json', { packageManager: 'yarn@4.12.0' })
-      expect(refusal('tools/x')).toBeUndefined()
+      expect(skipped('tools/x')).toBeUndefined()
     })
 
     it('is no matter for Yarn 1, nor for another package manager', () => {
       write('tools/x/package-lock.json', '{}')
-      expect(refusal('tools/x')).toBeUndefined()
+      expect(skipped('tools/x')).toBeUndefined()
 
       rmSync(join(root, 'tools/x/package-lock.json'))
       write('yarn.lock', YARN_1)
-      expect(refusal('tools/x')).toBeUndefined()
+      expect(skipped('tools/x')).toBeUndefined()
     })
   })
 
@@ -318,6 +423,30 @@ describe('InstallPlaces', () => {
     expect(asked.of(join(root, 'packages', 'a'))).toBe(place)
     expect(asked.of(join(root, 'packages', 'b'))).toBe(place)
     expect(asked.of(root)).toBe(place)
+  })
+
+  it('keeps leaving out what was never installed when that changes during the run', () => {
+    write('package.json', members('packages/*'))
+    write('templates/a/package.json')
+    const asked = places()
+    const place = asked.of(join(root, 'templates', 'a'))
+    expect(place.skipped).toBe(NEVER)
+
+    write('templates/a/package-lock.json', '{}')
+    write('templates/a/node_modules/left/package.json')
+    expect(asked.of(join(root, 'templates', 'a'))).toBe(place)
+    expect(places().of(join(root, 'templates', 'a')).skipped).toBeUndefined()
+  })
+
+  it('sees the workspace around a project, and the folder it is started in, through links', () => {
+    write('repo/package.json', members('packages/*'))
+    write('repo/sources/a/package.json')
+    write('repo/sources/a/nested/package.json')
+    symlinkSync(join(root, 'repo', 'sources', 'a'), join(root, 'shortcut'), 'junction')
+    const asked = places('npm', { start: 'shortcut' })
+    expect(asked.of(join(root, 'shortcut')).skipped).toBeUndefined()
+    expect(asked.of(join(root, 'shortcut', 'nested')).skipped).toBe(NEVER)
+    expect(places().of(join(root, 'shortcut')).skipped).toBe(NEVER)
   })
 
   it('knows a member that is a link, and one that is reached through a link', () => {

@@ -1186,7 +1186,10 @@ describe('HeadlessRunner.run', () => {
 
       // The upgrader is constructed with quiet:true so it keeps stdout clean (own logs + install
       // child's stdout go to stderr). This is the contract that protects the --json document.
-      expect(mocks.upgraderCtor).toHaveBeenCalledWith(expect.anything(), { quiet: true })
+      expect(mocks.upgraderCtor).toHaveBeenCalledWith(expect.anything(), {
+        quiet: true,
+        cwd: '/repo',
+      })
 
       logSpy.mockRestore()
     })
@@ -1196,7 +1199,10 @@ describe('HeadlessRunner.run', () => {
 
       await new HeadlessRunner({ cwd: '/repo' }).run({ apply: true, target: 'minor' })
 
-      expect(mocks.upgraderCtor).toHaveBeenCalledWith(expect.anything(), { quiet: false })
+      expect(mocks.upgraderCtor).toHaveBeenCalledWith(expect.anything(), {
+        quiet: false,
+        cwd: '/repo',
+      })
     })
 
     it('defaults to target=minor when --apply is given without a target', async () => {

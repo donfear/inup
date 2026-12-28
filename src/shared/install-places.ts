@@ -2,10 +2,10 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { findUp } from './fs/find-up'
 import { readOptionalFile } from './fs/io'
-import { realFolder } from './fs/paths'
-import { PackageManagerDetector } from './package-manager'
+import { isWithin, realFolder } from './fs/paths'
+import { hasLockFile, PackageManagerDetector } from './package-manager'
 import type { PackageManager, PackageManagerInfo } from './types'
-import { findListingRoot, findPnpmWorkspace, findWorkspaceRoot } from './workspace'
+import { findListingRoot, findPnpmWorkspace, findWorkspaceRoot, isUnlisted } from './workspace'
 
 /** Where a project is installed, and with what. */
 export interface InstallPlace {
@@ -16,16 +16,24 @@ export interface InstallPlace {
   packageManager: PackageManagerInfo
   /** The install that may change the lockfile. */
   command: string
-  /** Why the package manager would refuse to install here. */
-  refusal?: string
+  /** Why no install runs here, though the versions are written. */
+  skipped?: 'never installed' | 'refused by Yarn'
+}
+
+export interface InstallPlacesOptions {
+  /** The folder inup is started in, or the one that `--dir` names. */
+  cwd?: string
+  /** `--package-manager`: every project uses the package manager of the run. */
+  forAll?: boolean
 }
 
 /**
  * Decides for each project of a run where it is installed and with which package manager, as the
  * package managers themselves do: a member of a workspace at the workspace's root, any other
- * project in its own folder, whatever lockfile lies above it.
+ * project in its own folder, whatever lockfile lies above it. Templates and fixtures in a workspace,
+ * which nobody ever installed, stay that way: an upgrade doesn't add files to a repository.
  *
- * The answers stay the same for the whole run, even when an install adds a lockfile.
+ * The answers stay the same for the whole run, even when a lockfile appears during it.
  */
 export class InstallPlaces {
   private readonly byProject = new Map<string, InstallPlace>()
@@ -34,14 +42,17 @@ export class InstallPlaces {
   private readonly modernYarn = new Map<string, boolean>()
   private readonly files = new Map<string, { value?: unknown; error?: unknown }>()
 
-  /**
-   * `packageManager` is the one of the run. It is for the projects that name none, and with `forAll`
-   * (`--package-manager`) for every project.
-   */
+  private readonly startedIn: string
+  private readonly forAll: boolean
+
+  /** `packageManager` is the one of the run. It is for the projects that name none. */
   constructor(
     private readonly packageManager: PackageManagerInfo,
-    private readonly forAll = false
-  ) {}
+    { cwd = process.cwd(), forAll = false }: InstallPlacesOptions = {}
+  ) {
+    this.startedIn = realFolder(resolve(cwd))
+    this.forAll = forAll
+  }
 
   /** The place of the project in `projectDir`. Projects that share one get the same object. */
   of(projectDir: string): InstallPlace {
@@ -66,6 +77,10 @@ export class InstallPlaces {
     const packageManager = this.packageManagerOf(root)
     const command = packageManager.writeInstallCommand ?? packageManager.installCommand
     const place: InstallPlace = { dir: root, cwd: root, packageManager, command }
+    if (this.wasNeverInstalled(realFolder(root))) {
+      place.skipped = 'never installed'
+      return place
+    }
 
     switch (packageManager.name) {
       case 'pnpm': {
@@ -77,10 +92,7 @@ export class InstallPlaces {
         break
       }
       case 'yarn':
-        if (this.yarnRefuses(root)) {
-          place.refusal =
-            'no workspace lists it and it has no yarn.lock, so Yarn refuses to. To make it a project of its own, create an empty yarn.lock in it'
-        }
+        if (this.yarnRefuses(root)) place.skipped = 'refused by Yarn'
         break
       default:
         // A root that is a member itself: started there, npm and Bun install the workspace above,
@@ -88,6 +100,13 @@ export class InstallPlaces {
         if (findListingRoot(root, () => packageManager.name, this.read).root) place.cwd = member
     }
     return place
+  }
+
+  /** Inside a workspace, that is, and not when inup is started in it. */
+  private wasNeverInstalled(root: string): boolean {
+    if (hasLockFile(root) || existsSync(join(root, 'node_modules'))) return false
+    if (isWithin(root, this.startedIn)) return false
+    return isUnlisted(root, (dir) => this.packageManagerOf(dir).name, this.read)
   }
 
   private workspaceRoot(dir: string): string | undefined {

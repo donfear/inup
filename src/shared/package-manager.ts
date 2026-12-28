@@ -32,6 +32,11 @@ export function lockFilesOf(pm: PackageManager): string[] {
   return LOCK_FILES.filter((entry) => entry.pm === pm).map(({ file }) => file)
 }
 
+/** Whether any package manager has a lockfile in `dir`. */
+export function hasLockFile(dir: string): boolean {
+  return LOCK_FILES.some(({ file }) => existsSync(join(dir, file)))
+}
+
 const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerInfo> = {
   npm: {
     name: 'npm',

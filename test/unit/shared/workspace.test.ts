@@ -7,6 +7,7 @@ import {
   findListingRoot,
   findPnpmWorkspace,
   findWorkspaceRoot,
+  isUnlisted,
 } from '../../../src/shared/workspace'
 
 describe('workspace', () => {
@@ -183,6 +184,30 @@ describe('workspace', () => {
       expect(rootOf('w/libs/b', () => 'pnpm')).toBe('w')
       expect(rootOf('shortcut', () => 'pnpm')).toBe('w')
     })
+  })
+
+  it('tells a project that a workspace leaves out from one that no workspace is around', () => {
+    write('npm/package.json', { workspaces: ['packages/*'] })
+    write('pnpm/pnpm-workspace.yaml', 'packages: [packages/*]')
+    write('pnpm/package.json', { workspaces: ['apps/*'] })
+    // A workspace itself, which the one around it may list.
+    write('pnpm/packages/site/pnpm-workspace.yaml', 'packages: [libs/*]')
+    write('pnpm/docs/pnpm-workspace.yaml', 'packages: [libs/*]')
+    write('plain/package.json', {})
+    const unlisted = (path: string, packageManager: PackageManager) =>
+      isUnlisted(join(root, path), () => packageManager)
+
+    expect(unlisted('npm/packages/a', 'npm')).toBe(false)
+    expect(unlisted('npm/templates/a', 'npm')).toBe(true)
+    expect(unlisted('npm', 'npm')).toBe(false)
+    expect(unlisted('pnpm/packages/site', 'pnpm')).toBe(false)
+    expect(unlisted('pnpm/docs', 'pnpm')).toBe(true)
+    expect(unlisted('pnpm', 'pnpm')).toBe(false)
+    // Each package manager goes by its own list.
+    expect(unlisted('pnpm/apps/a', 'pnpm')).toBe(true)
+    expect(unlisted('pnpm/apps/a', 'yarn')).toBe(false)
+    expect(unlisted('pnpm/packages/a', 'yarn')).toBe(true)
+    expect(unlisted('plain/examples/a', 'npm')).toBe(false)
   })
 
   it('keeps the warning about globs that some versions of Node.js print to itself', () => {

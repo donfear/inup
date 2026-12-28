@@ -1,12 +1,13 @@
 import { type StdioOptions, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import chalk from 'chalk'
 import { createSpinner } from 'nanospinner'
 import { executeCommand } from '../../shared/exec'
 import { replaceDependencyVersions, writeFileAtomic } from '../../shared/fs'
 import { globalAddCommand } from '../../shared/global-packages'
 import { type InstallPlace, InstallPlaces } from '../../shared/install-places'
+import { listNames } from '../../shared/list-names'
 import { lockFilesOf } from '../../shared/package-manager'
 import { writeCatalogUpdates } from '../../shared/pnpm-catalogs'
 import type {
@@ -31,11 +32,16 @@ export interface PackageUpgraderOptions {
   global?: boolean
   /** The one given with `--package-manager`: it is used in every project, whatever its lockfile. */
   forcedPackageManager?: PackageManager
+  /** The folder inup is started in, or the one that `--dir` names. */
+  cwd?: string
 }
 
 export class PackageUpgrader {
   private packageManager: PackageManagerInfo
   private places: InstallPlaces
+  /** Said once in a run, however often --verify installs again. */
+  private readonly saidSkipped = new Set<InstallPlace>()
+  private cwd: string
   private quiet: boolean
   private global: boolean
   /** When quiet, send our own progress to stderr so stdout stays reserved for the JSON document. */
@@ -43,7 +49,11 @@ export class PackageUpgrader {
 
   constructor(packageManager: PackageManagerInfo, options?: PackageUpgraderOptions) {
     this.packageManager = packageManager
-    this.places = new InstallPlaces(packageManager, options?.forcedPackageManager !== undefined)
+    this.cwd = options?.cwd ?? process.cwd()
+    this.places = new InstallPlaces(packageManager, {
+      cwd: this.cwd,
+      forAll: options?.forcedPackageManager !== undefined,
+    })
     this.quiet = options?.quiet ?? false
     this.global = options?.global ?? false
     this.log = this.quiet ? (msg) => console.error(msg) : (msg) => console.log(msg)
@@ -93,11 +103,15 @@ export class PackageUpgrader {
     this.log(chalk.green(`\n✅ Successfully upgraded ${upgraded.size} package(s)!`))
   }
 
-  /** Every file upgrading the choices can write: the manifests and each install's lockfile. */
+  /**
+   * Every file upgrading the choices can write: the manifests and each install's lockfile. Asked
+   * before the run changes anything, it also settles what is installed where.
+   */
   public filesWrittenBy(choices: PackageUpgradeChoice[]): string[] {
     const manifests = choices.map((choice) => choice.packageJsonPath)
     const lockfiles = manifests.filter(existsSync).flatMap((path) => {
-      const { dir, packageManager } = this.places.of(dirname(path))
+      const { dir, packageManager, skipped } = this.places.of(dirname(path))
+      if (skipped) return []
       // The one that a first install creates, and those that are there: in an older format, or, with
       // pnpm's `sharedWorkspaceLockfile: false`, next to each member.
       const present = [dir, dirname(path)]
@@ -130,11 +144,8 @@ export class PackageUpgrader {
     // Keep going after a failure so every other project still gets its lockfile updated, then
     // fail once, naming each directory that still needs an install.
     const failures = new Map<string, string[]>()
-    for (const place of this.findInstallPlaces(choices)) {
-      if (place.refusal) {
-        this.log(chalk.yellow(`\n⚠️  No install in ${place.dir}: ${place.refusal}.`))
-        continue
-      }
+    const places = this.findInstallPlaces(choices)
+    for (const place of places.filter(({ skipped }) => !skipped)) {
       // We just rewrote package.json, so this is the command that may regenerate the lockfile:
       // pnpm and Yarn default to frozen installs under CI.
       const { command, cwd, packageManager } = place
@@ -142,6 +153,7 @@ export class PackageUpgrader {
       if (!failure) continue
       failures.set(command, [...(failures.get(command) ?? []), `  ${cwd} (${failure})`])
     }
+    this.saySkipped(places)
 
     if (failures.size > 0) {
       const commands = Array.from(
@@ -152,6 +164,31 @@ export class PackageUpgrader {
         `Upgrades were written, but the install did not finish, so the lockfile is out of date. ${commands.join('\n')}`
       )
     }
+  }
+
+  /** Names the projects whose versions were written without an install. */
+  private saySkipped(places: InstallPlace[]): void {
+    const skipped = places.filter((place) => place.skipped && !this.saidSkipped.has(place))
+    for (const place of skipped) this.saidSkipped.add(place)
+
+    for (const { dir } of skipped.filter((place) => place.skipped === 'refused by Yarn')) {
+      this.log(
+        chalk.yellow(
+          `\n⚠️  No install in ${dir}: no workspace lists it and it has no yarn.lock, so Yarn refuses to. To make it a project of its own, create an empty yarn.lock in it.`
+        )
+      )
+    }
+
+    const names = skipped
+      .filter((place) => place.skipped === 'never installed')
+      .map(({ dir }) => relative(this.cwd, dir).replaceAll('\\', '/'))
+    if (names.length === 0) return
+    const projects = `${names.length} project${names.length === 1 ? '' : 's'}`
+    this.log(
+      chalk.yellow(
+        `\nℹ️  Not installed: ${projects} without a lockfile that no workspace lists (${listNames(names)})`
+      )
+    )
   }
 
   /**

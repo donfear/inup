@@ -47,6 +47,8 @@ export class VerifiedUpgrade {
   }
 
   async run(choices: PackageUpgradeChoice[]): Promise<VerifyResult> {
+    // Settles what is installed where, before the command can leave a lockfile somewhere.
+    this.upgrader.filesWrittenBy(choices)
     if (!this.passes('before upgrading')) {
       throw new Error(
         `\`${this.command}\` fails before upgrading anything, so inup can't tell which upgrade breaks it. Make it pass first, or skip it with --no-verify.`

@@ -280,6 +280,7 @@ export class HeadlessRunner {
       quiet: json,
       global: this.options?.global,
       forcedPackageManager: this.options?.packageManager,
+      cwd: this.options?.cwd,
     })
     const command = this.options?.verify
     if (!command) {
