@@ -133,6 +133,10 @@ describe('checkRows', () => {
 
   it('accepts the whole list in order', () => {
     expect(checks(rows())).toEqual([])
+    // A narrow window cuts long names and versions in the middle.
+    const [tool, alpha, beta] = rows()
+    expect(checks([tool, { ...alpha, current: '^1…0' }, beta])).toEqual([])
+    expect(checks([{ ...tool, name: '@ac...ol', cut: true }, alpha, beta])).toEqual([])
   })
 
   it('reports rows that are lost, extra, doubled, out of order or wrong', () => {

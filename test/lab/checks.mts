@@ -195,7 +195,8 @@ export function checkRows(rows: PickerRow[], expected: ExpectedRow[]): Finding[]
     if (above && !above.cut && !row.cut && compareNames(above.name, row.name) > 0) {
       report('order', `${above.name} is listed above ${row.name}`)
     }
-    const key = row.cut ? findCut(row, wanted) : rowKey(row.name, row.current, row.badges)
+    const exact = rowKey(row.name, row.current, row.badges)
+    const key = wanted.has(exact) ? exact : findCut(row, wanted)
     const match = key === undefined ? undefined : wanted.get(key)
     if (key === undefined || !match) {
       report('unexpected-row', `${row.name} ${row.current} should not be listed`)
@@ -250,10 +251,13 @@ export function checkAnnounced(
   return findings
 }
 
-/** The expected row a name cut in the middle stands for. */
+/** The expected row that one with a name or a version cut in the middle stands for. */
 function findCut(row: PickerRow, wanted: Map<string, ExpectedRow>): string | undefined {
   return [...wanted].find(
-    ([, one]) => standsFor(row.name, one.name) && one.spec === row.current
+    ([key, one]) =>
+      standsFor(row.name, one.name) &&
+      standsFor(row.current, one.spec) &&
+      key === rowKey(one.name, one.spec, row.badges)
   )?.[0]
 }
 
