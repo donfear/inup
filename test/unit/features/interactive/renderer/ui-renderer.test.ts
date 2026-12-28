@@ -160,6 +160,24 @@ describe('UIRenderer', () => {
     )
     expect(stripAnsi(hidden.join('\n'))).toContain('5 fully held by cooldown, not listed — press c')
 
+    // Two of the five have a known vulnerability, which puts them on the list without `c`.
+    const twoListed = renderer.renderInterface(
+      [makeSelectionState()],
+      0,
+      0,
+      10,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      140,
+      undefined,
+      undefined,
+      { cooldown: { heldCount: 5, unsupported: false }, cooldownHeldListed: 2 }
+    )
+    expect(stripAnsi(twoListed.join('\n'))).toContain('3 fully held by cooldown, not listed')
+
     const shown = renderer.renderInterface(
       [makeSelectionState()],
       0,

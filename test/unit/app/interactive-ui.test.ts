@@ -84,6 +84,16 @@ describe('InteractiveUI.selectPackagesToUpgrade', () => {
     expect(controller.getProgress().off).toBe(off)
   })
 
+  it('counts the rows whose audit failed', async () => {
+    vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')))
+    const ui = new InteractiveUI(npmInfo)
+    expect(ui.getUnauditedCount()).toBe(0)
+
+    ui.enqueueSecurityAudit([makeSelectionState()])
+    await vi.waitFor(() => expect(ui.getUnauditedCount()).toBe(1))
+    vi.unstubAllGlobals()
+  })
+
   it('passes normalized vulnerability display options to the session', async () => {
     const ui = new InteractiveUI(npmInfo, { showPeerDependencyVulnerabilities: true })
     sessionMock.mockResolvedValue([])
@@ -273,6 +283,18 @@ describe('InteractiveUI.insertResolvedPackages', () => {
     // be cycled onto an upgrade that does not exist.
     expect(selection.items[0].hasRangeUpdate).toBe(false)
     expect(selection.items[0].hasMajorUpdate).toBe(false)
+  })
+
+  it('keeps a row for a fresh installed version too, which the audit may find something in', () => {
+    const ui = new InteractiveUI(npmInfo)
+    const selection = new SelectionList()
+    const installedInCooldown = { version: '5.0.0', ageMinutes: 30 }
+    const upToDate = { isOutdated: false, hasRangeUpdate: false, hasMajorUpdate: false }
+
+    ui.insertResolvedPackages(selection, resolved('fresh', { ...upToDate, installedInCooldown }))
+    ui.insertResolvedPackages(selection, resolved('settled', upToDate))
+
+    expect(selection.items).toMatchObject([{ name: 'fresh', heldOnly: true, installedInCooldown }])
   })
 
   it('does not mark an outdated package with a hold as heldOnly (it has a real row)', () => {

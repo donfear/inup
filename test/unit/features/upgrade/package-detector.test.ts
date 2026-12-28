@@ -2302,6 +2302,7 @@ describe('PackageDetector release-age cooldown', () => {
       expect(packages[0].heldByCooldown).toBeUndefined()
       expect(detector.getCooldownDiagnostics()).toEqual({
         minimumReleaseAge: 60,
+        source: 'minimumReleaseAge',
         publishTimesAvailable: false,
       })
     })

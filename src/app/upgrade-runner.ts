@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { cooldownNotice, describeCooldownNotices } from '../features/audit'
 import { getPerformanceTracker } from '../features/debug'
 import {
   type InteractiveSessionHandle,
@@ -179,14 +180,18 @@ export class UpgradeRunner {
       printWarnings()
       const outdatedPackages = this.detector.getOutdatedPackagesOnly(latestPackages)
       if (!progress.isLoading && outdatedPackages.length === 0 && selectedChoices.length === 0) {
-        // A failed registry lookup says nothing about whether the package is current.
-        console.log(
-          progress.failed > 0
-            ? chalk.yellow(
-                `⚠️  No updates found, but ${progress.failed} package(s) could not be checked — the registry lookup failed.`
-              )
-            : chalk.green('✅ Everything is up to date — no upgrades needed.')
-        )
+        const notices = this.describeCooldownNotices(selection)
+        if (progress.failed > 0) {
+          // A failed registry lookup says nothing about whether the package is current.
+          console.log(
+            chalk.yellow(
+              `⚠️  No updates found, but ${progress.failed} package(s) could not be checked — the registry lookup failed.`
+            )
+          )
+        } else if (notices.length === 0) {
+          console.log(chalk.green('✅ Everything is up to date — no upgrades needed.'))
+        }
+        if (notices.length > 0) console.log(chalk.yellow(`⚠️  ${notices.join('\n')}`))
         // Saying "up to date" and stopping there would hide the fact that newer
         // versions exist and were deliberately withheld.
         const held = countHeldPackages(latestPackages, { hiddenOnly: true })
@@ -194,6 +199,15 @@ export class UpgradeRunner {
           console.log(
             chalk.yellow(
               `⏳ ${held} package(s) have a newer version held by the release-age cooldown.`
+            )
+          )
+        }
+        // The picker closed without showing its "Audit failed".
+        const unaudited = this.ui.getUnauditedCount()
+        if (unaudited > 0) {
+          console.log(
+            chalk.yellow(
+              `⚠️  The vulnerabilities of ${unaudited} package(s) could not be checked — the audit failed.`
             )
           )
         }
@@ -263,6 +277,21 @@ export class UpgradeRunner {
     } finally {
       scanController.abort()
     }
+  }
+
+  /** The vulnerabilities that no upgrade fixes but the user can do something about, as lines to print. */
+  private describeCooldownNotices(selection: SelectionList): string[] {
+    const cooldown = this.detector.getCooldownDiagnostics()
+    if (!cooldown) return []
+    const notices = selection.items.flatMap((state) =>
+      state.vulnerability
+        ? cooldownNotice(
+            { ...state, currentVersion: state.currentVersionSpecifier },
+            state.vulnerability
+          )
+        : []
+    )
+    return describeCooldownNotices(notices, cooldown)
   }
 
   private checkPrerequisites(): void {

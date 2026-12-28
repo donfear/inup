@@ -24,6 +24,8 @@ export type PackageListRenderOptions = VulnerabilityDisplayOptions & {
   cooldown?: CooldownRenderStatus
   /** The held rows are currently revealed (`c`), so the header must stop saying "not listed". */
   cooldownHeldShown?: boolean
+  /** Held packages on the list without `c`, for a known vulnerability: not "not listed" either. */
+  cooldownHeldListed?: number
   /** Selected rows across the whole list, including rows the current filter hides. */
   selectedCount?: number
   /** `inup react` or `only` in the config file: the run checks just these, so the header names them. */

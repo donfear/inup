@@ -2,6 +2,8 @@ import type {
   CatalogEntrySummary,
   CooldownHold,
   DependencyType,
+  HeldUpgrade,
+  HeldVersion,
   VulnerabilitySummary,
 } from './domain'
 
@@ -49,6 +51,8 @@ export interface PackageSelectionState {
   deprecated?: string // npm deprecation message for the latest version (loaded on demand)
   enginesNode?: string // declared engines.node range for the latest version (loaded on demand)
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
+  heldUpgrades?: HeldUpgrade[] // All the versions heldByCooldown counts, the lowest first
+  installedInCooldown?: HeldVersion // Nothing is on offer, and the installed version is itself inside the cooldown
   /**
    * The pnpm patch key (`next@16.3.5`) each offered upgrade would leave unused, per option.
    * pnpm refuses to install with an unused patch, so taking that option means re-creating the
@@ -58,7 +62,9 @@ export interface PackageSelectionState {
   /**
    * The row exists only to surface a cooldown hold: every version newer than the installed
    * one is inside the window, so there is nothing to select. Hidden until `c` reveals them,
-   * because the list otherwise means "things you can upgrade".
+   * because the list otherwise means "things you can upgrade" — unless the installed version has
+   * a known vulnerability, which must not wait for a key. Without `heldByCooldown` nothing is
+   * held, and only `installedInCooldown` keeps the row: `c` doesn't show that one.
    */
   heldOnly?: boolean
   vulnerability?: VulnerabilitySummary // Security vulnerability info (loaded on demand)
