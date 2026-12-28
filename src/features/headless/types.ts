@@ -90,8 +90,8 @@ export interface HeadlessReport {
   }
   outdated: HeadlessReportEntry[]
   heldByCooldown: HeadlessCooldownHold[] // Every withheld package, outdated or not
-  installedInCooldown: HeadlessYoungInstall[] // Not outdated, and installed in a version inside the cooldown
   failed: HeadlessFailedLookup[] // One entry per location, like `outdated`
+  installedInCooldown?: HeadlessYoungInstall[] // Not outdated, and installed in a version inside the cooldown. Present only with `cooldown`
   cooldown?: HeadlessCooldownStatus // Present only when a release-age cooldown was configured
 }
 

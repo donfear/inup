@@ -21,8 +21,8 @@ The payload carries a `schemaVersion` so scripts and agents can pin to a known s
   }
   outdated: PackageEntry[]
   heldByCooldown: CooldownHold[]  // every withheld package, outdated or not
-  installedInCooldown: YoungInstall[] // not outdated, and installed in a version inside the cooldown
   failed: FailedLookup[]          // every dependency inup could not look up
+  installedInCooldown?: YoungInstall[] // not outdated, and installed in a version inside the cooldown; present only with `cooldown`
   cooldown?: {                    // present only when a cooldown was configured
     minimumReleaseAge: number     // the window in effect, in minutes
     source: string                // where it was set: "--minimum-release-age", "the inup config file", or the package manager's file (e.g. "pnpm-workspace.yaml")
@@ -77,7 +77,7 @@ within the cooldown. Most are simply new. One with a `vulnerability` and no `hel
 release: no newer version fixes it, but an older one may be safe. `--check` exits `1` for those.
 
 ```bash
-inup --json | jq -r '.installedInCooldown[] | select(.vulnerability)
+inup --json | jq -r '.installedInCooldown[]? | select(.vulnerability)
   | "\(.name) \(.current): \(.version) is \(.ageMinutes) minutes old"'
 ```
 
@@ -136,7 +136,7 @@ Note the deliberate asymmetry with `summary.heldByCooldown`: the **array** carri
 
 ## `YoungInstall`
 
-A package that is not outdated and whose installed version, the lowest one its range allows, came out within the cooldown. Empty when the cooldown is disabled. A package can be here and in `heldByCooldown`, when a newer version is held back as well.
+A package that is not outdated and whose installed version, the lowest one its range allows, came out within the cooldown. The list is present only when a cooldown is configured. A package can be here and in `heldByCooldown`, when a newer version is held back as well.
 
 | Field | Type | Notes |
 | --- | --- | --- |

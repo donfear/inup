@@ -171,6 +171,7 @@ describe("the package manager's own release-age cooldown", () => {
     const off = await run({ minimumReleaseAge: '0' })
     expect(latest(off)).toEqual({ react: '1.2.0', webpack: '1.2.0' })
     expect(off).not.toHaveProperty('cooldown')
+    expect(off).not.toHaveProperty('installedInCooldown')
   }, 20_000)
 
   // `test/e2e/release-age.mjs` asks the real package managers the same.

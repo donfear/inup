@@ -144,9 +144,8 @@ export function buildHeadlessReport(
       return { ...entry, ...auditResult(pkg) }
     }),
     heldByCooldown: held,
-    installedInCooldown: young,
     failed,
-    ...(cooldown ? { cooldown } : {}),
+    ...(cooldown ? { installedInCooldown: young, cooldown } : {}),
   }
 }
 
