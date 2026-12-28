@@ -631,7 +631,7 @@
         },
         "deprecated": {
           "type": "string",
-          "description": "With deprecated: the author's message."
+          "description": "The author's message, when the version is deprecated."
         }
       }
     },
@@ -693,7 +693,7 @@
         },
         "deprecated": {
           "type": "string",
-          "description": "With deprecated: the author's message."
+          "description": "The author's message, when the version is deprecated."
         }
       }
     },
@@ -889,7 +889,7 @@
             },
             "deprecated": {
               "type": "string",
-              "description": "The author's message when the version is deprecated, whatever the reason is."
+              "description": "The author's message, when the version is deprecated, whatever the reason is."
             },
             "inCooldown": {
               "const": true,
