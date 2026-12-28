@@ -96,11 +96,11 @@ One entry per outdated package.
 | `packageJsonPath` | `string` | Absolute path of the file the range is declared in — `pnpm-workspace.yaml` for catalog entries. |
 | `catalog` | `string?` | Present only for pnpm catalog entries: the catalog name (`default` or a named catalog). |
 | `hasMajorUpdate` | `boolean` | `true` when `latest` is newer than `range` — an update the declared range doesn't reach: a new major, a new `0.y` under `^0.y.z`, or a new minor under `~x.y.z`. |
-| `installed` | `string?` | The version in `node_modules` for this manifest when the run ended, so after `--apply` the one it installed. Absent when none is installed, or with Yarn Plug'n'Play. |
+| `installed` | `string?` | The version in `node_modules` for this manifest when the run ended, so after `--apply` the one it installed. For a catalog entry, the version that every scanned `package.json` using it has. Absent when that can't be told: it isn't installed, not everywhere the same, or Yarn Plug'n'Play is used. A copy in a directory above counts only when `current` (or `applied`) allows it. |
 | `majorIgnored` | `true?` | Present only when [`ignoreMajor`](configuration.md#ignoremajor) suppresses a newer major. `hasMajorUpdate` is then `false`, and `--apply` stays in range even with `--target latest`. |
 | `deprecated` | `string?` | npm deprecation message for `latest`, if the package is deprecated. |
 | `enginesNode` | `string?` | Declared `engines.node` range for `latest`, if any. |
-| `vulnerability` | `Vulnerability?` | Present only when the declared version, the lowest `current` allows, has ≥1 known advisory. `installed` may be newer and not affected: compare it with each advisory's `vulnerableVersions`. |
+| `vulnerability` | `Vulnerability?` | Present only when the declared version, the lowest `current` allows, has ≥1 known advisory. `installed` may be newer and not affected: compare it with each advisory's `vulnerableVersions`. Without `installed`, assume that it is affected. |
 | `auditFailed` | `true?` | Present only when the advisory request to this package's registry failed: the package was not checked, so a missing `vulnerability` means unknown, not clean. |
 | `heldByCooldown` | `CooldownHold?` | Present when `minimumReleaseAge` withheld a newer version of this package. |
 | `heldByPatch` | `string?` | Present only with `--apply`: the pnpm `patchedDependencies` key (e.g. `next@16.3.5`) pinned to the installed version. The package was **not** upgraded. |

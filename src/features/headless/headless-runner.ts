@@ -198,10 +198,18 @@ export class HeadlessRunner {
     }
   }
 
-  /** Read last, so after --apply it is what the install put there. */
+  /**
+   * Read last, so after --apply it is what the install put there. A pnpm catalog entry is installed
+   * in the packages that use it, not next to the pnpm-workspace.yaml that declares it.
+   */
   private findInstalled(outdated: PackageInfo[]): Map<PackageInfo, string | undefined> {
     const installed = new InstalledVersions()
-    return new Map(outdated.map((pkg) => [pkg, installed.find(pkg.name, pkg.packageJsonPath)]))
+    return new Map(
+      outdated.map((pkg) => {
+        const manifests = pkg.catalogReferencedBy ?? [pkg.packageJsonPath]
+        return [pkg, installed.find(pkg.name, pkg.applied ?? pkg.currentVersion, manifests)]
+      })
+    )
   }
 
   /** Loaded on demand: most headless runs never read release notes. */

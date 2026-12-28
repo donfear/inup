@@ -114,11 +114,12 @@ describe('inup --agent', () => {
     })
   }, 30_000)
 
-  it('tells a hole in the declared range from one in the installed version', async () => {
-    const install = (version: string) => {
-      mkdirSync(join(root, 'node_modules/zod'), { recursive: true })
-      writeFileSync(join(root, 'node_modules/zod/package.json'), JSON.stringify({ version }))
-    }
+  const install = (version: string, member = '') => {
+    mkdirSync(join(root, member, 'node_modules/zod'), { recursive: true })
+    writeFileSync(join(root, member, 'node_modules/zod/package.json'), JSON.stringify({ version }))
+  }
+  /** Every zod below 1.4.0 has a known hole. */
+  const stubHole = () => {
     const github = globalThis.fetch
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (!String(url).endsWith('/security/advisories/bulk')) return github(url, init)
@@ -130,9 +131,14 @@ describe('inup --agent', () => {
         url: url1,
         vulnerable_versions: '<1.4.0',
       }
-      return Response.json({ zod: [hole] })
+      // The registry answers for the versions it is asked about.
+      const [version] = JSON.parse(String(init?.body)).zod
+      return Response.json(version < '1.4.0' ? { zod: [hole] } : {})
     })
+  }
 
+  it('tells a hole in the declared range from one in the installed version', async () => {
+    stubHole()
     install('1.4.0')
     expect(await inup('zod', '--agent', '--audit')).toContain(
       '- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory, but the installed 1.4.0 is not affected'
@@ -141,6 +147,100 @@ describe('inup --agent', () => {
     const affected = await inup('zod', '--agent', '--audit')
     expect(affected).toContain('- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory\n')
     expect(affected).toContain('- installed 1.2.0, declared in package.json')
+  }, 20_000)
+
+  describe('with a pnpm catalog entry', () => {
+    const HOLE = '- zod 1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory'
+
+    const members = (...names: string[]) => {
+      for (const name of names) {
+        mkdirSync(join(root, 'packages', name), { recursive: true })
+        writeFileSync(
+          join(root, 'packages', name, 'package.json'),
+          JSON.stringify({ name, dependencies: { zod: 'catalog:' } })
+        )
+      }
+    }
+    const look = async () => {
+      const lines = (await inup('zod', '--agent', '--audit')).split('\n')
+      const { outdated } = JSON.parse(await inup('zod', '--json'))
+      const entry = outdated.find((found: { catalog?: string }) => found.catalog)
+      return {
+        line: lines.find((line) => line.startsWith('- zod 1.0.0')),
+        installed: entry.installed,
+      }
+    }
+
+    beforeEach(() => {
+      stubHole()
+      rmSync(join(root, 'package-lock.json'))
+      writeFileSync(join(root, 'pnpm-lock.yaml'), '')
+      writeFileSync(
+        join(root, 'pnpm-workspace.yaml'),
+        'packages:\n  - packages/*\ncatalog:\n  zod: 1.0.0\n'
+      )
+      // The root has a copy of its own, which is nobody else's.
+      writeFileSync(manifest, '{"name":"root","devDependencies":{"zod":"^1.4.0"}}\n')
+      install('1.4.5')
+      members('web')
+    })
+
+    it('reports what the packages that use it have, not the copy of the root', async () => {
+      install('1.0.0', 'packages/web')
+      expect(await look()).toEqual({ line: HOLE, installed: '1.0.0' })
+    }, 20_000)
+
+    it('calls it safe only when every package that uses it has a safe version', async () => {
+      members('api')
+      install('1.4.0', 'packages/web')
+      expect(await look()).toEqual({ line: HOLE, installed: undefined })
+
+      install('1.0.0', 'packages/api')
+      expect(await look()).toEqual({ line: HOLE, installed: undefined })
+
+      install('1.4.0', 'packages/api')
+      expect(await look()).toEqual({
+        line: `${HOLE}, but the installed 1.4.0 is not affected`,
+        installed: '1.4.0',
+      })
+    }, 30_000)
+
+    it('says after --apply what the install put there', async () => {
+      install('1.0.0', 'packages/web')
+      mocks.spawnSync.mockImplementation(() => {
+        install('1.5.0', 'packages/web')
+        return { status: 0 }
+      })
+      const { outdated } = JSON.parse(await inup('zod', '--apply', '--json'))
+      expect(outdated).toContainEqual(
+        expect.objectContaining({ catalog: 'default', applied: '1.5.0', installed: '1.5.0' })
+      )
+    }, 20_000)
+  })
+
+  it("doesn't take the copy of the root for that of a package not installed yet", async () => {
+    stubHole()
+    writeFileSync(
+      manifest,
+      '{"name":"root","workspaces":["web"],"devDependencies":{"zod":"^1.4.0"}}\n'
+    )
+    install('1.4.5')
+    mkdirSync(join(root, 'web'))
+    writeFileSync(join(root, 'web/package.json'), '{"name":"web","dependencies":{"zod":"1.0.0"}}\n')
+    expect((await inup('zod', '--agent', '--audit')).split('\n')).toContain(
+      '- zod 1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory'
+    )
+
+    // One copy for both, hoisted to the root.
+    mocks.spawnSync.mockImplementation(() => {
+      install('1.5.0')
+      return { status: 0 }
+    })
+    const { outdated } = JSON.parse(await inup('zod', '--apply', '--json'))
+    expect(outdated.map((entry: { installed?: string }) => entry.installed)).toEqual([
+      '1.5.0',
+      '1.5.0',
+    ])
   }, 20_000)
 
   it('exits 1 with --check when there is something to do', async () => {
