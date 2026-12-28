@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A registry that stops in the middle of an answer no longer leaves inup loading forever. After 30 seconds without a byte the package is asked for again, and the security audit gives up after 10 seconds without an answer, or 30 when an answer has begun.
+- A registry that asks to be left alone for an hour no longer keeps inup waiting that long. It waits for up to two minutes; when the registry asks for more, the package is reported as failed at once.
+
 ## [1.9.1] - 2026-11-14
 
 ### Added

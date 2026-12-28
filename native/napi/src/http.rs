@@ -49,7 +49,7 @@ pub struct FetchRequest {
   pub cache_file: Option<String>,
   /// Id for `cancelFetch`.
   pub request_id: Option<u32>,
-  /// Overrides the 30 s headers timeout (tests).
+  /// Overrides the 30 s allowed until the headers arrive, then between body chunks (tests).
   pub headers_timeout_ms: Option<u32>,
 }
 
@@ -269,7 +269,12 @@ async fn run(request: FetchRequest, started: Instant) -> FetchOutcome {
 
   let mut body = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
   loop {
-    match response.chunk().await {
+    // A body that keeps coming has no time limit; one that stops is a stalled connection.
+    let next = match tokio::time::timeout(headers_timeout, response.chunk()).await {
+      Err(_) => return FetchOutcome::failed("transient", "timeout", "body timeout", started),
+      Ok(next) => next,
+    };
+    match next {
       Ok(Some(chunk)) => {
         RECEIVED_BYTES.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         body.extend_from_slice(&chunk);
