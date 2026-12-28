@@ -5,6 +5,10 @@
 It depends on the mode:
 
 - **Interactive** (the default): nothing is written until you confirm. When you press `Enter` on your selection, inup bumps `package.json` (and `pnpm-workspace.yaml` for catalog entries) and runs your package manager's install to update the lockfile.
+
+  Before that it lists what it will write. A package is one line while all of it goes to the same version. When its rows go to different ones, each has a line, with the declared version and where it is declared: `react ^17.0.2 → ^19.0.0 (latest, major, peer)`.
+
+  You don't have to wait for the list to finish loading. `m` and `l` also select the packages that come in later, with the filter that was on when you pressed them, until you press `u`; a row you change yourself stays as you left it. If you press `Enter` before everything has loaded, inup says how many packages are not included, and `N` takes you back to the list.
 - **`--json` and `--check`**: **read-only** — they report and exit, never touching `package.json` or the lockfile.
 - **`--apply`**: the only non-interactive write path — it applies the bumps and runs install. See [CI & scripting](ci.md).
 

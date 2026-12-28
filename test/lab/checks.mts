@@ -1,6 +1,7 @@
+import semver from 'semver'
 import type { LabApp } from './app.mts'
 import { COLUMNS, type PickerRow, readPicker, standsFor } from './picker.mts'
-import type { ExpectedRow } from './presets.mts'
+import type { DependencyType, ExpectedRow } from './presets.mts'
 import type { LabTerminal, Paint, Run } from './terminal.mts'
 
 /** Something a user would call broken. `check` names the rule, so equal findings can be grouped. */
@@ -223,29 +224,89 @@ export function checkRows(rows: PickerRow[], expected: ExpectedRow[]): Finding[]
   return findings
 }
 
+/** One version that an upgrade writes. */
+export interface Change {
+  file: string
+  type: DependencyType | 'catalog'
+  /** The name of the catalog, for a version that is kept in one. */
+  catalog?: string
+  name: string
+  from: string
+  to: string
+}
+
 /**
- * What inup says about an upgrade: the confirmation, when there was one, names every package once,
- * with a version it gets, and the last line counts them.
+ * The lines the confirmation has to have: one for a package while all of it gets the same, otherwise
+ * one for each of its rows in the list, with the declared version and the place it is declared in.
  */
-export function checkAnnounced(
-  text: string,
-  changes: { name: string; to: string }[],
-  confirmed: boolean
-): Finding[] {
-  const findings: Finding[] = []
-  const versions = Map.groupBy(changes, ({ name }) => name)
-  const listed = [...text.matchAll(/^ *• (\S+) → (\S+) \(/gm)].map(([, name, to]) => ({ name, to }))
-  const right = listed.filter(({ name, to }) => versions.get(name)?.some((one) => one.to === to))
-  if (confirmed && (right.length !== listed.length || right.length !== versions.size)) {
-    const wrong = listed.find((one) => !right.includes(one))
-    const detail = wrong
-      ? `asks about ${wrong.name} → ${wrong.to}, which was not picked`
-      : `asks about ${listed.length} packages, ${versions.size} were picked`
-    findings.push({ check: 'wrong-confirmation', detail })
-  }
+export function confirmationOf(changes: Change[]): string[] {
+  return [...Map.groupBy(changes, ({ name }) => name).values()].flatMap((all) => {
+    const several = new Set(all.map(({ from, to }) => [to, ...kindOf(from, to)].join())).size > 1
+    const rows = Map.groupBy(all, ({ from, type, catalog }) =>
+      several ? [from, type, catalog].join() : ''
+    )
+    return [...rows.values()].map((row) => {
+      const [{ name, from, to, type, catalog }] = row
+      const place = {
+        ...{ dependencies: '', devDependencies: 'dev', peerDependencies: 'peer' },
+        ...{ optionalDependencies: 'optional' },
+        catalog: catalog === 'default' ? 'catalog' : `catalog:${catalog}`,
+      }[type]
+      const notes = [...kindOf(from, to), several && place].filter(Boolean).join(', ')
+      const instances = row.length > 1 ? ` (${row.length} instances)` : ''
+      return `${name} ${several ? `${from} ` : ''}→ ${to} (${notes})${instances}`
+    })
+  })
+}
+
+/** Whether the declared range allows the version, and whether it is one that may break something. */
+function kindOf(from: string, to: string): string[] {
+  const [installed, version] = [from, to].map((one) => one.replace(/^\D+/, ''))
+  const allows = (range: string) => semver.satisfies(version, range, { includePrerelease: true })
+  // A pin is offered what a caret would allow.
+  const kind = allows(from.startsWith('~') ? `~${installed}` : `^${installed}`) ? 'range' : 'latest'
+  return allows(`^${installed}`) ? [kind] : [kind, 'major']
+}
+
+/** The question before anything is written has to be about exactly `changes`. */
+export function checkConfirmation(text: string, changes: Change[]): Finding[] {
+  // With N there is more than one, and the last one counts.
+  const last = text.slice(Math.max(0, text.lastIndexOf('Upgrade Summary')))
+  const [, count = '0', list = ''] =
+    /Ready to upgrade (\d+) package\(s\):\n(.*?)\n(?=\n|Press )/s.exec(last) ?? []
+  // A long line continues on the next one.
+  const plain = (line: string) => line.replace(/\s+/g, '')
+  const listed = list.split(/^ *• /m).slice(1)
+  const right = confirmationOf(changes)
+  const [is, expected] = [listed.map(plain), right.map(plain)]
+  const files = Map.groupBy(new Set(changes.map(({ file }) => file)), (file) =>
+    file.slice(file.lastIndexOf('/') + 1)
+  )
+  const modified = [...files].map(([name, all]) => `${all.length} ${name}`).sort()
+  const said = [...last.matchAll(/^(\d+ \S+) file\(s\) will be modified/gm)].map(([, one]) => one)
+  const packages = new Set(changes.map(({ name }) => name)).size
+  return [
+    ...listed
+      .filter((_, index) => !expected.includes(is[index]))
+      .map((line) => `asks about "${line.trim()}", which was not picked`),
+    ...right
+      .filter((_, index) => !is.includes(expected[index]))
+      .map((line) => `does not ask about "${line}"`),
+    ...(is.length > new Set(is).size ? ['asks about something twice'] : []),
+    ...(Number(count) === packages ? [] : [`counts ${count} packages, ${packages} were picked`]),
+    ...(`${said.sort()}` === `${modified}`
+      ? []
+      : [`says that it modifies ${said.join(' and ')}, it is ${modified.join(' and ')}`]),
+  ].map((detail) => ({ check: 'wrong-confirmation', detail }))
+}
+
+/** What inup says about an upgrade: the confirmation, when there was one, and the last line. */
+export function checkAnnounced(text: string, changes: Change[], confirmed: boolean): Finding[] {
+  const findings = confirmed ? checkConfirmation(text, changes) : []
+  const packages = new Set(changes.map(({ name }) => name)).size
   const counted = Number(/Successfully upgraded (\d+) package/.exec(text)?.[1] ?? 0)
-  if (counted !== versions.size) {
-    const detail = `says that it upgraded ${counted} packages, it was ${versions.size}`
+  if (counted !== packages) {
+    const detail = `says that it upgraded ${counted} packages, it was ${packages}`
     findings.push({ check: 'wrong-message', detail })
   }
   return findings

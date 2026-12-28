@@ -149,8 +149,9 @@ For upgrades:
 - What a real package manager makes of the result, and anything on Windows. The package managers are
   stand-ins that write down how they were called.
 - The native core. It connects without Node, so the lab keeps it off.
-- With random keys, anything after the confirmation: they never confirm. The `pick-and-install`
-  scenario and `pnpm lab upgrades` do. And only the `hostile` preset has emoji in its boxes.
+- With random keys, the confirmation and anything after it: they never confirm. The `confirmation`
+  and `pick-and-install` scenarios and `pnpm lab upgrades` do. And only the `hostile` preset has
+  emoji in its boxes.
 
 ## How it fits together
 

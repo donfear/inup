@@ -34,6 +34,7 @@ interface RenderOptions {
   notice?: string | null
   terminalWidth?: number
   selectedCount?: number
+  bulkKey?: 'm' | 'l' | null
 }
 
 function renderPlain(states = [baseState], opts: RenderOptions = {}): string {
@@ -50,7 +51,7 @@ function renderPlain(states = [baseState], opts: RenderOptions = {}): string {
     opts.terminalWidth ?? 120,
     opts.loadingProgress,
     opts.auditProgress,
-    { selectedCount: opts.selectedCount },
+    { selectedCount: opts.selectedCount, bulkKey: opts.bulkKey },
     opts.notice
   )
     .map(stripAnsi)
@@ -597,6 +598,33 @@ describe('renderInterface body', () => {
     })
 
     expect(text).not.toContain('slow connection')
+  })
+
+  it('says that rows still to come are selected too, and how to stop it', () => {
+    const loadingProgress = { resolved: 123, total: 180, failed: 0, isLoading: true }
+    const line = (bulkKey: 'm' | 'l' | null, terminalWidth: number, slowNetwork = false) =>
+      renderPlain([baseState], {
+        terminalWidth,
+        loadingProgress: { ...loadingProgress, slowNetwork },
+        bulkKey,
+      })
+        .split('\n')
+        .find((one) => one.includes('Loading packages'))
+        ?.trim()
+
+    expect(line('m', 80)).toBe(
+      'Loading packages... (123/180 checked) — m also applies to new rows, u stops it'
+    )
+    expect(line('l', 160, true)).toBe(
+      'Loading packages... (123/180 checked) — l also applies to new rows, u stops it — slow connection, reduced parallelism'
+    )
+    // Next to each other they don't fit: what the keys do matters more.
+    expect(line('m', 100, true)).toBe(
+      'Loading packages... (123/180 checked) — m also applies to new rows, u stops it'
+    )
+    expect(line('m', 60)).toBe('Loading packages... (123/180 checked) — m on, u stops it')
+    expect(line('m', 57)).toBe('Loading packages... (123/180 checked)')
+    expect(line(null, 160)).toBe('Loading packages... (123/180 checked)')
   })
 
   it('drops the slow-connection hint before overflowing a narrow terminal', () => {

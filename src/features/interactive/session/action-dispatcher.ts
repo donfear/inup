@@ -2,7 +2,7 @@ import type { PackageSelectionState, VulnerabilityDisplayOptions } from '../../.
 import type { VulnerabilityAuditController } from '../../audit'
 import type { PackageInfoModalController } from '../controllers'
 import type { InputAction } from '../input-handler'
-import type { StateManager } from '../state'
+import type { BulkSelection, BulkTarget, StateManager } from '../state'
 import { themeNames, themes } from '../themes'
 
 const INTERACTIVE_ACTIONS = new Set([
@@ -26,6 +26,7 @@ const INTERACTIVE_ACTIONS = new Set([
 export type DispatchContext = {
   stateManager: StateManager
   states: PackageSelectionState[]
+  bulkSelection: BulkSelection
   vulnerabilityDisplayOptions: VulnerabilityDisplayOptions
   packageInfoModalController: PackageInfoModalController
   vulnerabilityAuditController: VulnerabilityAuditController
@@ -43,6 +44,7 @@ export function dispatchAction(action: InputAction, ctx: DispatchContext): boole
   const {
     stateManager,
     states,
+    bulkSelection,
     vulnerabilityDisplayOptions,
     packageInfoModalController,
     vulnerabilityAuditController,
@@ -75,6 +77,18 @@ export function dispatchAction(action: InputAction, ctx: DispatchContext): boole
     }
   }
 
+  const bulkSelect = (target: BulkTarget) => {
+    stateManager.bulkSelect(filteredStates, target)
+    // For the rows still to come as well. The session forgets it once there are none.
+    const filter = stateManager.currentFilter(vulnerabilityDisplayOptions)
+    bulkSelection.remember(target, filter, filteredStates)
+  }
+  /** Before a change by hand to the row under the cursor, which no remembered `m` or `l` undoes. */
+  const leaveToTheUser = () => {
+    const current = filteredStates[uiState.currentRow]
+    if (current) bulkSelection.leave(current)
+  }
+
   switch (action.type) {
     case 'navigate_up':
       stateManager.navigateUp(filteredStates.length)
@@ -95,26 +109,30 @@ export function dispatchAction(action: InputAction, ctx: DispatchContext): boole
       stateManager.navigatePageDown(filteredStates.length)
       break
     case 'select_left':
+      leaveToTheUser()
       stateManager.updateSelection(filteredStates, 'left')
       break
     case 'select_right':
+      leaveToTheUser()
       stateManager.updateSelection(filteredStates, 'right')
       break
     case 'toggle_selection':
+      leaveToTheUser()
       stateManager.toggleSelection(filteredStates)
       break
     case 'notify_empty_selection':
       stateManager.setNotice('Nothing selected — use ←/→ or Space to choose updates, then Enter')
       break
     case 'bulk_select_minor':
-      stateManager.bulkSelectMinor(filteredStates)
+      bulkSelect('range')
       break
     case 'bulk_select_latest':
-      stateManager.bulkSelectLatest(filteredStates)
+      bulkSelect('latest')
       break
     case 'bulk_unselect_all':
       // Every row, not just the visible ones: Enter applies hidden selections too.
       stateManager.bulkUnselectAll(states)
+      bulkSelection.forget()
       break
     case 'toggle_dep_type_filter':
       stateManager.toggleDependencyTypeFilter(action.depType)
