@@ -2,6 +2,7 @@ import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import chalk from 'chalk'
+import semver from 'semver'
 import { findUp } from './fs/find-up'
 import { readOptionalText, readPackageJson } from './fs/io'
 import type { PackageManager, PackageManagerInfo, UpgradeOptions } from './types'
@@ -104,17 +105,20 @@ export class PackageManagerDetector {
   }
 
   /**
-   * The major version of `name` that the project in `dir` uses, where it can be told without running
-   * it: from `packageManager`, and for Yarn also from the format of the lockfile. Files that can't be
-   * read tell nothing.
+   * The version of `name` that the project in `dir` uses, where it can be told without running it:
+   * from `packageManager`, and for Yarn also from the format of the lockfile, which tells only 1, 2
+   * (or 3) and 4 apart. Files that can't be read tell nothing.
    */
-  static majorVersion(dir: string, name: PackageManager): number | undefined {
+  static usedVersion(dir: string, name: PackageManager): string | undefined {
     const declared = PackageManagerDetector.declaredVersion(dir, name)
-    if (declared) return Number.parseInt(declared, 10)
+    if (declared) return semver.coerce(declared)?.version
     if (name !== 'yarn') return undefined
     try {
       const lockfile = readOptionalText(join(dir, 'yarn.lock'))
-      return lockfile ? (lockfile.includes('# yarn lockfile v1') ? 1 : 2) : undefined
+      if (!lockfile) return undefined
+      if (lockfile.includes('# yarn lockfile v1')) return '1.0.0'
+      const format = /^__metadata:\s+version: (\d+)/m.exec(lockfile)?.[1]
+      return Number(format) >= 7 ? '4.0.0' : '2.0.0'
     } catch {
       return undefined
     }

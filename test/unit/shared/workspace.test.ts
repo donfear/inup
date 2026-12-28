@@ -76,6 +76,8 @@ describe('workspace', () => {
     write('pnpm/pnpm-workspace.yaml', JSON.stringify({ packages: globs }))
     expect(findPnpmWorkspace(join(root, 'pnpm', dir))).toEqual({
       root: join(root, 'pnpm'),
+      file: join(root, 'pnpm', 'pnpm-workspace.yaml'),
+      settings: { packages: globs },
       lists: yes.includes('pnpm'),
     })
   })
@@ -106,13 +108,16 @@ describe('workspace', () => {
     write('empty/pnpm-workspace.yaml', '')
 
     const inner = { root: join(root, 'w', 'inner'), lists: false }
-    expect(findPnpmWorkspace(join(root, 'w', 'inner'))).toEqual(inner)
-    expect(findPnpmWorkspace(join(root, 'w', 'inner', 'app'))).toEqual(inner)
-    expect(findPnpmWorkspace(join(root, 'w', 'other'))).toEqual({
+    expect(findPnpmWorkspace(join(root, 'w', 'inner'))).toMatchObject(inner)
+    expect(findPnpmWorkspace(join(root, 'w', 'inner', 'app'))).toMatchObject(inner)
+    expect(findPnpmWorkspace(join(root, 'w', 'other'))).toMatchObject({
       root: join(root, 'w'),
       lists: true,
     })
-    expect(findPnpmWorkspace(join(root, 'empty', 'app'))?.lists).toBe(false)
+    expect(findPnpmWorkspace(join(root, 'empty', 'app'))).toMatchObject({
+      settings: {},
+      lists: false,
+    })
   })
 
   it('does not guess what a broken pnpm-workspace.yaml lists', () => {
@@ -121,6 +126,8 @@ describe('workspace', () => {
 
     expect(findPnpmWorkspace(join(root, 'w', 'packages', 'app'))).toEqual({
       root: join(root, 'w'),
+      file,
+      settings: {},
       lists: false,
       unreadable: expect.objectContaining({ file, reason: 'it is not valid YAML' }),
     })

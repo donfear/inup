@@ -343,31 +343,36 @@ describe('PackageManagerDetector', () => {
     })
   })
 
-  describe('majorVersion', () => {
-    const major = (name: 'npm' | 'pnpm' | 'yarn') =>
-      PackageManagerDetector.majorVersion(testDir, name)
+  describe('usedVersion', () => {
+    const version = (name: 'npm' | 'pnpm' | 'yarn') =>
+      PackageManagerDetector.usedVersion(testDir, name)
     const declare = (packageManager: string) =>
       writeFileSync(join(testDir, 'package.json'), JSON.stringify({ packageManager }))
 
     it('reads it from packageManager, for the one that is named there', () => {
       declare('pnpm@10.28.1+sha512.abc')
-      expect(major('pnpm')).toBe(10)
-      expect(major('npm')).toBeUndefined()
+      expect(version('pnpm')).toBe('10.28.1')
+      expect(version('npm')).toBeUndefined()
+      declare('pnpm@11')
+      expect(version('pnpm')).toBe('11.0.0')
       declare('pnpm')
-      expect(major('pnpm')).toBeUndefined()
+      expect(version('pnpm')).toBeUndefined()
     })
 
-    it('tells Yarn 1 by its lockfile', () => {
-      expect(major('yarn')).toBeUndefined()
-      writeFileSync(join(testDir, 'yarn.lock'), '# yarn lockfile v1\n')
-      expect(major('yarn')).toBe(1)
-      writeFileSync(join(testDir, 'yarn.lock'), '__metadata:\n  version: 9\n')
-      expect(major('yarn')).toBe(2)
-      writeFileSync(join(testDir, 'yarn.lock'), '# yarn lockfile v1\0')
-      expect(major('yarn')).toBeUndefined()
+    it.each([
+      ['# yarn lockfile v1\n', '1.0.0'],
+      ['# header\r\n\r\n__metadata:\r\n  version: 6\r\n', '2.0.0'],
+      ['__metadata:\n  version: 9\n  cacheKey: 10\n', '4.0.0'],
+      ['of no known format', '2.0.0'],
+      ['', undefined],
+      ['# yarn lockfile v1\0', undefined],
+    ])('tells Yarn by its lockfile: %j is %s', (lockfile, expected) => {
+      expect(version('yarn')).toBeUndefined()
+      writeFileSync(join(testDir, 'yarn.lock'), lockfile)
+      expect(version('yarn')).toBe(expected)
+      expect(version('pnpm')).toBeUndefined()
       declare('yarn@1.22.22')
-      expect(major('yarn')).toBe(1)
-      expect(major('pnpm')).toBeUndefined()
+      expect(version('yarn')).toBe('1.22.22')
     })
   })
 

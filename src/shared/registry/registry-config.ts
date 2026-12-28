@@ -1,23 +1,25 @@
 import { resolve } from 'node:path'
+import { unescape as decodeText } from 'node:querystring'
 import { NPM_REGISTRY_URL } from '../config'
 import type { PackageManager } from '../types'
+import { readNpmConfig } from './npm-config'
 import {
+  basicAuth,
   type NpmConfigSources,
   type NpmrcOrder,
   type NpmrcSource,
   npmrcSource,
-  readNpmConfig,
 } from './npmrc'
 
 /**
- * Where to fetch a package's metadata from, resolved from the npm config of the project: the
- * `.npmrc` files its package manager reads, and `npm_config_*` environment variables.
+ * Where to fetch a package's metadata from, resolved from the npm config of the project: the files
+ * its package manager reads, `.npmrc` or others, and its environment variables.
  *
  * Resolution is npm's own model: a package's scope selects the registry (`@scope:registry`), falling
  * back to the default `registry` key, falling back to the public registry. Credentials are matched
  * against that registry's URL (`//host/path/:_authToken`, `:username`/`:_password`, legacy `:_auth`),
  * with `${ENV_VAR}` values expanded — so tokens are only ever sent to the registry the npm config
- * binds them to.
+ * binds them to. A token that a file writes beside a registry belongs to that registry.
  *
  * It fails closed. Where the config names a registry and it can't be told which one, there is no
  * target, and nobody is asked: the public registry must not learn the names of private packages.
@@ -76,8 +78,9 @@ function loadConfig(): NpmConfig {
 }
 
 function withIssues(sources: NpmConfigSources): NpmConfig {
+  // Whether a later group matters shows when it is asked.
   const unreadable = sources.orders
-    .flatMap((order) => order.sources)
+    .flatMap(({ groups }) => groups[0])
     .filter((source) => source.unreadable)
   const issues = new Set(unreadable.map(unreadableIssue))
   if (sources.ignored) {
@@ -102,7 +105,7 @@ export function registryTargetFor(
   const scope = scopeOfPackage(packageName)
   if (npmrc) {
     const sources = [npmrcSource('the given settings', npmrc)]
-    return resolveTarget(scope, withIssues({ orders: [{ sources }] }))
+    return resolveTarget(scope, withIssues({ orders: [{ groups: [sources] }] }))
   }
   const cached = targetByScope.get(scope ?? '')
   if (cached !== undefined) return cached
@@ -111,10 +114,17 @@ export function registryTargetFor(
   return target
 }
 
-/** What one order of the sources says about a scope: an address, or why there is none. */
+/** What the sources say about a scope: an address, or why there is none. */
 type Registry =
-  | { url: URL; key: string; source?: string; issue?: undefined }
-  | { url?: undefined; issue: string }
+  | {
+      url: URL
+      /** The header for a user and a password in the address. */
+      login?: string
+      key: string
+      source?: string
+      issue?: undefined
+    }
+  | { url?: undefined; login?: undefined; issue: string }
 
 const packagesOf = (key: string): string =>
   key === 'registry'
@@ -126,8 +136,18 @@ const unreadableIssue = ({ name, unreadable }: NpmrcSource): string =>
 
 const unsetVariable = (name: string): string => `uses \${${name}}, which is not set`
 
-function registryIn(sources: NpmrcSource[], scope: string | undefined): Registry {
-  for (const key of scope ? [`${scope}:registry`, 'registry'] : ['registry']) {
+function registryIn(groups: NpmrcSource[][], scope: string | undefined): Registry {
+  for (const sources of groups) {
+    const registry = namedRegistry(sources, scope)
+    if (registry) return registry
+  }
+  return { url: directoryUrl(NPM_REGISTRY_URL), key: 'registry' }
+}
+
+function namedRegistry(sources: NpmrcSource[], scope: string | undefined): Registry | undefined {
+  const keys = scope ? [`${scope}:registry`] : []
+  if (!scope || !sources.some(({ scopes }) => scopes?.has(scope))) keys.push('registry')
+  for (const key of keys) {
     for (const source of sources) {
       if (source.unreadable) return { issue: unreadableIssue(source) }
       const setting = source.settings.get(key)
@@ -137,7 +157,12 @@ function registryIn(sources: NpmrcSource[], scope: string | undefined): Registry
           ? {
               issue: `${key} in ${source.name} ${problem}, so ${packagesOf(key)} are not looked up`,
             }
-          : { url: directoryUrl(setting.value), key, source: source.name }
+          : {
+              url: directoryUrl(setting.value),
+              login: loginIn(setting.value),
+              key,
+              source: source.name,
+            }
       }
       if (source.scopeMissing && key !== 'registry') {
         return {
@@ -146,11 +171,12 @@ function registryIn(sources: NpmrcSource[], scope: string | undefined): Registry
       }
     }
   }
-  return { url: directoryUrl(NPM_REGISTRY_URL), key: 'registry' }
+  return undefined
 }
 
 function badAddress(address: string): string | null {
   if (address === '') return 'is empty'
+  if (address.includes('${')) return 'has a variable in it, which is not filled in there'
   // `localhost:4873` is a URL, too: one with the protocol `localhost:`.
   const isWeb = URL.canParse(address) && /^https?:$/.test(new URL(address).protocol)
   return isWeb ? null : 'is not a web address'
@@ -159,15 +185,24 @@ function badAddress(address: string): string | null {
 function directoryUrl(address: string): URL {
   const url = new URL(address)
   if (!url.pathname.endsWith('/')) url.pathname += '/'
+  url.username = ''
+  url.password = ''
   return url
+}
+
+/** All package managers send the login in `https://user:password@…` to that registry. */
+function loginIn(address: string): string | undefined {
+  const { username, password } = new URL(address)
+  if (!username && !password) return undefined
+  return basicAuth(`${decodeText(username)}:${decodeText(password)}`)
 }
 
 /** The registry of a scope that all possible orders of the config agree on. */
 function agreedRegistry(scope: string | undefined, { orders }: NpmConfig): Registry {
-  const first = registryIn(orders[0].sources, scope)
+  const first = registryIn(orders[0].groups, scope)
   if (!first.url) return first
-  for (const { sources, dependsOn, remedy } of orders.slice(1)) {
-    const other = registryIn(sources, scope)
+  for (const { groups, dependsOn, remedy } of orders.slice(1)) {
+    const other = registryIn(groups, scope)
     if (!other.url) return other
     if (other.url.href === first.url.href) continue
     const files = [first.source, other.source].filter(Boolean)
@@ -192,10 +227,34 @@ function loadAuthToken(): typeof import('registry-auth-token') {
   return getAuthToken
 }
 
+/** The header from a credential that a file writes beside a registry: this one, for this scope. */
+function headerFor(
+  registry: URL,
+  scope: string | undefined,
+  orders: NpmrcOrder[]
+): string | undefined {
+  const fitting = orders
+    .flatMap(({ groups }) => groups)
+    .flatMap((group) =>
+      group
+        .flatMap(({ credentials = [] }) => credentials)
+        .filter((credential) => {
+          if (credential.scope && credential.scope !== scope) return false
+          if (credential.registry === undefined) {
+            return registryIn([group], undefined).url?.href === registry.href
+          }
+          // Yarn's `npmRegistries` takes `//host/path` for an address, too.
+          const address = credential.registry.replace(/^\/\//, `${registry.protocol}//`)
+          return URL.canParse(address) && directoryUrl(address).href === registry.href
+        })
+    )
+  return (fitting.find((credential) => credential.scope) ?? fitting[0])?.header
+}
+
 /** The settings that registry-auth-token looks for credentials in. */
 function credentialsFor(registry: URL, orders: NpmrcOrder[]): NpmrcOverride {
   const npmrc: NpmrcOverride = {}
-  for (const source of orders.flatMap((order) => order.sources).reverse()) {
+  for (const source of orders.flatMap(({ groups }) => groups.flat()).reverse()) {
     for (const [key, { value, missing }] of source.settings) {
       if (!key.startsWith('//')) continue
       // Half a credential is none: an anonymous request may still work.
@@ -207,38 +266,36 @@ function credentialsFor(registry: URL, orders: NpmrcOrder[]): NpmrcOverride {
   // An unscoped `_auth` belongs to the default registry as the file that has it knows it, not to
   // one that a more specific file chose. registry-auth-token would offer it to every registry it has
   // nothing better for, which hands the credential to whoever runs them.
-  const [{ sources }] = orders
+  const sources = orders[0].groups.flat()
   const owner = sources.findIndex((source) => source.settings.has('_auth'))
   if (owner >= 0) {
     const auth = sources[owner].settings.get('_auth')
-    const ownRegistry = registryIn(sources.slice(owner), undefined)
+    const ownRegistry = registryIn([sources.slice(owner)], undefined)
     if (auth && !auth.missing && ownRegistry.url?.href === registry.href) npmrc._auth = auth.value
   }
   return npmrc
 }
 
 function resolveTarget(scope: string | undefined, npmConfig: NpmConfig): RegistryTarget | null {
-  const { url, issue } = agreedRegistry(scope, npmConfig)
+  const { url, login, issue } = agreedRegistry(scope, npmConfig)
   if (!url) {
     npmConfig.issues.add(issue)
     return null
   }
 
-  let authHeader: string | undefined
-  const npmrc = credentialsFor(url, npmConfig.orders)
-  const auth = loadAuthToken()(url.href, { recursive: true, npmrc })
-  // registry-auth-token stringifies an unset ${ENV_VAR} reference into the
-  // literal "undefined". Sending `Bearer undefined` guarantees a 401 where an
-  // anonymous request might succeed, so treat it as no credentials.
-  if (auth?.token && auth.token !== 'undefined') {
-    authHeader = `${auth.type} ${auth.token}`
-  }
-
   return {
     origin: url.origin,
     pathPrefix: url.pathname.replace(/\/$/, ''),
-    authHeader,
+    authHeader: headerFor(url, scope, npmConfig.orders) ?? npmrcHeader(url, npmConfig) ?? login,
   }
+}
+
+function npmrcHeader(url: URL, { orders }: NpmConfig): string | undefined {
+  const auth = loadAuthToken()(url.href, { recursive: true, npmrc: credentialsFor(url, orders) })
+  // registry-auth-token stringifies an unset ${ENV_VAR} reference into the
+  // literal "undefined". Sending `Bearer undefined` guarantees a 401 where an
+  // anonymous request might succeed, so treat it as no credentials.
+  return auth?.token && auth.token !== 'undefined' ? `${auth.type} ${auth.token}` : undefined
 }
 
 /** Test helper: forget the project directory and memoized resolutions. */
