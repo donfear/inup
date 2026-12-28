@@ -14,7 +14,13 @@ pnpm exec vitest run test/unit/cli.test.ts  # one test file
 pnpm typecheck
 pnpm check                                  # format and lint, and fix what can be fixed
 pnpm test:coverage                          # what CI runs: fails below 100%
+pnpm build && pnpm lab                      # the real picker in a real terminal, with every key checked
 ```
+
+After a change to the picker, or to how packages load, run the lab. It also opens a picker you can
+drive with commands, and finds bugs with random keys: [test/lab/README.md](test/lab/README.md).
+After a change to what gets upgraded or installed, run `pnpm lab upgrades`. Looking for something to
+improve? `pnpm lab next` says what to do.
 
 Try a change on `docs/demo-project`, which is outdated on purpose:
 `node ../../dist/cli.js --agent`. Don't commit what `--apply` does to it.
@@ -34,6 +40,7 @@ A feature is used through its `index.ts`, and only by the features listed in
 | `src/shared` | Registry client, config, file access, version rules |
 | `native/` | The optional Rust core. `src/shared/registry/rust-core.ts` loads it |
 | `action/`, `action.yml` | The GitHub Action |
+| `test/lab` | Runs the built CLI against made-up projects, checks the screen and the files, keeps a list of bugs |
 
 ## Rules
 

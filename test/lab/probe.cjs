@@ -1,0 +1,64 @@
+// Loaded into the inup process under test (NODE_OPTIONS=--require). It does three things and
+// changes nothing else about the run:
+//
+// - Requests to public hosts (api.github.com, registry.npmjs.org, …) go to the lab's own server
+//   instead, so a run is offline and repeatable. The project's .npmrc already sends registry
+//   lookups there; this covers the hosts inup has built in, and lookups that miss the .npmrc.
+// - The event loop is watched. While it is blocked nothing is drawn and no key is handled, so a
+//   block is what a user feels as a freeze. The spans are written out when the process exits.
+// - On SIGUSR2 it prints a mark that no terminal shows, as soon as every key and timer that was
+//   waiting has been handled. The lab then knows that a key did nothing, instead of guessing it
+//   from a screen that stays the same for a while, which a busy machine makes wrong.
+'use strict'
+const { INUP_LAB_CLI, INUP_LAB_ORIGIN, INUP_LAB_PROBE } = process.env
+
+// Only inup itself: NODE_OPTIONS is inherited, and package managers and workers are Node too.
+if (process.argv[1] === INUP_LAB_CLI && require('node:worker_threads').isMainThread) {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : (input.url ?? input))
+    if (url.hostname === '127.0.0.1') return realFetch(input, init)
+    return realFetch(`${INUP_LAB_ORIGIN}/__host/${url.host}${url.pathname}${url.search}`, init)
+  }
+  // Registry lookups. The lab's registry is plain http, so https is always somebody else's.
+  const http = require('node:http')
+  require('node:https').request = ({ headers, method, signal, ...to }, onResponse) => {
+    const { hostname, port } = new URL(INUP_LAB_ORIGIN)
+    const path = `/__host/${to.hostname}${to.path}`
+    return http.request({ hostname, port, path, headers, method, signal }, onResponse)
+  }
+
+  const TICK_MS = 5
+  const REPORT_ABOVE_MS = 30
+  const blocked = []
+  let last = performance.now()
+  setInterval(() => {
+    const now = performance.now()
+    const late = now - last - TICK_MS
+    if (late > REPORT_ABOVE_MS) blocked.push({ at: Math.round(last), ms: Math.round(late) })
+    last = now
+  }, TICK_MS).unref()
+
+  if (require('node:tty').isatty(1)) {
+    const MARK = '\x1b]7777;idle\x07'
+    // Timers that inup still has running: Esc, the next background frame, the pause before release
+    // notes load. A long one, like the limit on a request, is not worth waiting for.
+    const LONGEST_MS = 400
+    const markWhenIdle = (since) => {
+      const waiting = process.getActiveResourcesInfo().includes('Timeout')
+      if (waiting && performance.now() - since < LONGEST_MS) {
+        setTimeout(markWhenIdle, 5, since).unref()
+      } else process.stdout.write(MARK)
+    }
+    process.on('SIGUSR2', () => {
+      setTimeout(markWhenIdle, 30, performance.now()).unref()
+    })
+    // The first one says that the signal is safe to send: until now it would end the process.
+    require('node:fs').writeSync(1, MARK)
+  }
+
+  process.on('exit', () => {
+    const report = { startedAt: performance.timeOrigin, blocked }
+    require('node:fs').writeFileSync(INUP_LAB_PROBE, JSON.stringify(report))
+  })
+}

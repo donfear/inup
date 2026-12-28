@@ -1,0 +1,432 @@
+import semver from 'semver'
+import type { Advisory, LabPackage, Release } from './registry.mts'
+
+export type DependencyType =
+  | 'dependencies'
+  | 'devDependencies'
+  | 'peerDependencies'
+  | 'optionalDependencies'
+
+/** A row the picker has to show. Worked out here from semver's rules, not with inup's code. */
+export interface ExpectedRow {
+  name: string
+  spec: string
+  type: DependencyType
+  range: string | null
+  latest: string | null
+  /** The name of the pnpm catalog the version lives in. */
+  catalog?: string
+  /** Every file that has to change when the row is upgraded. */
+  files: string[]
+  /** Something newer is too young for the cooldown. Without targets the row is only shown by `c`. */
+  held?: boolean
+}
+
+export interface Project {
+  /** Path to text. */
+  files: Record<string, string>
+  packages: LabPackage[]
+  /** In no particular order. */
+  rows: ExpectedRow[]
+}
+
+/** Repeatable random numbers (mulberry32). */
+export class Random {
+  private state: number
+
+  constructor(seed: number) {
+    this.state = seed >>> 0
+  }
+
+  next(): number {
+    this.state = (this.state + 0x6d2b79f5) >>> 0
+    let t = this.state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32
+  }
+
+  /** A whole number from `low` to `high`, both included. */
+  int(low: number, high: number): number {
+    return low + Math.floor(this.next() * (high - low + 1))
+  }
+
+  chance(probability: number): boolean {
+    return this.next() < probability
+  }
+
+  pick<T>(items: readonly T[]): T {
+    return items[this.int(0, items.length - 1)]
+  }
+}
+
+/**
+ * What the picker should offer for a declared version: the newest release the operator allows,
+ * and the newest of all when that is newer still.
+ */
+export function targets(spec: string, versions: string[]): { range?: string; latest?: string } {
+  const installed = spec.replace(/^(\^|~|>=|=)/, '')
+  const parsed = semver.parse(installed)
+  if (!parsed) throw new Error(`the lab only declares simple versions, not "${spec}"`)
+  const channel = versions.filter(
+    (version) =>
+      semver.prerelease(version) === null ||
+      (parsed.prerelease.length > 0 && semver.parse(version)?.compareMain(parsed) === 0)
+  )
+  // A pin allows nothing newer by itself; inup offers its major line, as npm's caret would.
+  const line = /^[~^]/.test(spec) ? spec : `>=${installed} <${parsed.major + 1}.0.0-0`
+  const newer = channel.filter((version) => semver.gt(version, installed)).sort(semver.rcompare)
+  const range = newer.find((version) => semver.satisfies(version, line))
+  const latest = newer[0]
+  return { range, latest: latest !== undefined && latest !== range ? latest : undefined }
+}
+
+interface Declared {
+  file: string
+  type: DependencyType
+  name: string
+  spec: string
+}
+
+/** Builds the files and the expected rows from who declares what. */
+class ProjectBuilder {
+  readonly packages = new Map<string, LabPackage>()
+  readonly manifests = new Map<string, Record<string, unknown>>()
+  readonly extra: Record<string, string> = {}
+  /** Versions younger than this are not offered. */
+  cooldownDays = 0
+  private readonly declared: Declared[] = []
+  private readonly catalogs = new Map<string, Map<string, string>>()
+
+  add(pkg: LabPackage): void {
+    this.packages.set(pkg.name, pkg)
+  }
+
+  manifest(file: string, fields: Record<string, unknown> = {}): void {
+    this.manifests.set(file, { name: file.split('/').at(-2) ?? 'lab', version: '1.0.0', ...fields })
+  }
+
+  declare(file: string, type: DependencyType, name: string, spec: string): void {
+    const manifest = this.manifests.get(file)
+    if (!manifest) throw new Error(`no manifest ${file}`)
+    manifest[type] = { ...(manifest[type] as object | undefined), [name]: spec }
+    this.declared.push({ file, type, name, spec })
+  }
+
+  /** A version kept in pnpm-workspace.yaml. `from` are the manifests that refer to it. */
+  catalog(catalog: string, name: string, spec: string, from: string[]): void {
+    const entries = this.catalogs.get(catalog) ?? new Map<string, string>()
+    this.catalogs.set(catalog, entries.set(name, spec))
+    for (const file of from) {
+      const manifest = this.manifests.get(file) as Record<string, object>
+      const reference = catalog === 'default' ? 'catalog:' : `catalog:${catalog}`
+      manifest.dependencies = { ...manifest.dependencies, [name]: reference }
+    }
+  }
+
+  private row(name: string, spec: string) {
+    const pkg = this.packages.get(name)
+    if (!pkg || pkg.fault) return null
+    const versions = (youngest: number) =>
+      pkg.releases.filter(({ ageDays = 400 }) => ageDays >= youngest).map(({ version }) => version)
+    const found = targets(spec, versions(this.cooldownDays))
+    const all = targets(spec, versions(0))
+    const held = found.range !== all.range || found.latest !== all.latest
+    if (!found.range && !found.latest && !held) return null
+    const operator = /^(\^|~|>=|=)?/.exec(spec)?.[0] ?? ''
+    return {
+      range: found.range ? operator + found.range : null,
+      latest: found.latest ? operator + found.latest : null,
+      ...(held && { held }),
+    }
+  }
+
+  build(): Project {
+    const rows = new Map<string, ExpectedRow>()
+    for (const { file, type, name, spec } of this.declared) {
+      const key = `${name} ${spec} ${type}`
+      const known = rows.get(key)
+      if (known) {
+        known.files.push(file)
+        continue
+      }
+      const offered = this.row(name, spec)
+      if (offered) rows.set(key, { name, spec, type, ...offered, files: [file] })
+    }
+    let workspace = ''
+    if (this.catalogs.size > 0) {
+      workspace = 'packages:\n  - packages/*\n'
+      for (const [catalog, entries] of [...this.catalogs].sort()) {
+        const indent = catalog === 'default' ? '  ' : '    '
+        workspace += catalog === 'default' ? 'catalog:\n' : `catalogs:\n  ${catalog}:\n`
+        for (const [name, spec] of entries) {
+          workspace += `${indent}"${name}": ${spec}\n`
+          const offered = this.row(name, spec)
+          if (!offered) continue
+          const files = ['pnpm-workspace.yaml']
+          rows.set(`${name} ${spec} ${catalog}`, {
+            ...{ name, spec, type: 'dependencies', catalog, files },
+            ...offered,
+          })
+        }
+      }
+    }
+    return {
+      files: {
+        ...Object.fromEntries(
+          [...this.manifests].map(([file, body]) => [file, `${JSON.stringify(body, null, 2)}\n`])
+        ),
+        ...(workspace && { 'pnpm-workspace.yaml': workspace }),
+        ...this.extra,
+      },
+      packages: [...this.packages.values()],
+      rows: [...rows.values()],
+    }
+  }
+}
+
+const WORDS = `atlas beacon cobalt drift ember fable grove harbor indigo jasper krill lumen
+  meadow nectar onyx pebble quill raven saffron tundra umber velvet willow yarrow zephyr`.split(
+  /\s+/
+)
+const SUFFIXES = ['core', 'cli', 'utils', 'react', 'plugin-node', 'types', 'config', 'loader-dev']
+const SCOPES = ['@acme', '@lab', '@tidepool-labs']
+const TITLES = ['Prototype pollution', 'Regular expression denial of service', 'Path traversal']
+
+/** A made-up package with a history, and a version from early in it to declare. */
+function inventPackage(random: Random, index: number): { pkg: LabPackage; installed: string } {
+  const base = `${random.pick(WORDS)}-${random.pick(SUFFIXES)}-${index}`
+  const name = random.chance(0.3) ? `${random.pick(SCOPES)}/${base}` : base
+  const major = random.int(0, 6)
+  const minor = random.int(0, 12)
+  const installed = `${major}.${minor}.${random.int(0, 9)}`
+  const versions = [installed]
+  if (random.chance(0.5)) versions.push(`${major}.${minor}.${random.int(10, 30)}`)
+  if (random.chance(0.5)) versions.push(`${major}.${minor + random.int(1, 9)}.0`)
+  if (random.chance(0.45)) versions.push(`${major + random.int(1, 3)}.0.${random.int(0, 4)}`)
+  if (random.chance(0.15)) versions.push(`${major + 4}.0.0-beta.${random.int(1, 9)}`)
+  const releases: Release[] = versions.map((version) => ({ version }))
+  if (random.chance(0.05)) releases.at(-1)!.deprecated = 'No longer maintained.'
+  if (random.chance(0.05)) releases.at(-1)!.engines = '>=99'
+  const advisories: Advisory[] = random.chance(0.12)
+    ? [
+        {
+          title: random.pick(TITLES),
+          severity: random.pick(['low', 'moderate', 'high', 'critical'] as const),
+          vulnerable: `<=${installed}`,
+        },
+      ]
+    : []
+  const notes = Object.fromEntries(
+    versions.map((version) => [version, `## ${version}\n\n- Change in ${version}\n- Another`])
+  )
+  return { pkg: { name, releases, advisories, notes }, installed }
+}
+
+const OPERATORS = ['^', '^', '^', '~', '', '>='] as const
+const TYPES: DependencyType[] = [
+  'dependencies',
+  'dependencies',
+  'dependencies',
+  'devDependencies',
+  'devDependencies',
+  'peerDependencies',
+  'optionalDependencies',
+]
+
+/** A repository of made-up packages. The same numbers give the same repository. */
+export function randomProject(
+  seed: number,
+  { packages = 60, workspaces = 0 }: { packages?: number; workspaces?: number } = {}
+): Project {
+  const random = new Random(seed)
+  const project = new ProjectBuilder()
+  const files = ['package.json']
+  project.manifest('package.json', { name: 'lab', private: true, packageManager: 'pnpm@10.0.0' })
+  for (let index = 0; index < workspaces; index++) {
+    files.push(`packages/app-${index}/package.json`)
+    project.manifest(files[index + 1])
+  }
+  for (let index = 0; index < packages; index++) {
+    const { pkg, installed } = inventPackage(random, index)
+    project.add(pkg)
+    if (workspaces > 0 && random.chance(0.12)) {
+      const catalog = random.chance(0.6) ? 'default' : 'legacy'
+      project.catalog(catalog, pkg.name, `^${installed}`, [random.pick(files)])
+      continue
+    }
+    // Some are declared more than once, now and then with another version or type.
+    const places = workspaces > 0 ? random.int(1, 4) : 1
+    const spec = random.pick(OPERATORS) + installed
+    const type = random.pick(TYPES)
+    for (const file of new Set(Array.from({ length: places }, () => random.pick(files)))) {
+      const other = random.chance(0.1)
+      project.declare(file, other ? random.pick(TYPES) : type, pkg.name, other ? installed : spec)
+    }
+  }
+  return project.build()
+}
+
+/** One small project with one of everything the picker marks or treats specially. */
+function mixed(): Project {
+  const project = new ProjectBuilder()
+  const root = 'package.json'
+  project.manifest(root, { packageManager: 'npm@11.0.0' })
+  const add = (
+    name: string,
+    type: DependencyType,
+    spec: string,
+    versions: string[],
+    more: Partial<LabPackage> & { last?: Partial<Release> } = {}
+  ) => {
+    const { last, ...rest } = more
+    const releases: Release[] = versions.map((version) => ({ version }))
+    Object.assign(releases[releases.length - 1], last)
+    project.add({ name, releases, ...rest })
+    project.declare(root, type, name, spec)
+  }
+  const severity = (level: Advisory['severity']) => ({
+    advisories: [{ title: `A ${level} problem`, severity: level, vulnerable: '<1.5.0' }],
+  })
+  add('both-targets', 'dependencies', '^1.0.0', ['1.0.0', '1.9.0', '4.0.0'], {
+    description: 'Has an update in range and a major one.',
+    notes: {
+      '4.0.0': `# 4.0.0\n\n${Array.from({ length: 80 }, (_, i) => `- Breaking change ${i + 1}`).join('\n')}`,
+      '1.9.0': '- Small fix',
+    },
+  })
+  add('range-only', 'dependencies', '^1.0.0', ['1.0.0', '1.0.1'])
+  add('major-only', 'dependencies', '^1.0.0', ['1.0.0', '2.0.0'])
+  add('exact-pin', 'dependencies', '1.0.0', ['1.0.0', '1.1.0', '2.0.0'])
+  add('tilde', 'dependencies', '~1.0.0', ['1.0.0', '1.0.9', '1.9.0'])
+  add('zero-minor', 'dependencies', '^0.2.3', ['0.2.3', '0.2.9', '0.9.1'])
+  add('up-to-date', 'dependencies', '^1.0.0', ['1.0.0'])
+  add('@acme/scoped', 'dependencies', '^1.0.0', ['1.0.0', '1.2.0'])
+  add('@acme/scoped-peer', 'peerDependencies', '^1.0.0', ['1.0.0', '1.2.0', '2.0.0'])
+  add('dev-tool', 'devDependencies', '^1.0.0', ['1.0.0', '1.2.0'])
+  add('optional-thing', 'optionalDependencies', '^1.0.0', ['1.0.0', '1.2.0'])
+  add('prerelease', 'dependencies', '^16.0.0-preview.2', ['16.0.0-preview.2', '16.0.0-preview.10'])
+  add('deprecated', 'dependencies', '^1.0.0', ['1.0.0', '1.2.0'], {
+    last: { deprecated: 'Use both-targets instead.' },
+  })
+  add('needs-newer-node', 'dependencies', '^1.0.0', ['1.0.0', '1.2.0'], {
+    last: { engines: '>=99' },
+  })
+  add('low-risk', 'dependencies', '^1.0.0', ['1.0.0', '1.5.0'], severity('low'))
+  add('moderate-risk', 'dependencies', '^1.0.0', ['1.0.0', '1.5.0'], severity('moderate'))
+  add('high-risk', 'dependencies', '^1.0.0', ['1.0.0', '1.5.0'], severity('high'))
+  add('critical-risk', 'devDependencies', '^1.0.0', ['1.0.0', '1.5.0'], severity('critical'))
+  add(
+    'a-package-whose-name-is-much-too-long-for-its-column-in-the-list',
+    'dependencies',
+    '^1.0.0',
+    ['1.0.0', '1.2.0', '2.0.0']
+  )
+  return project.build()
+}
+
+/** Registry text that tries to break out of its place on the screen, and lookups that fail. */
+function hostile(): Project {
+  const project = new ProjectBuilder()
+  const root = 'package.json'
+  project.manifest(root, { packageManager: 'npm@11.0.0' })
+  const injection =
+    '\x1b[2J\x1b[H\x1b[31mPWNED\x1b]0;PWNED\x07\x1b]52;c;UFdORUQ=\x07\r\x9b31m\u202e'
+  const add = (name: string, more: Partial<LabPackage> = {}, last: Partial<Release> = {}) => {
+    const releases: Release[] = [
+      { version: '1.0.0' },
+      { version: '1.2.0' },
+      { version: '2.0.0', ...last },
+    ]
+    project.add({ name, releases, ...more })
+    project.declare(root, 'dependencies', name, '^1.0.0')
+  }
+  add('escape-codes', {
+    description: injection,
+    notes: { '2.0.0': `${injection}\n\n${injection}`, '1.2.0': injection },
+    advisories: [{ title: injection, severity: 'high', vulnerable: '*' }],
+  })
+  add('escape-deprecated', {}, { deprecated: injection })
+  add('wide-text', {
+    description: '日本語の説明文 '.repeat(20) + '👩‍👩‍👧‍👦 🇪🇪 ✔️ '.repeat(10),
+    notes: { '2.0.0': '한국어 릴리스 노트 '.repeat(60), '1.2.0': '✨ '.repeat(200) },
+  })
+  add('one-long-word', { description: 'x'.repeat(600), notes: { '2.0.0': 'y'.repeat(5000) } })
+  add('endless-notes', {
+    notes: { '2.0.0': Array.from({ length: 2000 }, (_, i) => `- Line ${i + 1}`).join('\n') },
+  })
+  add('blank-notes', { description: '', notes: { '2.0.0': '\n\n\n', '1.2.0': '\t\t' } })
+  add('missing-package', { fault: 'missing' })
+  add('broken-lookup', { fault: 'error' })
+  add('garbage-answer', { fault: 'garbage' })
+  project.add({
+    name: 'long-version',
+    releases: [{ version: '1.0.0-alpha.1' }, { version: `1.0.0-beta.${'20261224'.repeat(6)}` }],
+  })
+  project.declare(root, 'dependencies', 'long-version', '^1.0.0-alpha.1')
+  return project.build()
+}
+
+/** A week of cooldown, over packages with young versions, old ones, and both. */
+function cooldown(): Project {
+  const project = new ProjectBuilder()
+  project.cooldownDays = 7
+  project.manifest('package.json', { packageManager: 'npm@11.0.0' })
+  project.extra['inup.config.json'] = `${JSON.stringify({ minimumReleaseAge: 7 * 24 * 60 })}\n`
+  const add = (name: string, ...releases: [string, number][]) => {
+    project.add({ name, releases: releases.map(([version, ageDays]) => ({ version, ageDays })) })
+    project.declare('package.json', 'dependencies', name, '^1.0.0')
+  }
+  add('all-old', ['1.0.0', 400], ['1.2.0', 30], ['2.0.0', 20])
+  add('all-young', ['1.0.0', 400], ['1.2.0', 2], ['2.0.0', 1])
+  add('also-young', ['1.0.0', 400], ['1.0.1', 0])
+  add('young-major', ['1.0.0', 400], ['1.2.0', 30], ['2.0.0', 3])
+  add('young-minor', ['1.0.0', 400], ['1.1.0', 30], ['1.2.0', 3])
+  return project.build()
+}
+
+/** Nothing to upgrade. */
+function current(): Project {
+  const project = new ProjectBuilder()
+  project.manifest('package.json', { packageManager: 'npm@11.0.0' })
+  for (const name of ['one', 'two', '@acme/three']) {
+    project.add({ name, releases: [{ version: '1.0.0' }] })
+    project.declare('package.json', 'dependencies', name, '^1.0.0')
+  }
+  return project.build()
+}
+
+export const PRESETS: Record<string, { about: string; build: () => Project }> = {
+  mixed: { about: 'one of every badge, operator and dependency type (npm, 19 deps)', build: mixed },
+  hostile: { about: 'escape codes, wide text, endless notes, failing lookups', build: hostile },
+  cooldown: { about: 'a week of cooldown over young and old versions', build: cooldown },
+  current: { about: 'everything up to date', build: current },
+  single: { about: 'one package.json with 60 dependencies', build: () => randomProject(1) },
+  monorepo: {
+    about: 'pnpm workspace: 15 projects, 180 packages, catalogs',
+    build: () => randomProject(2, { packages: 180, workspaces: 14 }),
+  },
+  huge: {
+    about: 'pnpm workspace: 121 projects, 1200 packages, catalogs',
+    build: () => randomProject(3, { packages: 1200, workspaces: 120 }),
+  },
+}
+
+/** A preset by name, or `random:<seed>` for a made-up workspace. */
+export function buildPreset(name: string): Project {
+  const seed = /^random:(\d+)$/.exec(name)?.[1]
+  if (seed !== undefined) {
+    const random = new Random(Number(seed))
+    return randomProject(Number(seed), {
+      packages: random.int(1, 150),
+      workspaces: random.chance(0.6) ? random.int(1, 12) : 0,
+    })
+  }
+  const preset = PRESETS[name]
+  if (!preset) {
+    throw new Error(
+      `unknown preset "${name}": use ${Object.keys(PRESETS).join(', ')} or random:<seed>`
+    )
+  }
+  return preset.build()
+}

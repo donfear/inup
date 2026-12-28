@@ -1,0 +1,148 @@
+# The lab
+
+Runs the built CLI the way a person does: in a real pseudo-terminal, drawn by a terminal emulator
+(xterm.js), against a made-up project, registry, GitHub and package manager. Nothing touches the
+network, your home directory or your terminal. It needs a Unix system and `python3`.
+
+Unit tests say that a function returns the right lines. The lab says what a user ends up with:
+
+- **The picker:** whether a row got lost, a box is crooked, an update left something behind, a key
+  did something else than the key table says, or the picker froze.
+- **The upgrade:** whether every file of the repository is, byte for byte, what the guide promises,
+  and whether the right package manager ran in the right place.
+
+What it finds becomes a list of issues, with a command that shows each one again.
+
+```bash
+pnpm build                # the lab runs dist/cli.js, so build after every change
+pnpm lab                  # every scenario, about 40 s; exits 1 when one finds something
+pnpm lab keys boxes       # some of them
+pnpm lab list             # scenarios, presets and networks
+pnpm lab fuzz             # random projects, windows and keys, checked after every key
+pnpm lab upgrades         # random repositories, upgraded and compared
+pnpm lab speed --against ../other/dist/cli.js
+pnpm lab hunt             # all but speed, with new seeds, and an issue for every new bug
+pnpm lab --help
+```
+
+## Work loop
+
+For an agent, or anyone, improving inup. `pnpm lab next` always says what to do now.
+
+1. **Hunt.** `pnpm build && pnpm lab hunt`. It uses seeds nobody has tried, makes each failure as
+   small as it can, and adds an issue unless one explains it already. When it is quiet, use the
+   picker yourself (below) and look for what is slow, unclear or surprising. The rules can't see
+   that. `pnpm lab issues add <title>` writes it down. Put a command behind `again:` only if it exits
+   with 1 while the bug is there; otherwise describe the keys and leave it empty.
+2. **Look into it.** Every issue is a file. Work out from the README and the guide what should
+   happen. The lab is a program too: if inup is right, fix the lab and `reject` the issue. Otherwise
+   write the severity, the cause with file and line, the solution, and a theme that related issues
+   share. When a person has to decide, `ask`.
+3. **Fix a theme**, not a line: everything with one cause is one pull request. `take` its issues, write
+   a failing test for the cause, then fix it. `test/helpers/screen.ts` shows what a terminal makes of
+   the output.
+4. **Check:** `pnpm build && pnpm lab issues check <ids>`, then `pnpm lab`, `pnpm lab upgrades`,
+   `pnpm lab fuzz` and `pnpm test:coverage`. For a change to drawing or loading also
+   `pnpm lab speed --against` a build from before it.
+5. **Show it:** `pnpm lab evidence <ids> --against <cli.js>` runs both builds and writes the before
+   and after, with pictures, for the pull request.
+6. If the lab could have found it but didn't, add a check, preset or scenario. Then start over.
+
+## Issues
+
+They are Markdown files in `.lab/issues` of the main checkout. All worktrees share them, so several
+agents can work at once, and git ignores them.
+
+```bash
+pnpm lab issues                      # by theme, the worst first; --all shows what is done too
+pnpm lab issues 4                    # one of them
+pnpm lab issues check                # runs the command of each; what no longer fails is fixed
+pnpm lab issues take 2 4 --by <name>
+pnpm lab issues review 2 4 --pr <url>
+pnpm lab issues ask 5 <question>     # and answer 5 <answer>, reject 6 <why>
+```
+
+An issue is _to look into_, _ready to fix_ (it has a cause and a solution), _taken_, _in review_,
+_fixed_ or _rejected_, or it _needs an answer_. A rejected one stays, so that it isn't found again.
+
+## Upgrades
+
+`upgrades.mts` makes a repository from a seed: workspaces, catalogs, nested projects, symlinks, every
+kind of range, line endings, flags and config. It works out from the rules in `docs/guide` which files
+have to change and how, runs inup, and compares all of them, together with the installs, the exit code,
+the report and a second run. It uses semver and none of inup's code. When the guide changes, change
+`upgradeOf` and its table in `test/unit/lab/upgrades.test.ts` too.
+
+The package managers are stand-ins that write down how they were called. Whether a real one accepts
+the result is not tested here.
+
+## Using it yourself
+
+```bash
+pnpm lab open --preset hostile --size 100x30 --network slow
+pnpm lab press down space i       # prints the screen, reaction times and anything wrong
+pnpm lab type react               # after press /
+pnpm lab send m                   # press doesn't return until the network is quiet, send does
+pnpm lab press 60x20              # resizes the window
+pnpm lab shot tmp/lab/now.png     # a picture with the colors (PNG needs rsvg-convert, .svg nothing)
+pnpm lab info                     # timings, every request, changed files, installs
+pnpm lab close
+```
+
+It stays open between commands, and closes by itself after 15 minutes. `pnpm lab replay --preset
+mixed 'down space 80x24 i'` plays keys in one go, but only inside the list: it leaves out keys that
+would confirm or quit. `pnpm lab open --early --network slow` shows a picker that is still loading. `-- <flags>` passes flags to inup, and
+`--cli <cli.js>` tests another build. When several agents drive a picker, each adds
+`--session <name>` to all of its commands.
+
+## Watching
+
+Every picker above runs in a terminal nobody sees. To see them, keep a second window open:
+
+```bash
+pnpm lab watch              # shows whatever the lab runs, with the keys; q closes it
+pnpm lab watch --pace 400   # also waits 400 ms before every key, so that you can follow
+```
+
+It shows one picker at a time, and joins one that is already open. Make the window at least 121x41.
+Close it before `pnpm lab speed`: drawing takes processor time.
+
+## What is checked
+
+| Rule                                                                                           | Finds                                                                                                                |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `lost-row`, `unexpected-row`, `duplicate-row`, `order`, `wrong-version`                        | The whole list against what the preset must give. The expected rows are worked out with semver, not with inup's code |
+| `row-count`, `cursor`, `selection-dots`, `column-alignment`, `gap`                             | A list that contradicts itself                                                                                       |
+| `box-crooked`, `box-cut-off`, `lost-header`, `blank-screen`, `junk-text`, `invisible-text`     | A frame that is drawn wrong                                                                                          |
+| `stale-text`, `stale-color`                                                                    | An update that left the screen different from a full redraw of the same view                                         |
+| `wrong-result`, `wrong-view`                                                                   | A key that did something else than `model.mts`, which follows the README's key table                                 |
+| `rows-vanished`, `blank-frame`, `flicker`, `cursor-moved`, `held-back`                         | Trouble while loading                                                                                                |
+| `protocol`, `escape-injection`                                                                 | Output that real terminals show differently, or that registry text got into                                          |
+| `exit`, `terminal-left-raw`, `cursor-left-hidden`, `left-on-alternate-screen`, `color-left-on` | A terminal that is not given back as it was                                                                          |
+| `wrong-write`, `install`, `silent-failure`, `wrong-message`                                    | What happens around the picker                                                                                       |
+| `too-slow`, `not-cached`                                                                       | Budgets, about five times what a laptop needs                                                                        |
+| `died`, `stuck`                                                                                | A crash, or something that never came                                                                                |
+
+For upgrades:
+
+| Rule                                                  | Finds                                                                 |
+| ----------------------------------------------------- | --------------------------------------------------------------------- |
+| `wrong-version`, `not-upgraded`, `should-have-stayed` | A range that is not what the guide's tables say                       |
+| `other-file`, `wrong-layout`                          | Anything else that changed: another file, line endings, a comment     |
+| `install`                                             | The wrong package manager, in the wrong directory, too often or never |
+| `wrong-registry`                                      | A package name that was sent to a registry the project does not use   |
+| `silent-skip`                                         | "Up to date" about something that was not checked                     |
+| `second-run`                                          | A command that is not done after one run                              |
+| `exit`, `report`                                      | An exit code or `--json` that says something else than what happened  |
+
+## How it fits together
+
+`app.mts` sets up the project, the registry and a home directory in a temporary folder and starts
+inup in it. `terminal.mts` runs it through `pty-host.py` and draws the output. `probe.cjs` is loaded
+into inup: it sends requests for public hosts to the lab, records freezes, and reports when inup has
+nothing left to do, so no check depends on a pause being long enough. `presets.mts` and `registry.mts`
+make the world, `picker.mts` reads the screen, `checks.mts` and `model.mts` judge it, and
+`scenarios.mts` and `fuzz.mts` press the keys. `upgrades.mts` does the same for whole repositories.
+`hunt.mts` brings what they find to `issues.mts`, and `evidence.mts` puts the pictures for a pull
+request on a branch of their own. `test/unit/lab` shows each check a broken screen, to
+prove that it would notice.
