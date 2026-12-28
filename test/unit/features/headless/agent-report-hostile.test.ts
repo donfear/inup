@@ -60,6 +60,7 @@ const entry = (overrides: Partial<HeadlessReportEntry> = {}): HeadlessReportEntr
     fixedByLatest: false,
     advisories: [advisory],
   },
+  advisoriesByVersion: { '1.2.0': [advisory], '1.5.0': [advisory, { ...advisory, id: 2 }] },
   ...overrides,
 })
 
@@ -91,6 +92,30 @@ const full = (): HeadlessReport =>
       entry({ name: 'tilde', current: '~1.0.0', range: '~1.0.0', latest: '1.9.0' }),
       entry({ name: 'fixable', vulnerability: undefined }),
     ],
+    vulnerableWithoutUpdate: (
+      ['noFix', 'ignoreMajor', 'heldByCooldown', 'notChecked'] as const
+    ).map((reason) => ({
+      name: `stuck-${reason}`,
+      current: '^1.0.0',
+      type: 'dependencies',
+      packageJsonPath: '/repo/c/package.json',
+      catalog: 'default',
+      latest: reason === 'ignoreMajor' ? '2.0.0' : '1.0.0',
+      reason,
+      installed: '1.0.0',
+      advisoriesByVersion: { '1.0.0': [advisory], '2.0.0': [] },
+      heldByCooldown: hold,
+      vulnerability: {
+        ...(entry().vulnerability as HeadlessVulnerability),
+        fixUnknown: true,
+        ...(reason === 'heldByCooldown' ? { heldFix } : {}),
+      },
+    })),
+    unaudited: [
+      { registry: 'https://npm.acme.example', reason: 'offline', packages: ['lost', 'zod'] },
+      { registry: null, reason: 'no usable registry', packages: ['homeless'] },
+    ],
+    ignored: ['left-out', 'forgotten'],
     heldByCooldown: [
       {
         ...hold,

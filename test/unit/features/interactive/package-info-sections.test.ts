@@ -300,6 +300,24 @@ describe('buildPackageInfoSections (info tab)', () => {
     expect(fixText(3)).toContain('1.0.1 fixes 1, but the cooldown')
   })
 
+  it('says when it could not check whether a held version fixes the vulnerability', () => {
+    const vulnerability = {
+      count: 1,
+      highestSeverity: 'critical' as const,
+      advisories: [
+        { id: 1, title: 'Hole', severity: 'critical' as const, url: 'https://a.example' },
+      ],
+    }
+    const text = (heldFixUnknown?: true) => {
+      const state = makeSelectionState({ vulnerability: { ...vulnerability, heldFixUnknown } })
+      return plain(buildPackageInfoSections(state, MODAL_WIDTH, 'info')).replace(/\s+/g, ' ')
+    }
+    expect(text(true)).toContain(
+      'Could not check whether a version that the cooldown holds back fixes it.'
+    )
+    expect(text()).not.toContain('Could not check')
+  })
+
   it('omits the cooldown line entirely when nothing was held', () => {
     const text = plain(buildPackageInfoSections(makeSelectionState(), MODAL_WIDTH, 'info'))
 

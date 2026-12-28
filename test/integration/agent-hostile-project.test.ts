@@ -37,6 +37,7 @@ const REGISTRY: Record<string, { latest: object; advisories?: object[] }> = {
   'a`touch pwned`': { latest: {}, advisories: [{ title: 'A hole' }] },
   'a&touch pwned&': { latest: {}, advisories: [{ title: 'A hole' }] },
   '@safe/one': { latest: {}, advisories: [{ title: 'A hole' }] },
+  mild: { latest: {}, advisories: [{ title: 'A hole' }] },
   zod: { latest: {} },
 }
 
@@ -69,15 +70,19 @@ describe('the built CLI in a hostile repository', () => {
       if (path.endsWith('/security/advisories/bulk')) {
         const body = Buffer.concat(chunks)
         const asked = JSON.parse(String(body[0] === 0x1f ? gunzipSync(body) : body))
-        const found = Object.keys(asked).map((name) => [
+        // Only for the versions that are asked about, as npm does it.
+        const isVulnerable = (versions: string[]) => versions.includes('1.0.0')
+        const found = Object.entries<string[]>(asked).map(([name, versions]) => [
           name,
-          (REGISTRY[name]?.advisories ?? []).map((advisory, id) => ({
-            id: id + 1,
-            severity: 'high',
-            url: 'https://github.com/advisories/GHSA-1',
-            vulnerable_versions: '<1.2.0',
-            ...advisory,
-          })),
+          (REGISTRY[name]?.advisories ?? [])
+            .filter(() => isVulnerable(versions))
+            .map((advisory, id) => ({
+              id: id + 1,
+              severity: 'high',
+              url: `https://github.com/advisories/GHSA-${id + 1}`,
+              vulnerable_versions: '<1.2.0',
+              ...advisory,
+            })),
         ])
         response.end(JSON.stringify(Object.fromEntries(found)))
         return
@@ -145,7 +150,8 @@ describe('the built CLI in a hostile repository', () => {
   it('suggests only commands that a shell runs as they are meant', async () => {
     const report = await inup()
     const commands = Array.from(report.matchAll(/^- `inup (.+?)`/gm), ([, args]) => args)
-    expect(commands).toContain('"@safe/one" holes --apply --agent')
+    // Not `holes`: nobody can read which versions one of its advisories is about.
+    expect(commands).toContain('"@safe/one" mild --apply --agent')
     expect(commands.length).toBeGreaterThan(3)
     expect(report).toContain(
       'Left out of these commands, because a shell could run or misread them: '

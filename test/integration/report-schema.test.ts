@@ -25,6 +25,7 @@ vi.mock('child_process', async (importOriginal) => {
 })
 
 import { runCli } from '../../src/cli'
+import { advisoryEndpoint } from '../helpers/advisory-endpoint'
 
 const ROOT = resolve(__dirname, '../..')
 const schema = JSON.parse(readFileSync(join(ROOT, 'report-schema.json'), 'utf-8'))
@@ -113,11 +114,34 @@ describe('report-schema.json', () => {
             allVersions: ['1.6.0', '1.5.0', '1.0.0'],
             publishTimes: { '1.6.0': fresh, '1.5.0': old, '1.0.0': old },
           }),
+          stuck: {
+            latestVersion: '1.5.0',
+            allVersions: ['1.6.0', '1.5.0'],
+            publishTimes: { '1.6.0': fresh, '1.5.0': old },
+          },
           missing: { latestVersion: 'unknown', allVersions: [] },
         }
         for (const name of names) {
           opts.onPackageReady?.({ packageName: name, data: special[name] ?? versions() })
         }
+      }
+    )
+    const hole = (id: number, range: string) => ({
+      ghsa: `GHSA-${id}`,
+      severity: 'high',
+      ranges: { [id]: range },
+    })
+    const advisories = advisoryEndpoint(
+      {
+        fine: [hole(1, '<1.5.0')],
+        // Fixed by the version the cooldown holds back, and by none on offer.
+        young: [hole(2, '<1.6.0')],
+        stuck: [hole(3, '<9.0.0')],
+        dark: [hole(4, '<1.5.0')],
+      },
+      // Whether an upgrade fixes `dark` stays unknown.
+      {
+        status: (request) => (request > 0 && advisories.asked[request - 1].dark ? 503 : 200),
       }
     )
     // `npm test` fails while `breaks` is upgraded, and the install while `refused` is.
@@ -135,19 +159,7 @@ describe('report-schema.json', () => {
       }
       if (/github/.test(String(url))) return new Response('', { status: 404 })
       if (!String(url).startsWith('https://registry.npmjs.org/')) return realFetch(url, init)
-      const body = JSON.parse(String(init.body)) as Json
-      const advisory = {
-        id: 1,
-        title: 'Prototype pollution in fine',
-        severity: 'high',
-        url: 'https://github.com/advisories/GHSA-0000-0000-0000',
-        vulnerable_versions: '<1.5.0',
-      }
-      return Response.json({
-        ...(body.fine ? { fine: [advisory] } : {}),
-        // Fixed by the version the cooldown holds back, and by none on offer.
-        ...(body.young ? { young: [{ ...advisory, id: 2, vulnerable_versions: '<1.6.0' }] } : {}),
-      })
+      return advisories.fetch(url, init)
     })
   })
 
@@ -177,8 +189,11 @@ describe('report-schema.json', () => {
       },
       outdated: [],
       heldByCooldown: [],
+      vulnerableWithoutUpdate: [],
       failed: [],
+      unaudited: [],
       unreadable: [],
+      ignored: [],
     }
     expect(open(empty)).toBe(true)
     expect(open({ ...empty, addedLater: true })).toBe(true)
@@ -190,9 +205,13 @@ describe('report-schema.json', () => {
     write('.npmrc', 'registry=https://registry.npmjs.org/\n@down:registry=http://127.0.0.1:9/\n')
     write(
       'pnpm-workspace.yaml',
-      'packages:\n  - packages/*\ncatalog:\n  shared: ^1.0.0\n  missing: ^1.0.0\npatchedDependencies:\n  patched@1.0.0: patches/patched.patch\n'
+      'packages:\n  - packages/*\ncatalog:\n  shared: ^1.0.0\n  missing: ^1.0.0\n  stuck: ^1.5.0\npatchedDependencies:\n  patched@1.0.0: patches/patched.patch\n'
     )
-    write('inup.config.jsonc', { ignoreMajor: ['capped'], minimumReleaseAge: 10080 })
+    write('inup.config.jsonc', {
+      ignoreMajor: ['capped'],
+      minimumReleaseAge: 10080,
+      ignore: ['skipped'],
+    })
     write('package.json', {
       name: 'root',
       dependencies: {
@@ -204,20 +223,24 @@ describe('report-schema.json', () => {
         patched: '^1.0.0',
         shared: 'catalog:',
         missing: 'catalog:',
+        stuck: 'catalog:',
+        skipped: '^1.0.0',
         '@down/sdk': '^1.0.0',
       },
     })
     write('packages/bad/package.json', '{"name": "bad",}')
     write('node_modules/fine/package.json', { name: 'fine', version: '1.4.0' })
+    write('node_modules/stuck/package.json', { name: 'stuck', version: '1.5.0' })
 
     const scanned = await report()
     const noted = await report({ packages: ['fine'], changelog: true })
     const applied = await report({ apply: true, verify: 'npm test' })
-    expectValid(scanned)
-    expectValid(noted)
-    expectValid(applied)
+    write('dark/package.json', { name: 'dark-side', dependencies: { dark: '^1.0.0' } })
+    const dark = await report({ dir: join(root, 'dark') })
+    const reports = [scanned, noted, applied, dark]
+    for (const one of reports) expectValid(one)
 
-    const seen = new Set([scanned, noted, applied].flatMap(keysOf))
+    const seen = new Set(reports.flatMap(keysOf))
     const described = new Set(objectSchemas(schema).flatMap((o) => Object.keys(o.properties)))
     expect([...described].filter((key) => !seen.has(key))).toEqual([])
 
@@ -252,6 +275,8 @@ describe('report-schema.json', () => {
       patched: '^1.0.0',
       shared: 'catalog:',
       missing: 'catalog:',
+      stuck: 'catalog:',
+      skipped: '^1.0.0',
       '@down/sdk': '^1.5.0',
     })
     expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf-8')).toContain('shared: ^1.5.0')

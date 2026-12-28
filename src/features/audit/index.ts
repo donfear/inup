@@ -1,6 +1,7 @@
 export { type AuditBatch, BackgroundAuditTracker } from './background-audit'
-export { auditVulnerabilities } from './headless-audit'
+export { describeAdvisory, summarizeVulnerabilities, versionsInQuestion } from './headless-audit'
 export { describeHeldFixes, findHeldFix, type HeldFixNotice } from './held-fix'
+export { KnownAdvisories } from './known-advisories'
 export {
   type AuditFailure,
   type AuditPackageInput,
@@ -16,6 +17,7 @@ export {
   shouldDisplayVulnerabilityForDependency,
   showsVulnerability,
 } from './presenter'
+export { worstFirst } from './severity'
 export * from './types'
 export { upgradeClears } from './upgrade-clears'
 export { VulnerabilityAuditController } from './vulnerability-audit-controller'

@@ -258,7 +258,13 @@ export function buildPackageInfoSections(
       vulnerabilityRows.push(chalk.gray(` ... and ${state.vulnerability.count - 1} more`))
     }
 
-    const { heldFix } = state.vulnerability
+    const { heldFix, heldFixUnknown } = state.vulnerability
+    if (heldFixUnknown) {
+      const text = 'Could not check whether a version that the cooldown holds back fixes it.'
+      for (const line of wrapPlainText(text, warningContentWidth)) {
+        vulnerabilityRows.push(getThemeColor('warning')(line))
+      }
+    }
     if (heldFix) {
       const fixes =
         heldFix.clears < state.vulnerability.count ? `fixes ${heldFix.clears}` : 'fixes it'

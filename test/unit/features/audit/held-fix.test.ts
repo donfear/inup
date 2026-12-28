@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest'
-import { describeHeldFixes, findHeldFix } from '../../../../src/features/audit'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  describeHeldFixes,
+  fetchVulnerabilitiesPerVersion,
+  findHeldFix,
+  KnownAdvisories,
+} from '../../../../src/features/audit'
+import { advisoryEndpoint } from '../../../helpers/advisory-endpoint'
 
 const held = (version: string) => ({
   version,
@@ -10,6 +16,7 @@ const held = (version: string) => ({
 })
 /** Nothing on offer: every newer version is held. */
 const onHold = (...versions: string[]) => ({
+  name: 'vuln',
   rangeVersion: '^1.0.0',
   latestVersion: '1.0.0',
   hasRangeUpdate: false,
@@ -17,43 +24,72 @@ const onHold = (...versions: string[]) => ({
   heldUpgrades: versions.map(held),
 })
 
+/** The held fix of a package declared as ^1.0.0, after the registry was asked about every version. */
+async function heldFix(pkg: Parameters<typeof findHeldFix>[0], ...affected: string[]) {
+  const ranges = affected.map((range, i) => ({
+    ghsa: `G${i}`,
+    severity: 'high',
+    ranges: { [i]: range },
+  }))
+  vi.stubGlobal('fetch', advisoryEndpoint({ vuln: ranges }).fetch)
+  const declared = [{ name: 'vuln', version: '^1.0.0' }]
+  const known = new KnownAdvisories(declared, await fetchVulnerabilitiesPerVersion(declared))
+  const versions = (pkg.heldUpgrades ?? []).map(({ version }) => version)
+  await known.ask([{ name: 'vuln', versions: [pkg.rangeVersion, pkg.latestVersion, ...versions] }])
+  return findHeldFix(pkg, known.of('vuln', '^1.0.0') ?? [], known)
+}
+
 describe('findHeldFix', () => {
-  it('is the lowest held version that clears the advisories', () => {
-    expect(findHeldFix(onHold('1.0.1', '1.0.2', '2.0.0'), ['<1.0.2'])).toEqual({
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('is the lowest held version that clears the advisories', async () => {
+    expect(await heldFix(onHold('1.0.1', '1.0.2', '2.0.0'), '<1.0.2')).toEqual({
       ...held('1.0.2'),
       clears: 1,
     })
   })
 
-  it('is undefined when nothing is held, or no held version clears anything', () => {
-    expect(findHeldFix({ ...onHold(), heldUpgrades: undefined }, ['<1.0.1'])).toBeUndefined()
-    expect(findHeldFix(onHold('1.0.1'), ['<=1.9.9'])).toBeUndefined()
-    // A range nobody can read never counts as fixed.
-    expect(findHeldFix(onHold('1.0.1'), ['not a range'])).toBeUndefined()
+  it('is undefined when nothing is held, or no held version clears anything', async () => {
+    expect(await heldFix({ ...onHold(), heldUpgrades: undefined }, '<1.0.1')).toBeUndefined()
+    expect(await heldFix(onHold('1.0.1'), '<=1.9.9')).toBeUndefined()
   })
 
-  it('counts a fix for one advisory of two, and prefers a version that clears both', () => {
+  it('counts a fix for one advisory of two, and prefers a version that clears both', async () => {
     // The critical one must not go unmentioned because of one that has no fix at all.
-    expect(findHeldFix(onHold('1.0.1'), ['<1.0.1', '<=1.9.9'])).toMatchObject({
+    expect(await heldFix(onHold('1.0.1'), '<1.0.1', '<=1.9.9')).toMatchObject({
       version: '1.0.1',
       clears: 1,
     })
-    expect(findHeldFix(onHold('1.0.1', '1.0.2'), ['<1.0.1', '<1.0.2'])).toMatchObject({
+    expect(await heldFix(onHold('1.0.1', '1.0.2'), '<1.0.1', '<1.0.2')).toMatchObject({
       version: '1.0.2',
       clears: 2,
     })
   })
 
-  it('stays out of it when an upgrade on offer already fixes the same', () => {
+  it('stays out of it when an upgrade on offer already fixes the same', async () => {
     const inRange = { ...onHold('1.0.2'), rangeVersion: '1.0.1', hasRangeUpdate: true }
-    expect(findHeldFix(inRange, ['<1.0.1'])).toBeUndefined()
+    expect(await heldFix(inRange, '<1.0.1')).toBeUndefined()
     const older = { ...onHold('3.0.0'), latestVersion: '2.0.0', hasMajorUpdate: true }
-    expect(findHeldFix(older, ['<2.0.0'])).toBeUndefined()
+    expect(await heldFix(older, '<2.0.0')).toBeUndefined()
   })
 
-  it('names the held fix in the range when only a newer major on offer has it', () => {
+  it('names the held fix in the range when only a newer major on offer has it', async () => {
     const backport = { ...onHold('1.0.1'), latestVersion: '2.0.0', hasMajorUpdate: true }
-    expect(findHeldFix(backport, ['<1.0.1'])).toMatchObject({ version: '1.0.1' })
+    expect(await heldFix(backport, '<1.0.1')).toMatchObject({ version: '1.0.1' })
+  })
+
+  it('is no version that trades one vulnerability for another', async () => {
+    expect(await heldFix(onHold('1.0.1'), '<1.0.1', '>=1.0.1 <1.0.2')).toBeUndefined()
+    expect(await heldFix(onHold('1.0.1', '1.0.2'), '<1.0.1', '>=1.0.1 <1.0.2')).toMatchObject({
+      version: '1.0.2',
+      clears: 1,
+    })
+  })
+
+  it('is no version that the registry was not asked about', () => {
+    const advisory = { id: 1, title: 'A', severity: 'high' as const, url: 'u' }
+    const open = [{ ...advisory, vulnerable_versions: '<1.0.1' }]
+    expect(findHeldFix(onHold('1.0.1'), open, new KnownAdvisories())).toBeUndefined()
   })
 })
 

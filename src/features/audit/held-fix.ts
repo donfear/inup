@@ -1,10 +1,13 @@
 import * as semver from 'semver'
 import { formatAge } from '../../shared/duration'
 import type { HeldFix, HeldUpgrade, VulnerabilitySeverity } from '../../shared/types'
+import type { KnownAdvisories } from './known-advisories'
 import { upgradeClears } from './upgrade-clears'
+import type { VulnerabilityInfo } from './vulnerability-checker'
 
 /** What is on offer for a package, and what the release-age cooldown holds back. */
 interface Upgrades {
+  name: string
   rangeVersion: string
   latestVersion: string
   hasRangeUpdate: boolean
@@ -13,23 +16,33 @@ interface Upgrades {
 }
 
 /**
- * The held version that fixes what nothing on offer fixes: of those that clear the most advisories
- * the lowest, which changes the least. `vulnerableRanges` has the affected range of each advisory.
- * One that clears only some still counts, or a critical hole with a fix would go unmentioned
- * because of a lesser one without.
+ * The held version that fixes what nothing on offer fixes: of those with the fewest advisories the
+ * lowest, which changes the least. `open` are the advisories to fix. One that clears only some of
+ * them still counts, or a critical hole with a fix would go unmentioned because of a lesser one
+ * without. Versions that `known` has nothing about are left out.
  */
-export function findHeldFix(pkg: Upgrades, vulnerableRanges: string[]): HeldFix | undefined {
+export function findHeldFix(
+  pkg: Upgrades,
+  open: VulnerabilityInfo[],
+  known: KnownAdvisories
+): HeldFix | undefined {
+  const clears = (version: string, { vulnerable_versions }: VulnerabilityInfo) =>
+    known.of(pkg.name, version) !== undefined && upgradeClears(version, vulnerable_versions)
+
   let best: HeldFix | undefined
   for (const held of pkg.heldUpgrades ?? []) {
-    const cleared = vulnerableRanges.filter((range) => upgradeClears(held.version, range))
-    const fixesMore = cleared.some((range) => {
-      if (pkg.hasRangeUpdate && upgradeClears(pkg.rangeVersion, range)) return false
+    const left = known.of(pkg.name, held.version)
+    if (!left) continue
+    const fixesMore = open.some((advisory) => {
+      if (!clears(held.version, advisory)) return false
+      if (pkg.hasRangeUpdate && clears(pkg.rangeVersion, advisory)) return false
       // A newer major that has the fix too is no reason to hide one in the declared range.
       const latestComesFirst = pkg.hasMajorUpdate && semver.lt(pkg.latestVersion, held.version)
-      return !(latestComesFirst && upgradeClears(pkg.latestVersion, range))
+      return !(latestComesFirst && clears(pkg.latestVersion, advisory))
     })
-    if (fixesMore && cleared.length > (best?.clears ?? 0))
-      best = { ...held, clears: cleared.length }
+    // It may have a hole of its own.
+    const cleared = open.length - left.length
+    if (fixesMore && cleared > (best?.clears ?? 0)) best = { ...held, clears: cleared }
   }
   return best
 }

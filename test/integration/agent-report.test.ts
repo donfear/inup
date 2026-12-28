@@ -22,6 +22,7 @@ vi.mock('child_process', async (importOriginal) => {
 })
 
 import { program } from '../../src/cli'
+import { advisoryEndpoint } from '../helpers/advisory-endpoint'
 
 describe('inup --agent', () => {
   let root: string
@@ -121,20 +122,14 @@ describe('inup --agent', () => {
   /** Every zod below 1.4.0 has a known hole. */
   const stubHole = () => {
     const github = globalThis.fetch
-    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-      if (!String(url).endsWith('/security/advisories/bulk')) return github(url, init)
-      const url1 = 'https://github.com/advisories/GHSA-1'
-      const hole = {
-        id: 1,
-        title: 'Hole',
-        severity: 'high',
-        url: url1,
-        vulnerable_versions: '<1.4.0',
-      }
-      // The registry answers for the versions it is asked about.
-      const [version] = JSON.parse(String(init?.body)).zod
-      return Response.json(version < '1.4.0' ? { zod: [hole] } : {})
+    const registry = advisoryEndpoint({
+      zod: [{ ghsa: 'GHSA-1', severity: 'high', ranges: { 1: '<1.4.0' } }],
     })
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
+      String(url).endsWith('/security/advisories/bulk')
+        ? registry.fetch(url, init)
+        : github(url, init)
+    )
   }
 
   it('tells a hole in the declared range from one in the installed version', async () => {
@@ -145,7 +140,9 @@ describe('inup --agent', () => {
     )
     install('1.2.0')
     const affected = await inup('zod', '--agent', '--audit')
-    expect(affected).toContain('- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory\n')
+    expect(affected).toContain(
+      '- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory, the installed 1.2.0 is affected too\n'
+    )
     expect(affected).toContain('- installed 1.2.0, declared in package.json')
   }, 20_000)
 
@@ -163,7 +160,7 @@ describe('inup --agent', () => {
     }
     const look = async () => {
       const lines = (await inup('zod', '--agent', '--audit')).split('\n')
-      const { outdated } = JSON.parse(await inup('zod', '--json'))
+      const { outdated } = JSON.parse(await inup('zod', '--json', '--audit'))
       const entry = outdated.find((found: { catalog?: string }) => found.catalog)
       return {
         line: lines.find((line) => line.startsWith('- zod 1.0.0')),
@@ -187,7 +184,10 @@ describe('inup --agent', () => {
 
     it('reports what the packages that use it have, not the copy of the root', async () => {
       install('1.0.0', 'packages/web')
-      expect(await look()).toEqual({ line: HOLE, installed: '1.0.0' })
+      expect(await look()).toEqual({
+        line: `${HOLE}, the installed 1.0.0 is affected too`,
+        installed: '1.0.0',
+      })
     }, 20_000)
 
     it('calls it safe only when every package that uses it has a safe version', async () => {
@@ -211,7 +211,7 @@ describe('inup --agent', () => {
         install('1.5.0', 'packages/web')
         return { status: 0 }
       })
-      const { outdated } = JSON.parse(await inup('zod', '--apply', '--json'))
+      const { outdated } = JSON.parse(await inup('zod', '--apply', '--json', '--audit'))
       expect(outdated).toContainEqual(
         expect.objectContaining({ catalog: 'default', applied: '1.5.0', installed: '1.5.0' })
       )
@@ -236,11 +236,12 @@ describe('inup --agent', () => {
       install('1.5.0')
       return { status: 0 }
     })
-    const { outdated } = JSON.parse(await inup('zod', '--apply', '--json'))
-    expect(outdated.map((entry: { installed?: string }) => entry.installed)).toEqual([
-      '1.5.0',
-      '1.5.0',
-    ])
+    const { outdated } = JSON.parse(await inup('zod', '--apply', '--json', '--audit'))
+    const [own, web] = outdated
+    expect(web).toMatchObject({ current: '1.0.0', installed: '1.5.0' })
+    // Looked up where there is something to say on it.
+    expect(own).toMatchObject({ current: '^1.4.0', applied: '^1.5.0' })
+    expect(own).not.toHaveProperty('installed')
   }, 20_000)
 
   it('knows nothing of an install in the folder that a project happens to be in', async () => {
@@ -253,7 +254,8 @@ describe('inup --agent', () => {
     const report = await inup('--agent', '--audit')
     expect(report).toContain('- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory\n')
     expect(report).not.toContain('not affected')
-    const { outdated } = JSON.parse(await inup('--json'))
+    const { outdated } = JSON.parse(await inup('--json', '--audit'))
+    expect(outdated[0]).toMatchObject({ name: 'zod', vulnerability: { count: 1 } })
     expect(outdated[0]).not.toHaveProperty('installed')
 
     root = join(root, '..')

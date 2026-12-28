@@ -60,6 +60,8 @@ const command = (text: string) => codeSpan(visibleText(text).replace(/\s+/g, ' '
 const FIELDS: Record<string, (text: string, root: string) => string | undefined> = {
   name: identity,
   only: identity,
+  packages: identity,
+  ignored: identity,
   catalog: identity,
   heldByPatch: identity,
   packageJsonPath: (path, root) => identity(relative(root, path).replaceAll('\\', '/')),

@@ -8,8 +8,11 @@
     "summary",
     "outdated",
     "heldByCooldown",
+    "vulnerableWithoutUpdate",
     "failed",
-    "unreadable"
+    "unaudited",
+    "unreadable",
+    "ignored"
   ],
   "properties": {
     "schemaVersion": {
@@ -53,7 +56,7 @@
             "null"
           ],
           "minimum": 0,
-          "description": "Of the outdated and the held-back packages, how many have a known advisory. null when nothing was checked: with --no-audit, or when none of them could be audited."
+          "description": "Of the scanned, how many have a known advisory, with an update or without one: the entries of `outdated` with a `vulnerability`, and all of `vulnerableWithoutUpdate`. null when nothing was checked: with --no-audit, or when no registry answered."
         },
         "heldFixes": {
           "type": [
@@ -66,7 +69,7 @@
         "auditFailed": {
           "type": "integer",
           "minimum": 0,
-          "description": "Unique outdated or held-back packages whose registry did not answer the advisory request."
+          "description": "Unique packages whose registry did not answer the advisory request. `unaudited` names them."
         },
         "heldByCooldown": {
           "type": "integer",
@@ -104,11 +107,51 @@
         "$ref": "#/definitions/cooldownHoldEntry"
       }
     },
+    "vulnerableWithoutUpdate": {
+      "type": "array",
+      "description": "The packages with a known vulnerability that are not in `outdated`, because there is nothing to upgrade to. One entry per file that declares the package. Not a reason for --check to exit 1, unless the release-age cooldown holds the fix back.",
+      "items": {
+        "$ref": "#/definitions/vulnerableWithoutUpdateEntry"
+      }
+    },
     "failed": {
       "type": "array",
       "description": "Dependencies whose registry lookup failed: nothing is known about their updates.",
       "items": {
         "$ref": "#/definitions/failedLookup"
+      }
+    },
+    "unaudited": {
+      "type": "array",
+      "description": "The registries that did not answer the advisory request: whether their packages have known vulnerabilities is unknown. Empty with --no-audit, where nobody was asked.",
+      "items": {
+        "type": "object",
+        "description": "One registry.",
+        "required": [
+          "registry",
+          "reason",
+          "packages"
+        ],
+        "properties": {
+          "registry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its address. null when the npm config names no usable registry for the packages, or when the audit broke before any was asked."
+          },
+          "reason": {
+            "type": "string",
+            "description": "What went wrong."
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of its packages."
+          }
+        }
       }
     },
     "unreadable": {
@@ -132,6 +175,13 @@
           }
         }
       }
+    },
+    "ignored": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The declared packages that the ignore list leaves out, by name: neither their updates nor their vulnerabilities were looked up."
     },
     "cooldown": {
       "type": "object",
@@ -286,7 +336,10 @@
         },
         "installed": {
           "type": "string",
-          "description": "The version in node_modules for this manifest when the run ended. For a catalog entry, the version that every scanned package.json using it has. Absent when that can't be told: it isn't installed, not everywhere the same, or Yarn Plug'n'Play is used. Never taken from outside of the project's own root."
+          "description": "The version in node_modules for this manifest when the run ended. Only for vulnerable packages. For a catalog entry, the version that every scanned package.json using it has. Absent when that can't be told: it isn't installed, not everywhere the same, or Yarn Plug'n'Play is used. Never taken from outside of the project's own root."
+        },
+        "advisoriesByVersion": {
+          "$ref": "#/definitions/advisoriesByVersion"
         },
         "majorIgnored": {
           "const": true,
@@ -308,40 +361,7 @@
           "description": "The advisory request for this package failed, so a missing `vulnerability` means unknown, not clean."
         },
         "heldByCooldown": {
-          "type": "object",
-          "description": "A newer version the release-age cooldown withheld.",
-          "required": [
-            "version",
-            "publishedAt",
-            "ageMinutes",
-            "eligibleInMinutes",
-            "count"
-          ],
-          "properties": {
-            "version": {
-              "type": "string",
-              "description": "The newest version withheld."
-            },
-            "publishedAt": {
-              "type": "string",
-              "description": "When it was published (ISO 8601)."
-            },
-            "ageMinutes": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "How old it was when the scan ran."
-            },
-            "eligibleInMinutes": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "Minutes until it clears the cooldown, as of the scan."
-            },
-            "count": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "How many versions were withheld in total."
-            }
-          }
+          "$ref": "#/definitions/cooldownHold"
         },
         "heldByPatch": {
           "type": "string",
@@ -430,6 +450,110 @@
         }
       }
     },
+    "vulnerableWithoutUpdateEntry": {
+      "type": "object",
+      "description": "A package with a known vulnerability and nothing to upgrade to, in one file.",
+      "required": [
+        "name",
+        "current",
+        "type",
+        "packageJsonPath",
+        "latest",
+        "reason",
+        "vulnerability"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Package name."
+        },
+        "current": {
+          "type": "string",
+          "description": "The specifier as declared, including its ^ or ~ prefix."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "dependencies",
+            "devDependencies",
+            "optionalDependencies",
+            "peerDependencies"
+          ],
+          "description": "The dependency section it is declared in."
+        },
+        "packageJsonPath": {
+          "type": "string",
+          "description": "Absolute path of the file the range is declared in: a package.json, or pnpm-workspace.yaml for catalog entries."
+        },
+        "catalog": {
+          "type": "string",
+          "description": "The pnpm catalog the range is defined in: \"default\" or a named catalog. Absent for ranges declared in a package.json."
+        },
+        "latest": {
+          "type": "string",
+          "description": "The newest version published. With a release-age cooldown, the newest one old enough. \"unknown\" when the registry lookup failed."
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "noFix",
+            "ignoreMajor",
+            "heldByCooldown",
+            "notChecked"
+          ],
+          "description": "Why there is no update that fixes it. noFix: no newer version does. ignoreMajor: `latest` fixes it, and the config file's ignoreMajor holds it back. heldByCooldown: `vulnerability.heldFix` does, and the release-age cooldown holds it back. notChecked: the registry did not answer."
+        },
+        "installed": {
+          "type": "string",
+          "description": "The version in node_modules, as in `outdated`."
+        },
+        "advisoriesByVersion": {
+          "$ref": "#/definitions/advisoriesByVersion"
+        },
+        "heldByCooldown": {
+          "$ref": "#/definitions/cooldownHold"
+        },
+        "vulnerability": {
+          "$ref": "#/definitions/vulnerability"
+        }
+      }
+    },
+    "cooldownHold": {
+      "type": "object",
+      "description": "A newer version the release-age cooldown withheld.",
+      "required": [
+        "version",
+        "publishedAt",
+        "ageMinutes",
+        "eligibleInMinutes",
+        "count"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "The newest version withheld."
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "When it was published (ISO 8601)."
+        },
+        "ageMinutes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How old it was when the scan ran."
+        },
+        "eligibleInMinutes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Minutes until it clears the cooldown, as of the scan."
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many versions were withheld in total."
+        }
+      }
+    },
     "failedLookup": {
       "type": "object",
       "description": "A dependency whose registry lookup failed.",
@@ -470,7 +594,7 @@
     },
     "vulnerability": {
       "type": "object",
-      "description": "Known advisories for the lowest version the declared range allows.",
+      "description": "Known advisories for the lowest version the declared range allows, and for the installed one.",
       "required": [
         "count",
         "highestSeverity",
@@ -497,15 +621,19 @@
         },
         "fixedByRange": {
           "type": "boolean",
-          "description": "true when upgrading to `range` clears every advisory."
+          "description": "true when `range` has no known advisory: neither one of these nor one of its own."
         },
         "fixedByLatest": {
           "type": "boolean",
-          "description": "true when upgrading to `latest` clears every advisory."
+          "description": "true when `latest` has no known advisory: neither one of these nor one of its own."
+        },
+        "fixUnknown": {
+          "const": true,
+          "description": "The registry did not answer about every newer version, so a false above may mean unknown."
         },
         "heldFix": {
           "type": "object",
-          "description": "A version the release-age cooldown holds back that fixes what no upgrade on offer does: of those that clear the most advisories, the lowest.",
+          "description": "A version the release-age cooldown holds back that fixes what no upgrade on offer does: of those with the fewest advisories, the lowest.",
           "required": [
             "version",
             "publishedAt",
@@ -540,7 +668,7 @@
             "clears": {
               "type": "integer",
               "minimum": 1,
-              "description": "How many of the advisories it fixes."
+              "description": "How many advisories fewer it has than the package now."
             }
           }
         },
@@ -584,16 +712,63 @@
               },
               "vulnerableVersions": {
                 "type": "string",
-                "description": "The affected range, as npm gives it."
+                "description": "The affected range, as npm gives it for the versions it was asked about. An advisory for several release lines has a range for each."
               },
               "fixedByRange": {
                 "type": "boolean",
-                "description": "true when `range` is outside the affected range."
+                "description": "true when the registry was asked about `range` and does not list it under this advisory."
               },
               "fixedByLatest": {
                 "type": "boolean",
-                "description": "true when `latest` is outside the affected range."
+                "description": "true when the registry was asked about `latest` and does not list it under this advisory."
               }
+            }
+          }
+        }
+      }
+    },
+    "advisoriesByVersion": {
+      "type": "object",
+      "description": "The known advisories of the installed version, `range`, `latest`, the written one and the held fix, by version. An empty list means that the registry was asked and knows of none; a version that is missing was not checked. Only for vulnerable packages, and not for those whose advisory request failed.",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "description": "One advisory.",
+          "required": [
+            "id",
+            "title",
+            "severity",
+            "url",
+            "vulnerableVersions"
+          ],
+          "properties": {
+            "id": {
+              "type": "integer",
+              "description": "npm advisory id."
+            },
+            "title": {
+              "type": "string",
+              "description": "Advisory title."
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "info",
+                "low",
+                "moderate",
+                "high",
+                "critical"
+              ],
+              "description": "Its severity."
+            },
+            "url": {
+              "type": "string",
+              "description": "Link to the advisory."
+            },
+            "vulnerableVersions": {
+              "type": "string",
+              "description": "The affected range, as npm gives it for the versions it was asked about. An advisory for several release lines has a range for each."
             }
           }
         }
