@@ -464,7 +464,8 @@ describe('registry-config', () => {
 
     it('takes the npmrc of the npm beside Node.js when there is none in the PATH', () => {
       vi.stubEnv('PATH', undefined)
-      const npm = join(root, 'node', 'lib', 'node_modules', 'npm')
+      const lib = process.platform === 'win32' ? 'bin' : 'lib'
+      const npm = join(root, 'node', lib, 'node_modules', 'npm')
       mkdirSync(npm, { recursive: true })
       writeFileSync(join(npm, 'npmrc'), 'registry=https://builtin.example/\n')
 

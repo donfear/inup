@@ -1,5 +1,4 @@
 import { resolve } from 'node:path'
-import getAuthToken from 'registry-auth-token'
 import { NPM_REGISTRY_URL } from '../config'
 import type { PackageManager } from '../types'
 import {
@@ -180,6 +179,19 @@ function agreedRegistry(scope: string | undefined, { orders }: NpmConfig): Regis
   return first
 }
 
+/**
+ * registry-auth-token brings @pnpm/npm-conf, which sets HOME to the user's folder as the system knows
+ * it, as soon as it is loaded. On Windows a HOME that the user chose can be another folder. npm looks
+ * for the .npmrc there, and so does every program that inup starts, so HOME stays as it was.
+ */
+function loadAuthToken(): typeof import('registry-auth-token') {
+  const { HOME } = process.env
+  const getAuthToken = require('registry-auth-token')
+  if (HOME === undefined) delete process.env.HOME
+  else process.env.HOME = HOME
+  return getAuthToken
+}
+
 /** The settings that registry-auth-token looks for credentials in. */
 function credentialsFor(registry: URL, orders: NpmrcOrder[]): NpmrcOverride {
   const npmrc: NpmrcOverride = {}
@@ -214,7 +226,7 @@ function resolveTarget(scope: string | undefined, npmConfig: NpmConfig): Registr
 
   let authHeader: string | undefined
   const npmrc = credentialsFor(url, npmConfig.orders)
-  const auth = getAuthToken(url.href, { recursive: true, npmrc })
+  const auth = loadAuthToken()(url.href, { recursive: true, npmrc })
   // registry-auth-token stringifies an unset ${ENV_VAR} reference into the
   // literal "undefined". Sending `Bearer undefined` guarantees a 401 where an
   // anonymous request might succeed, so treat it as no credentials.

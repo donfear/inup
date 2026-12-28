@@ -39,8 +39,11 @@ function start(root: string, port: number, { dir = 'app', cwd = dir, env, packag
   const child = spawn(process.execPath, args, {
     cwd: join(root, cwd),
     env: {
-      ...process.env,
-      ...isolatedEnv(root),
+      // Without the variables that are not set: Windows doesn't tell NPM_CONFIG_X from npm_config_x,
+      // and Node.js would take the first of the two.
+      ...Object.fromEntries(
+        Object.entries({ ...process.env, ...isolatedEnv(root) }).filter(([, value]) => value)
+      ),
       // Caches and settings of inup itself.
       XDG_CACHE_HOME: root,
       XDG_CONFIG_HOME: root,
@@ -48,7 +51,6 @@ function start(root: string, port: number, { dir = 'app', cwd = dir, env, packag
       APPDATA: root,
       NO_COLOR: '1',
       TEST_PORT: String(port),
-      TEST_SHOW_ENV: '1',
       TEST_EXEC_PATH: join(root, 'node', 'bin', 'node'),
       ...Object.fromEntries(
         Object.entries(env ?? {}).map(([name, value]) => [name, value.replaceAll('<root>', root)])
@@ -78,12 +80,10 @@ for (const [group, rows] of Object.entries(ROWS)) {
         writeRow(root, row)
         const { code, stdout, stderr } = await start(root, registries.port, row)
 
-        const names = Object.keys({ ...process.env, ...isolatedEnv(root) })
-        const seen = `${root} ${names.filter((name) => /^(home|path|prefix|npm_config)/i.test(name))} ${stderr}`
         // Neither a crash, nor a connection to elsewhere, nor a warning of Node.js.
         expect(stderr).not.toMatch(/REFUSED|^\(node:|ExperimentalWarning/m)
         expect(code).toBe(0)
-        expect(askedNames(registries.requests), seen).toEqual(row.asked)
+        expect(askedNames(registries.requests)).toEqual(row.asked)
         expect(outcome(root, stdout, stderr.split('\n'))).toEqual(expectedOutcome(row))
       } finally {
         await registries.close()

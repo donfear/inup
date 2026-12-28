@@ -3,19 +3,17 @@
  *
  * Every HTTP request goes to the server of `recordRegistries` on TEST_PORT, whatever its host. A
  * connection to anywhere else is refused and said on stderr. TEST_EXEC_PATH is where the program
- * finds its Node.js, and so the npm beside it.
+ * finds its Node.js, and so the npm beside it. The system names another folder of the user than HOME, as
+ * it can on Windows.
  */
 const http = require('node:http')
 const https = require('node:https')
 const { Socket } = require('node:net')
+const os = require('node:os')
 
 const port = Number(process.env.TEST_PORT)
-if (process.env.TEST_SHOW_ENV) {
-  for (const [name, value] of Object.entries(process.env)) {
-    if (/^(home|path|prefix|userprofile|npm_config.*|test_.*)$/i.test(name)) console.error(`ENV ${name}=${value.slice(0, 160)}`)
-  }
-}
 process.execPath = process.env.TEST_EXEC_PATH || process.execPath
+os.homedir = () => __dirname
 
 const { request } = http
 const redirected = (protocol) => (options, callback) =>
