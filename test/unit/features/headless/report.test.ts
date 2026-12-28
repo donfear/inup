@@ -147,6 +147,11 @@ describe('renderPlainReport', () => {
     expect(text).toContain('[vuln: 2 high → fixed by latest only]')
     expect(text).toContain('[vuln: 2 high → not fixed by upgrade]')
     expect(text).toContain('3 with known vulnerabilities')
+
+    const unknown = new Map([[unfixed, vulnerability({ fixUnknown: true })]])
+    expect(renderPlainReport([unfixed], unknown)).toContain(
+      '[vuln: 2 high → not checked whether an upgrade fixes it]'
+    )
   })
 })
 
