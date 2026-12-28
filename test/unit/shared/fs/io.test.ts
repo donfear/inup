@@ -47,6 +47,11 @@ describe('replaceDependencyVersions', () => {
     expect(
       upgrade(`{${elsewhere}"dependencies":{"a":"1","nested":{"a":"1"}}}`, { a: '2' }).content
     ).toBe(`{${elsewhere}"dependencies":{"a":"2","nested":{"a":"1"}}}`)
+
+    const after = elsewhere.slice(0, -1)
+    expect(upgrade(`{"dependencies":{"a":"1"},${after}}`, { a: '2' }).content).toBe(
+      `{"dependencies":{"a":"2"},${after}}`
+    )
   })
 
   it('is not misled by brackets, quotes and backslashes inside strings', () => {

@@ -431,8 +431,17 @@ describe('renderInterface status line', () => {
       auditProgress: { completed: 5, total: 5, failed: 2, isRunning: false, hasData: true },
     })
 
-    expect(text).toContain('Audit failed')
+    expect(text).toContain('Audit failed for 2 of 5')
     expect(text).not.toContain('Audit 5/5')
+  })
+
+  it('does not count when the audit failed for everything', () => {
+    const text = renderPlain([baseState], {
+      auditProgress: { completed: 5, total: 5, failed: 5, isRunning: false, hasData: false },
+    })
+
+    expect(text).toContain('Audit failed')
+    expect(text).not.toContain('Audit failed for')
   })
 
   it('omits audit progress when nothing was audited', () => {
@@ -460,6 +469,37 @@ describe('renderInterface status line', () => {
     const text = renderPlain(visible, { totalPackagesBeforeFilter: 8, selectedCount: 3 })
 
     expect(text).toContain('3 selected (2 hidden)')
+  })
+
+  it.each([
+    [100, 'Showing 1-3 of 8 packages  Enter Confirm  3 selected  2 unavailable  Audit failed'],
+    [80, 'Showing 1-3 of 8 packages  3 selected  2 unavailable  Audit failed'],
+    [60, '1-3 of 8  3 selected  2 unavailable  Audit failed'],
+  ])(
+    'gives up the hint and then words, never a warning, at %i columns',
+    (terminalWidth, status) => {
+      const states = Array.from({ length: 8 }, (_, i) =>
+        makeSelectionState({ name: `pkg-${i}`, selectedOption: i < 3 ? 'range' : 'none' })
+      )
+      const text = renderPlain(states, {
+        terminalWidth,
+        maxVisibleItems: 3,
+        selectedCount: 3,
+        loadingProgress: { resolved: 10, total: 10, failed: 2, isLoading: false },
+        auditProgress: { total: 8, completed: 8, failed: 8, isRunning: false, hasData: true },
+      })
+      expect(text.split('\n')[3].trim()).toBe(status)
+    }
+  )
+
+  it('shortens the count of matches the same way', () => {
+    const text = renderPlain([makeSelectionState({ selectedOption: 'latest' })], {
+      terminalWidth: 50,
+      totalPackagesBeforeFilter: 8,
+      selectedCount: 12,
+      auditProgress: { total: 8, completed: 8, isRunning: false, hasData: true },
+    })
+    expect(text.split('\n')[3].trim()).toBe('all 1  12 selected (11 hidden)  Audit 8/8')
   })
 
   it('shows no count while nothing is selected', () => {

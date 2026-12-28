@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { clamp } from '../../../shared/math'
 import { themeNames, themes } from '../themes'
 import { renderModalFrame } from './layout'
 import type { ModalSection } from './types'
@@ -9,7 +10,16 @@ export function renderThemeSelectorModal(
   terminalWidth: number = 80,
   terminalHeight: number = 24
 ): string[] {
-  const themeRows = themeNames.map((themeName) => {
+  // Beside the themes: two borders, the title, the instructions, and a separator around each.
+  const visibleCount = clamp(terminalHeight - 6, 1, themeNames.length)
+  const firstVisible = clamp(
+    themeNames.indexOf(previewTheme) - Math.floor(visibleCount / 2),
+    0,
+    themeNames.length - visibleCount
+  )
+  const visibleThemes = themeNames.slice(firstVisible, firstVisible + visibleCount)
+
+  const themeRows = visibleThemes.map((themeName) => {
     const isSelected = themeName === previewTheme
     const isCurrent = themeName === currentTheme
     const themeObj = themes[themeName]

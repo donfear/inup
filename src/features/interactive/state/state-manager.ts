@@ -54,7 +54,7 @@ export class StateManager {
     terminalHeight: number = 24,
     persistedFilters?: Partial<PersistedFilters>
   ) {
-    const maxVisibleItems = Math.max(5, terminalHeight - this.headerLines - 2)
+    const maxVisibleItems = Math.max(1, terminalHeight - this.headerLines - 2)
 
     this.navigationManager = new NavigationManager(initialRow, maxVisibleItems)
     this.modalManager = new ModalManager()
@@ -439,7 +439,7 @@ export class StateManager {
 
   // Display and render state management
   updateTerminalHeight(newHeight: number): boolean {
-    const newMaxVisibleItems = Math.max(5, newHeight - this.headerLines - 2)
+    const newMaxVisibleItems = Math.max(1, newHeight - this.headerLines - 2)
 
     if (
       newHeight !== this.displayState.terminalHeight ||

@@ -344,6 +344,29 @@ describe('pnpm-catalogs', () => {
       expect(readFileSync(path, 'utf8')).toContain('react: ^18.3.1')
     })
 
+    // Half of an edit made while inup was running. The parser still finds `react` in all of them.
+    it.each([
+      ['a wrong indent', 'catalog:\n  react: ^18.0.0\n    lodash: ^4.17.0\n    vue: 3.0.0\n'],
+      ['a missing comma', 'catalog: { react: ^18.0.0 lodash: ^4.17.0, vue: 3.0.0 }\n'],
+      ['an open quote', 'catalog:\n  react: "^18.0.0\n  lodash: ^4.17.0\n'],
+    ])('refuses a file with %s, instead of losing entries', (_, raw) => {
+      const path = writeWorkspaceFile(raw)
+
+      expect(() =>
+        writeCatalogUpdates(path, [{ catalog: 'default', name: 'react', range: '^18.3.1' }])
+      ).toThrow('at line')
+      expect(readFileSync(path, 'utf8')).toBe(raw)
+    })
+
+    it('counts an entry without a version as gone', () => {
+      const raw = 'catalog:\n  react:\n  vue: ^3.0.0\n'
+      const path = writeWorkspaceFile(raw)
+      const react = { catalog: 'default', name: 'react', range: '^18.3.1' }
+
+      expect(writeCatalogUpdates(path, [react])).toEqual([react])
+      expect(readFileSync(path, 'utf8')).toBe(raw)
+    })
+
     it('does not touch the file when no entry is left to write', () => {
       const path = writeWorkspaceFile('packages: [a]\n')
       const before = statSync(path).ino

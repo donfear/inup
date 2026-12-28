@@ -176,6 +176,30 @@ describe.skipIf(!built && !required)('native transport parity', () => {
     expect(outcome).toMatchObject({ kind: 'transient', errorClass: 'timeout' })
   })
 
+  it('times out a body that stops halfway, and not one that keeps coming', async () => {
+    routes.set('/half', (res) => {
+      res.writeHead(200, { 'content-length': String(body.length) })
+      res.write(body.subarray(0, 10))
+    })
+    const half = await fetchPath('/half', { headersTimeoutMs: 150 })
+    expect(half).toMatchObject({ kind: 'transient', errorClass: 'timeout' })
+
+    routes.set('/trickle', (res) => {
+      res.writeHead(200)
+      const pieces = Array.from({ length: 10 }, (_, i) =>
+        body.subarray((i * body.length) / 10, ((i + 1) * body.length) / 10)
+      )
+      const timer = setInterval(() => {
+        res.write(pieces.shift())
+        if (pieces.length > 0) return
+        clearInterval(timer)
+        res.end()
+      }, 50)
+    })
+    const trickle = await fetchPath('/trickle', { headersTimeoutMs: 300 })
+    expect(trickle).toMatchObject({ kind: 'success' })
+  })
+
   it('reports a refused connection as transient', async () => {
     const closed = createServer()
     await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve))

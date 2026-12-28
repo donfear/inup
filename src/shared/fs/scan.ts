@@ -140,8 +140,9 @@ function shouldTraverse(
  * Whether a path (relative to `rootDir`, forward slashes) is excluded. `--exclude` patterns are
  * matched against that path; config patterns against the path from the config file, so
  * `^packages/legacy` means the same directory whether inup runs in the repo root or in
- * `packages/`. A config pattern that excludes `rootDir` itself is matched from `rootDir` instead:
- * running inup inside an excluded directory is asking for it to be scanned.
+ * `packages/`. A config pattern that excludes `rootDir` itself, or the package.json in it, is
+ * matched from `rootDir` instead: running inup inside an excluded directory is asking for it to be
+ * scanned.
  */
 function buildExcludeTest(
   rootDir: string,
@@ -155,7 +156,9 @@ function buildExcludeTest(
     const all = [...compile(patterns), ...fromConfig]
     return (path) => all.some((regex) => regex.test(path))
   }
-  const coversRoot = (regex: RegExp) => regex.test(rootPath) || regex.test(`${rootPath}/`)
+  // `^packages/legacy/.+` leaves nothing of the directory, but doesn't match its own path.
+  const coversRoot = (regex: RegExp) =>
+    regex.test(rootPath) || regex.test(`${rootPath}/package.json`)
   const fromRoot = [...compile(patterns), ...fromConfig.filter(coversRoot)]
   const fromConfigDir = fromConfig.filter((regex) => !coversRoot(regex))
   return (path) =>

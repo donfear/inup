@@ -126,6 +126,28 @@ export function cooldownWarningSection(report) {
   ]
 }
 
+/**
+ * A warning when a registry failed to answer the request for security advisories.
+ *
+ * Its packages have no advisories in the report, just like packages without known ones, so a
+ * reviewer has to be told which of the two it is.
+ */
+export function auditWarningSection(report) {
+  const names = [...new Set(report.outdated.filter((e) => e.auditFailed).map((e) => e.name))]
+  if (names.length === 0) return []
+  const shown = names
+    .slice(0, 5)
+    .map((name) => `\`${name}\``)
+    .join(', ')
+  const more = names.length > 5 ? ` and ${names.length - 5} more` : ''
+  return [
+    `> [!WARNING]`,
+    `> **${names.length}** package(s) could not be checked for known vulnerabilities, because the request to their registry failed: ${shown}${more}.`,
+    `> They may have some. The log of the workflow run has the reason.`,
+    '',
+  ]
+}
+
 export function heldSection(report) {
   const held = report.heldByCooldown ?? []
   if (held.length === 0) return []
@@ -220,15 +242,21 @@ export function render(report) {
 
   lines.push('## 📦 Dependency upgrades')
   lines.push('')
+  // null: nothing was checked, so there is no number to give.
+  const vulnerableNote =
+    summary.vulnerable === null
+      ? 'not checked for known vulnerabilities'
+      : `${outdated.filter((e) => e.vulnerability).length} with known vulnerabilities`
   const uniqueNote =
     outdated.length !== summary.outdated ? ` (${summary.outdated} across workspaces)` : ''
   lines.push(
     `Scanned **${summary.total}** packages — **${outdated.length}** unique upgrade(s)${uniqueNote} ` +
-      `(${majorOnly.length} with a major available, ${outdated.filter((e) => e.vulnerability).length} with known vulnerabilities).`
+      `(${majorOnly.length} with a major available, ${vulnerableNote}).`
   )
   lines.push('')
 
   lines.push(...cooldownWarningSection(report))
+  lines.push(...auditWarningSection(report))
 
   if (outdated.length === 0) {
     const held = heldSection(report)
@@ -267,7 +295,8 @@ export function render(report) {
   lines.push('|---|---|---|---|---|---|---|---|')
   for (const e of outdated) {
     const major = e.hasMajorUpdate ? '⚠️ yes' : '—'
-    const security = e.vulnerability ? vulnVerdict(e.vulnerability) : '—'
+    const unknown = e.auditFailed ? 'not checked' : '—'
+    const security = e.vulnerability ? vulnVerdict(e.vulnerability) : unknown
     const appliedCell = wasApplied(e) ? '✅' : '—'
     lines.push(
       `| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${escapeCell(applyVersionPrefix(e.current, e.range))} | ` +

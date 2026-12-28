@@ -28,7 +28,6 @@ The same contract as a JSON Schema: [`report-schema.json`](../../report-schema.j
   unreadable: UnreadableManifest[] // every package.json inup could not read
   cooldown?: {                    // present only when a cooldown was configured
     minimumReleaseAge: number     // the window in effect, in minutes
-    source: string                // where it was set: "--minimum-release-age", "the inup config file", or the package manager's file (e.g. "pnpm-workspace.yaml")
     publishTimesAvailable: boolean // false = the registry exposed no `time`; the cooldown did nothing
   }
   changelogs?: ReleaseHistory[]   // present only with --changelog

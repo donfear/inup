@@ -94,7 +94,8 @@ export async function collectDependenciesAsync(
   try {
     packageJson = JSON.parse(stripBom(await fsPromises.readFile(packageJsonPath, 'utf-8')))
   } catch (error) {
-    onUnreadable?.((error as Error).message)
+    // One line: the message may quote the file, line breaks included.
+    onUnreadable?.((error as Error).message.replace(/\s+/g, ' '))
     return []
   }
   // `null` and `[]` are valid JSON, but not a manifest.

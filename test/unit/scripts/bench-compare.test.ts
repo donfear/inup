@@ -292,13 +292,11 @@ describe.skipIf(process.platform === 'win32')('timePicker', () => {
     expect(seconds).toBeGreaterThanOrEqual(0.6)
   })
 
-  // The limit includes starting Python and the terminal, which takes seconds on a busy machine:
-  // too short a limit ends with "drew nothing" instead.
   it('fails a picker that never goes quiet', async () => {
     await expect(
-      start('while true; do printf x; sleep 0.05; done', { limitMs: 3000 })
+      start('while true; do printf x; sleep 0.05; done', { limitMs: 800 })
     ).rejects.toThrow('still busy')
-  }, 20_000)
+  })
 })
 
 describe('inspectFixture', () => {

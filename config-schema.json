@@ -41,13 +41,14 @@
     "minimumReleaseAge": {
       "type": "integer",
       "minimum": 0,
-      "description": "Supply-chain cooldown in minutes, the same name and unit pnpm uses: never offer a version published more recently than this. 10080 is 7 days. When it is not set, inup uses the cooldown set in your package manager's config, if any; 0 turns both off.",
+      "default": 0,
+      "description": "Supply-chain cooldown in minutes, the same name and unit pnpm uses: never offer a version published more recently than this. 0 turns it off. 10080 is 7 days.",
       "examples": [10080]
     },
     "minimumReleaseAgeExclude": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Packages exempt from minimumReleaseAge, typically your own, which you want immediately. Same pattern syntax as \"ignore\", plus versions (\"webpack@4.47.0 || 5.102.1\") and exceptions (\"!@myco/legacy\").",
+      "description": "Packages exempt from minimumReleaseAge, typically your own, which you want immediately. Same pattern syntax as \"ignore\".",
       "examples": [["@myco/*"]]
     },
     "showPeerDependencyVulnerabilities": {

@@ -2,7 +2,7 @@ import { dirname, relative } from 'node:path'
 import * as semver from 'semver'
 import { isPackageIgnored } from '../../shared/config'
 import { configManager } from '../../shared/config/user-config'
-import { applyReleaseAgeCooldown, releaseAgeExemption } from '../../shared/cooldown'
+import { applyReleaseAgeCooldown } from '../../shared/cooldown'
 import { debugLog } from '../../shared/debug-logger'
 import {
   collectDependenciesAsync,
@@ -64,6 +64,15 @@ interface PreparedDependencies {
   declaredVersions: Array<{ name: string; version: string }>
 }
 
+const MAX_LISTED = 5
+
+/** The lines of a warning's list: a few entries and a count, as there can be hundreds. */
+function listSome(entries: string[]): string {
+  const lines = entries.slice(0, MAX_LISTED).map((entry) => `   - ${entry}`)
+  if (entries.length > MAX_LISTED) lines.push(`   … and ${entries.length - MAX_LISTED} more`)
+  return lines.join('\n')
+}
+
 /** The fields a PackageInfo carries over from where the dependency is declared. */
 function declarationFields(
   dep: DependencyEntry,
@@ -95,7 +104,6 @@ export class PackageDetector {
   private maxDepth: number
   private minimumReleaseAge: number
   private minimumReleaseAgeExclude: string[]
-  private minimumReleaseAgeSource: string
 
   /** Pinned parallelism (flag / the config file); undefined lets the controller adapt. */
   private readonly concurrency?: number
@@ -123,7 +131,6 @@ export class PackageDetector {
     this.networkProfile = configManager.getNetworkProfile()
     this.minimumReleaseAge = options?.minimumReleaseAge ?? 0
     this.minimumReleaseAgeExclude = options?.minimumReleaseAgeExclude ?? []
-    this.minimumReleaseAgeSource = options?.minimumReleaseAgeSource ?? 'minimumReleaseAge'
     this.packageJsonPath = findPackageJson(this.cwd)
     if (this.packageJsonPath) {
       this.packageJson = readPackageJson(this.packageJsonPath)
@@ -628,14 +635,17 @@ export class PackageDetector {
     installed: semver.SemVer | null
   ): { data: PackageVersionData; held?: CooldownHold } {
     if (this.minimumReleaseAge <= 0) return { data: packageData }
-    const exemption = releaseAgeExemption(dep.name, this.minimumReleaseAgeExclude)
-    if (exemption === 'all') return { data: packageData }
+    if (
+      this.minimumReleaseAgeExclude.length > 0 &&
+      isPackageIgnored(dep.name, this.minimumReleaseAgeExclude)
+    ) {
+      return { data: packageData }
+    }
 
     const { data, held, withheldTotal } = applyReleaseAgeCooldown(packageData, {
       minimumReleaseAgeMinutes: this.minimumReleaseAge,
       installed,
       specifier: dep.version,
-      exemptRanges: exemption,
     })
     if (withheldTotal === 0) return { data }
 
@@ -682,13 +692,11 @@ export class PackageDetector {
    */
   public getCooldownDiagnostics(): {
     minimumReleaseAge: number
-    source: string
     publishTimesAvailable: boolean
   } | null {
     if (this.minimumReleaseAge <= 0) return null
     return {
       minimumReleaseAge: this.minimumReleaseAge,
-      source: this.minimumReleaseAgeSource,
       // No packages resolved at all (empty project, total fetch failure) is not evidence
       // the registry lacks publish times, so it is not reported as unsupported.
       publishTimesAvailable: this.cooldownPackagesResolved === 0 || this.cooldownPublishTimesSeen,
@@ -818,7 +826,7 @@ export class PackageDetector {
           `⚠️  Skipped ${list.length} package.json-bearing director${
             list.length === 1 ? 'y' : 'ies'
           } matching the default ignore list:\n` +
-          list.map((dir) => `   - ${dir}`).join('\n') +
+          listSome(list) +
           `\n   Add the directory name(s) to "scanDirs" in the config file to include them.`,
       },
     })
@@ -832,12 +840,12 @@ export class PackageDetector {
     if (this.unreadableManifests.length === 0) return
     const list = this.unreadableManifests.map(
       ({ packageJsonPath, reason }) =>
-        `   - ${relative(this.cwd, packageJsonPath).replaceAll('\\', '/')}: ${reason}`
+        `${relative(this.cwd, packageJsonPath).replaceAll('\\', '/')}: ${reason}`
     )
     onEvent({
       type: 'warning',
       payload: {
-        message: `⚠️  ${list.length} package.json file(s) could not be read, so their dependencies were not checked:\n${list.join('\n')}`,
+        message: `⚠️  ${list.length} package.json file(s) could not be read, so their dependencies were not checked:\n${listSome(list)}`,
       },
     })
   }
