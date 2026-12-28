@@ -44,13 +44,18 @@ export function longestBacktickRun(text: string): number {
   return (text.match(/`+/g) ?? []).reduce((longest, run) => Math.max(longest, run.length), 0)
 }
 
-// GitHub knows no code quotes of more than 80 backticks: around a run of 80 they would not be any,
-// and what follows it would be Markdown. Written out like this long before that.
+// GitHub knows no code quotes of more than 80 backticks, and no fence of more than 255: around text
+// with a run that long they would not be any, and what follows it would be Markdown.
 const LONG_BACKTICK_RUN = /`{10,}/g
+
+/** Writes long runs of backticks out, so that quotes can always be longer than what they quote. */
+export function writeOutLongRuns(text: string): string {
+  return text.replace(LONG_BACKTICK_RUN, (run) => '\\u{60}'.repeat(run.length))
+}
 
 /** One line of text as Markdown code, where nothing in it is a link, a tag or any other markup. */
 export function codeSpan(text: string): string {
-  const line = text.replace(LONG_BACKTICK_RUN, (run) => '\\u{60}'.repeat(run.length))
+  const line = writeOutLongRuns(text)
   const mark = '`'.repeat(longestBacktickRun(line) + 1)
   const space = /^`|`$/.test(line) ? ' ' : ''
   return mark + space + line + space + mark
