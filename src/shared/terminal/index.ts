@@ -4,6 +4,7 @@ export { isCI, isInteractiveTerminal } from './interactive'
 export { TerminalInput } from './terminal-input'
 export {
   getVisualLength,
+  singleLine,
   stripAnsi,
   stripControlCharacters,
   truncatePlainText,

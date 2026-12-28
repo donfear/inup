@@ -35,6 +35,12 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A `package.json` holding `null` or a list no longer stops the whole run.
 - Release notes of a package in a monorepo come from its own releases and its own changelog. The picker could show the notes another package in the repo published under the same version number.
 - An upgrade whose `package.json` or `pnpm-workspace.yaml` disappeared while inup ran is no longer counted in "Successfully upgraded".
+- The picker no longer crashes, losing your selection, when the details, help, theme or timings box is open in a terminal narrower than about 60 columns, or gets resized to that.
+- Boxes in the picker fit small windows: long lines wrap or are cut inside the border, and what doesn't fit scrolls. Before, the right border broke, the top of the screen scrolled away, and part of the package details or theme list couldn't be reached.
+- The picker draws each update at once. Closing the timings box (`!`) could leave a garbled header, boxes had patches in the wrong background color, and the last column of the list could go missing in xterm and Terminal.app.
+- Emoji in descriptions and release notes no longer push the border out or scroll the screen in terminals that show them wider, such as the one in VS Code.
+- In a narrow terminal the picker's status line gives up its key hint before the number of selected packages, failed lookups or the audit result.
+- Text from security advisories can't send escape codes to your terminal, and package text can't switch the direction in which a line is shown.
 - `exclude` patterns in the config file are matched from the config file's directory. When inup ran in a subdirectory of the repo, a pattern such as `^packages/legacy` matched nothing and the excluded packages were reported and upgraded.
 
 ## [1.9.1] - 2026-11-14
