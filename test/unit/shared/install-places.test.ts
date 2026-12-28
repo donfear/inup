@@ -218,6 +218,15 @@ const ROWS: Row[] = [
     },
   },
   {
+    name: 'a project in the nearest workspace only, when the one around that has no lockfile',
+    files: {
+      'package.json': members('**'),
+      'inner/pnpm-workspace.yaml': yaml('p/*'),
+      'inner/pnpm-lock.yaml': '',
+    },
+    installs: { 'inner/p/a': `${PNPM} in inner` },
+  },
+  {
     name: 'workspaces within workspaces, as each package manager has them',
     files: {
       ...Object.fromEntries(
