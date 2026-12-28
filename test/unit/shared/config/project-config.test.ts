@@ -39,6 +39,46 @@ describe('project-config', () => {
       expect(config.ignore).toEqual(['lodash', 'moment'])
     })
 
+    it('says so when a list is not one, instead of running as if it were not there', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      writeFileSync(
+        join(testDir, '.inuprc'),
+        JSON.stringify({ ignore: 'react', exclude: null, scanDirs: ['src'] })
+      )
+
+      expect(loadProjectConfig(testDir)).toEqual({ scanDirs: ['src'] })
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([
+        'Warning: ignoring invalid "ignore" in project config (expected a list such as ["react"], got "react")',
+        'Warning: ignoring invalid "exclude" in project config (expected a list such as ["react"], got null)',
+      ])
+      warn.mockRestore()
+    })
+
+    it('names what it leaves out of a list, and of the switches', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const config = {
+        ignore: ['react', ['vue', 'svelte'], { name: 'vite' }, null],
+        scanDirs: [1],
+        native: 'false',
+        showPeerDependencyVulnerabilities: null,
+        showOptionalDependencyVulnerabilities: true,
+      }
+      writeFileSync(join(testDir, '.inuprc'), JSON.stringify(config))
+
+      expect(loadProjectConfig(testDir)).toEqual({
+        ignore: ['react'],
+        scanDirs: [],
+        showOptionalDependencyVulnerabilities: true,
+      })
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([
+        'Warning: ignoring invalid entries of "ignore" in project config (expected strings such as "react", got ["vue","svelte"], {"name":"vite"}, null)',
+        'Warning: ignoring invalid entries of "scanDirs" in project config (expected strings such as "react", got 1)',
+        'Warning: ignoring invalid "showPeerDependencyVulnerabilities" in project config (expected true or false, got null)',
+        'Warning: ignoring invalid "native" in project config (expected true or false, got "false")',
+      ])
+      warn.mockRestore()
+    })
+
     it('drops a non-array ignore field', () => {
       writeFileSync(join(testDir, '.inuprc'), JSON.stringify({ ignore: 'react' }))
 

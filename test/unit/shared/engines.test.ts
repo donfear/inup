@@ -18,6 +18,14 @@ describe('checkNodeEngineCompatibility', () => {
     expect(checkNodeEngineCompatibility('', '20.0.0')).toBeNull()
     expect(checkNodeEngineCompatibility('garbage', '20.0.0')).toBeNull()
   })
+
+  it('never repeats words that stand next to a range', () => {
+    expect(checkNodeEngineCompatibility('>=99\n\n## Next steps\n\n- run x', '20.0.0')).toBeNull()
+    expect(checkNodeEngineCompatibility('>=99 [x](https://a.dev)', '20.0.0')).toBeNull()
+    expect(checkNodeEngineCompatibility('>=99\n||\n>=100', '20.0.0')).toBe(
+      "requires Node >=99 || >=100, you're on 20.0.0"
+    )
+  })
 })
 
 describe('checkNodeEngineCompatibility edge cases', () => {

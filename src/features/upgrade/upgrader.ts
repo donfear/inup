@@ -10,12 +10,7 @@ import { type InstallPlace, InstallPlaces } from '../../shared/install-places'
 import { listNames } from '../../shared/list-names'
 import { lockFilesOf } from '../../shared/package-manager'
 import { writeCatalogUpdates } from '../../shared/pnpm-catalogs'
-import type {
-  DependencyType,
-  PackageManager,
-  PackageManagerInfo,
-  PackageUpgradeChoice,
-} from '../../shared/types'
+import type { DependencyType, PackageManagerInfo, PackageUpgradeChoice } from '../../shared/types'
 
 /** A choice known to target a pnpm catalog entry (its `catalog` is always set). */
 type CatalogUpgradeChoice = PackageUpgradeChoice & { catalog: string }
@@ -30,8 +25,8 @@ export interface PackageUpgraderOptions {
   quiet?: boolean
   /** `inup -g`: install the chosen versions globally instead of writing a package.json. */
   global?: boolean
-  /** The one given with `--package-manager`: it is used in every project, whatever its lockfile. */
-  forcedPackageManager?: PackageManager
+  /** The ones the scan went by. */
+  places?: InstallPlaces
   /** The folder inup is started in, or the one that `--dir` names. */
   cwd?: string
 }
@@ -50,24 +45,25 @@ export class PackageUpgrader {
   constructor(packageManager: PackageManagerInfo, options?: PackageUpgraderOptions) {
     this.packageManager = packageManager
     this.cwd = options?.cwd ?? process.cwd()
-    this.places = new InstallPlaces(packageManager, {
-      cwd: this.cwd,
-      forAll: options?.forcedPackageManager !== undefined,
-    })
+    this.places = options?.places ?? new InstallPlaces(packageManager, { cwd: this.cwd })
     this.quiet = options?.quiet ?? false
     this.global = options?.global ?? false
     this.log = this.quiet ? (msg) => console.error(msg) : (msg) => console.log(msg)
   }
 
-  public async upgradePackages(choices: PackageUpgradeChoice[]): Promise<void> {
+  /**
+   * Write the choices and install. Returns the ones that were written: a file or catalog entry
+   * that is gone by now is skipped with a warning.
+   */
+  public async upgradePackages(choices: PackageUpgradeChoice[]): Promise<PackageUpgradeChoice[]> {
     if (choices.length === 0) {
       this.log(chalk.yellow('No packages to upgrade.'))
-      return
+      return []
     }
 
     if (this.global) {
       await this.installGlobally(choices)
-      return
+      return choices
     }
 
     // Catalog entries live in pnpm-workspace.yaml, not a package.json — they
@@ -98,9 +94,12 @@ export class PackageUpgrader {
     await this.runInstall(choices)
 
     // Count unique packages upgraded
-    const upgraded = new Set(choices.filter((c) => !skipped.has(c)).map((c) => c.name))
-    if (upgraded.size === 0) return
-    this.log(chalk.green(`\n✅ Successfully upgraded ${upgraded.size} package(s)!`))
+    const written = choices.filter((choice) => !skipped.has(choice))
+    const upgraded = new Set(written.map((choice) => choice.name)).size
+    if (upgraded > 0) {
+      this.log(chalk.green(`\n✅ Successfully upgraded ${upgraded} package(s)!`))
+    }
+    return written
   }
 
   /**
@@ -257,7 +256,7 @@ export class PackageUpgrader {
   /**
    * Apply catalog upgrades by rewriting the referenced ranges inside
    * pnpm-workspace.yaml (comment- and format-preserving). One write per file. Returns the
-   * choices whose entry is no longer in the file, which were not written.
+   * choices that were not written, because the file or their entry in it is gone.
    */
   private async upgradeCatalogChoices(
     choices: CatalogUpgradeChoice[]

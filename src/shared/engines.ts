@@ -1,4 +1,5 @@
 import * as semver from 'semver'
+import { cleanRange } from './versions'
 
 /**
  * Check whether the running Node version satisfies a package's declared
@@ -16,7 +17,7 @@ export function checkNodeEngineCompatibility(
     return null
   }
 
-  const range = semver.validRange(requiredRange, { loose: true })
+  const range = cleanRange(requiredRange)
   if (!range) {
     return null
   }
@@ -30,5 +31,5 @@ export function checkNodeEngineCompatibility(
     return null
   }
 
-  return `requires Node ${requiredRange}, you're on ${current.version}`
+  return `requires Node ${range}, you're on ${current.version}`
 }

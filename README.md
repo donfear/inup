@@ -99,6 +99,17 @@ npx inup --verify "npm test"
 
 After you upgrade, inup runs your tests. If they fail, it puts everything back and tries one package at a time, so you keep every upgrade that passes and nothing that breaks. Add `"verify": "npm test"` to [the config file](docs/guide/configuration.md#verify) to check every upgrade, in the picker, with `--apply` and in the GitHub Action.
 
+## Let your AI agent do it
+
+Coding agents guess version numbers and miss workspaces. Give yours inup instead:
+
+```bash
+npx skills add donfear/inup                         # Cursor, Codex, Copilot, Gemini CLI and more
+/plugin install inup --marketplace donfear/inup     # in Claude Code
+```
+
+Then ask: "Fix the vulnerable packages" or "Move us to Vite 8". The agent runs `inup --agent`, a report made for it: one line per package however big the monorepo, vulnerable ones first, with the commands to run next. `--changelog` adds the release notes it needs before a breaking update. [How it works](docs/guide/agents.md)
+
 <!-- BENCHMARK:START -->
 ## Speed
 
@@ -212,7 +223,7 @@ jobs:
 
 In your repo's **Settings → Actions → General → Workflow permissions**, enable **Allow GitHub Actions to create and approve pull requests**.
 
-`minor` stays within existing version ranges, following each range's operator: `^0.2.3` stays on `0.2.x` and `~1.2.3` on `1.2.x` ([full rule](docs/guide/ci.md#--apply)). Use `patch` for patch updates only, or `latest` to include major upgrades.
+`minor` stays within existing version ranges, following each range's operator: `^0.2.3` stays on `0.2.x` and `~1.2.3` on `1.2.x`. An exact version moves as far as `^` would, and stays exact ([full rule](docs/guide/ci.md#--apply)). Use `patch` for patch updates only, or `latest` to include major upgrades.
 
 If you need the PR to trigger CI, pass a personal access token through the action's `token` input. See the [Action guide](docs/guide/github-action.md) for all inputs and outputs.
 
@@ -236,6 +247,7 @@ To turn it off for a project, add `"native": false` to [the config file](docs/gu
 ```bash
 npx inup --check  # Exit 1 if updates exist; don't change files
 npx inup --json   # Print a JSON report; don't change files
+npx inup --agent  # Print a short report for an AI agent; don't change files
 npx inup --apply  # Apply in-range updates and run install
 npx inup --apply --verify "npm test"  # Keep only the upgrades your tests pass with
 ```
@@ -252,7 +264,7 @@ No telemetry or tracking. inup contacts your package registry for metadata and s
 <summary>Tests and coverage</summary>
 
 <!-- TEST-BADGES:START -->
-[![Tests](https://img.shields.io/badge/tests-3243_passing-brightgreen?style=for-the-badge&logo=vitest&logoColor=white)](https://github.com/donfear/inup/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/tests-3964_passing-brightgreen?style=for-the-badge&logo=vitest&logoColor=white)](https://github.com/donfear/inup/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen?style=for-the-badge)](https://github.com/donfear/inup/actions/workflows/ci.yml)
 <!-- TEST-BADGES:END -->
 

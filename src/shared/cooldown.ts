@@ -184,7 +184,7 @@ export interface CooldownContext {
   specifier: string
   /** Semver ranges of versions exempt from the policy (see `releaseAgeExemption`). */
   exemptRanges?: readonly string[]
-  /** Versions beyond the declared range that the config rules out (ignoreMajor): not a hold. */
+  /** Versions the config rules out (ignoreMajor), even where the range has them: not a hold. */
   neverOffered?: (version: string) => boolean
   /** Injected for determinism in tests. */
   now?: number
@@ -197,6 +197,8 @@ export interface CooldownDecision {
   held?: CooldownHold
   /** Every version `held` counts, the lowest first. */
   heldUpgrades?: HeldVersion[]
+  /** The withheld versions that `neverOffered` rules out as well, the lowest first. */
+  heldMajors?: HeldVersion[]
   /** The installed version, when it is itself inside the window. */
   installed?: HeldVersion
   /** Versions withheld across BOTH channels — the gate's own count, for diagnostics. */
@@ -270,7 +272,10 @@ export function applyReleaseAgeCooldown(
 
   // What the range column would offer now, and what it would offer without the cooldown.
   const rangeTarget = (versions: string[], prereleases?: string[]) =>
-    findRangeTargetVersion(specifier, buildRangeCandidates(installed, versions, prereleases))
+    findRangeTargetVersion(
+      specifier,
+      buildRangeCandidates(installed, versions, prereleases).filter((one) => !neverOffered(one))
+    )
   const rangeOffer = rangeTarget(stable.eligible, prerelease?.eligible)
   const rangeWithoutCooldown = rangeTarget(parsed.allVersions, parsed.prereleaseVersions)
 
@@ -299,6 +304,11 @@ export function applyReleaseAgeCooldown(
       return (floor === undefined || semver.gt(version, floor)) && !neverOffered(version)
     })
     .sort((a, b) => semver.rcompare(a.version, b.version))
+  // Waiting doesn't bring these. But one may be the only fix of a vulnerability, and then a report
+  // that has never heard of it would say that there is none.
+  const ruledOut = reachable
+    .filter(({ version }) => neverOffered(version))
+    .sort((a, b) => semver.compare(a.version, b.version))
 
   const freshInstalled = [...stable.withheld, ...withheldPrerelease].find(
     ({ version }) => version === installed?.version
@@ -317,6 +327,7 @@ export function applyReleaseAgeCooldown(
     heldUpgrades: reportable
       .map((entry) => describeHeldVersion(entry, now, minimumReleaseAgeMinutes))
       .reverse(),
+    heldMajors: ruledOut.map((entry) => describeHeldVersion(entry, now, minimumReleaseAgeMinutes)),
     installed: freshInstalled && describeHeldVersion(freshInstalled, now, minimumReleaseAgeMinutes),
     withheldTotal,
   }

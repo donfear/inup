@@ -32,6 +32,7 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 
 import { PackageUpgrader } from '../../../../src/features/upgrade/upgrader'
+import { InstallPlaces } from '../../../../src/shared/install-places'
 import type { PackageManagerInfo, PackageUpgradeChoice } from '../../../../src/shared/types'
 import { diskFull } from '../../../helpers/disk-full'
 
@@ -63,7 +64,7 @@ describe('PackageUpgrader', () => {
   it('prints "No packages to upgrade" and returns when choices is empty', async () => {
     const upgrader = new PackageUpgrader(makePackageManager())
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
-    await upgrader.upgradePackages([])
+    expect(await upgrader.upgradePackages([])).toEqual([])
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('No packages to upgrade'))
     logSpy.mockRestore()
   })
@@ -74,7 +75,7 @@ describe('PackageUpgrader', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
-    await upgrader.upgradePackages([
+    const written = await upgrader.upgradePackages([
       {
         name: 'lodash',
         packageJsonPath: missingPath,
@@ -85,6 +86,7 @@ describe('PackageUpgrader', () => {
       },
     ])
 
+    expect(written).toEqual([])
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('file not found'))
     expect(logSpy.mock.calls.join('\n')).not.toContain('Successfully upgraded')
     // Nothing was written, so there is nothing to install (and no directory to install in).
@@ -514,14 +516,15 @@ catalogs:
 
         try {
           const upgrader = new PackageUpgrader(makePackageManager(), { quiet })
-          await upgrader.upgradePackages([choice('react', '^18.3.1'), choice('gone', '^1.1.0')])
+          const react = choice('react', '^18.3.1')
+          expect(await upgrader.upgradePackages([react, choice('gone', '^1.1.0')])).toEqual([react])
           expect(messages).toContain(`⚠️  Skipped gone (catalog) - no longer in ${yamlPath}`)
           expect(messages.some((m) => m.includes('✓ gone'))).toBe(false)
           expect(messages.some((m) => m.includes('✓ react (catalog) → ^18.3.1'))).toBe(true)
           expect(messages.at(-1)).toContain('Successfully upgraded 1 package(s)!')
 
           messages.length = 0
-          await upgrader.upgradePackages([choice('gone', '^1.1.0')])
+          expect(await upgrader.upgradePackages([choice('gone', '^1.1.0')])).toEqual([])
           expect(messages.at(-1)).not.toContain('Successfully upgraded')
 
           // Gone from one catalog, still in the other.
@@ -617,7 +620,7 @@ catalogs:
     const messages: string[] = []
     const logSpy = vi.spyOn(console, 'log').mockImplementation((m: string) => messages.push(m))
 
-    await upgrader.upgradePackages([
+    const written = await upgrader.upgradePackages([
       {
         name: 'react',
         packageJsonPath: missingYaml,
@@ -629,6 +632,7 @@ catalogs:
       },
     ])
 
+    expect(written).toEqual([])
     expect(messages.some((m) => m.includes('file not found'))).toBe(true)
     expect(messages.join('\n')).not.toContain('Successfully upgraded')
     logSpy.mockRestore()
@@ -958,15 +962,14 @@ catalogs:
         return makeChoice(manifest)
       }
 
-      it('uses that of each project, or the forced one for all', async () => {
+      it('uses that of each project, or what the scan went by', async () => {
         const choices = [project('a', 'yarn.lock'), project('b', 'bun.lock')]
         await new PackageUpgrader(makePackageManager()).upgradePackages(choices)
         expect(ran()).toEqual(['yarn install --no-immutable in a', 'bun install in b'])
 
         spawnSyncMock.mockClear()
-        await new PackageUpgrader(makePackageManager(), {
-          forcedPackageManager: 'npm',
-        }).upgradePackages(choices)
+        const places = new InstallPlaces(makePackageManager(), { forAll: true })
+        await new PackageUpgrader(makePackageManager(), { places }).upgradePackages(choices)
         expect(ran()).toEqual(['npm --version in a', 'npm --version in b'])
       })
 

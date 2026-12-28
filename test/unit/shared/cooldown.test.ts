@@ -367,8 +367,7 @@ describe('applyReleaseAgeCooldown', () => {
   })
 
   it('does not report a release that the project never takes anyway', () => {
-    // ignoreMajor: 2.0.0 would not be offered without the cooldown either. A 0.3.0 that an exact
-    // 0.2.3 reaches in range is offered, so it is reported.
+    // ignoreMajor: 2.0.0 would not be offered without the cooldown either.
     const data = freshBackport()
     data.publishTimes = { '2.0.0': minutesAgo(1), '1.0.2': minutesAgo(5) }
     const neverOffered = (version: string) => semver.gte(version, '2.0.0')
@@ -376,17 +375,27 @@ describe('applyReleaseAgeCooldown', () => {
       '1.0.2',
     ])
 
+    // Nor a version the range allows but the config doesn't: every 0.0.z is a breaking one.
     const below1 = parsed({
-      latestVersion: '0.3.0',
-      allVersions: ['0.3.0', '0.2.3'],
-      publishTimes: { '0.3.0': minutesAgo(5) },
+      latestVersion: '0.0.5',
+      allVersions: ['0.0.5', '0.0.3'],
+      publishTimes: { '0.0.5': minutesAgo(5) },
     })
-    const pinned = {
-      installed: semver.parse('0.2.3'),
-      specifier: '0.2.3',
-      neverOffered: () => true,
-    }
-    expect(run(below1, pinned).held).toMatchObject({ version: '0.3.0' })
+    const tilde = { installed: semver.parse('0.0.3'), specifier: '~0.0.3' }
+    expect(run(below1, tilde).held).toMatchObject({ version: '0.0.5' })
+    expect(run(below1, { ...tilde, neverOffered: () => true }).held).toBeUndefined()
+  })
+
+  it('lists such releases apart from the held ones, the lowest first', () => {
+    const data = freshBackport()
+    data.allVersions = ['3.0.0', ...data.allVersions]
+    data.publishTimes = { '3.0.0': minutesAgo(1), '2.0.0': minutesAgo(9), '1.0.2': minutesAgo(5) }
+    const neverOffered = (version: string) => semver.gte(version, '2.0.0')
+    expect(run(data, { neverOffered }).heldMajors).toEqual([
+      { version: '2.0.0', publishedAt: minutesAgo(9), ageMinutes: 9, eligibleInMinutes: 51 },
+      { version: '3.0.0', publishedAt: minutesAgo(1), ageMinutes: 1, eligibleInMinutes: 59 },
+    ])
+    expect(run(data).heldMajors).toEqual([])
   })
 
   it('still reports a hold that is newer than everything on offer', () => {
