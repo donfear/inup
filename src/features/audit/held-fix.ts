@@ -1,6 +1,13 @@
 import * as semver from 'semver'
 import { formatAge } from '../../shared/duration'
-import type { HeldFix, HeldUpgrade, VulnerabilitySeverity } from '../../shared/types'
+import type {
+  HeldFix,
+  HeldUpgrade,
+  HeldVersion,
+  PackageInfo,
+  VulnerabilitySeverity,
+  VulnerabilitySummary,
+} from '../../shared/types'
 import { upgradeClears } from './upgrade-clears'
 
 /** What is on offer for a package, and what the release-age cooldown holds back. */
@@ -37,31 +44,47 @@ export function findHeldFix(pkg: Upgrades, vulnerableRanges: string[]): HeldFix 
   return best
 }
 
-/** A package with a known vulnerability whose fix is held back. */
-export interface HeldFixNotice {
+/** A known vulnerability that leaves something to do which no upgrade does. */
+export type CooldownNotice = {
   name: string
   current: string // Raw specifier from package.json
   count: number // Known advisories
   highestSeverity: VulnerabilitySeverity
-  heldFix: HeldFix
+} & (
+  | { heldFix: HeldFix } // Take the version with the fix early
+  | { heldFix?: undefined; installed: HeldVersion } // Go back from one that the cooldown would not have let in
+)
+
+/** The notice about `vulnerability`; none when an upgrade, or nobody yet, has to fix it. */
+export function cooldownNotice(
+  pkg: Pick<PackageInfo, 'name' | 'currentVersion' | 'installedInCooldown'>,
+  vulnerability: Pick<VulnerabilitySummary, 'count' | 'highestSeverity' | 'heldFix'>
+): CooldownNotice[] {
+  const { count, highestSeverity, heldFix } = vulnerability
+  const notice = { name: pkg.name, current: pkg.currentVersion, count, highestSeverity }
+  if (heldFix) return [{ ...notice, heldFix }]
+  return pkg.installedInCooldown ? [{ ...notice, installed: pkg.installedInCooldown }] : []
 }
 
 /**
  * The lines that say so: what is open, which version fixes it, what holds it back and how to take
- * it early. One entry per package and range, however many files declare it. Empty without any.
+ * it early, and then what no version fixes. One entry per package and range, however many files
+ * declare it. Empty without any.
  */
-export function describeHeldFixes(
-  notices: HeldFixNotice[],
-  cooldown: { minimumReleaseAge: number; source: string }
+export function describeCooldownNotices(
+  notices: CooldownNotice[],
+  { minimumReleaseAge, source }: { minimumReleaseAge: number; source: string }
 ): string[] {
-  if (notices.length === 0) return []
   const unique = new Map(notices.map((notice) => [`${notice.name}@${notice.current}`, notice]))
-  const packages = new Set(notices.map((notice) => notice.name)).size
-  const age = formatAge(cooldown.minimumReleaseAge)
-  const lines = [
-    `${packages} package(s) have a known vulnerability whose fix the release-age cooldown (${age}, from ${cooldown.source}) holds back:`,
-  ]
-  for (const { name, current, count, highestSeverity, heldFix } of unique.values()) {
+  const cooldown = `the release-age cooldown (${formatAge(minimumReleaseAge)}, from ${source})`
+  const packages = (of: CooldownNotice[]) =>
+    `${new Set(of.map((notice) => notice.name)).size} package(s) have a known vulnerability`
+
+  const held = [...unique.values()].filter((notice) => notice.heldFix !== undefined)
+  const unfixed = [...unique.values()].filter((notice) => notice.heldFix === undefined)
+  const lines: string[] = []
+  if (held.length > 0) lines.push(`${packages(held)} whose fix ${cooldown} holds back:`)
+  for (const { name, current, count, highestSeverity, heldFix } of held) {
     const fixes = heldFix.clears < count ? `, fixes ${heldFix.clears}` : ''
     const left =
       heldFix.eligibleInMinutes > 0 ? `, ${formatAge(heldFix.eligibleInMinutes)} left` : ''
@@ -70,5 +93,15 @@ export function describeHeldFixes(
       `    To take it now, ${heldFix.takeEarly}.`
     )
   }
+  if (unfixed.length === 0) return lines
+  if (held.length > 0) lines.push('')
+  lines.push(
+    `${packages(unfixed)} that no upgrade on offer fixes, in a version that is itself inside ${cooldown}:`
+  )
+  for (const { name, current, count, highestSeverity, installed } of unfixed) {
+    const age = formatAge(installed.ageMinutes)
+    lines.push(`  ${name}  ${current}  [vuln: ${count} ${highestSeverity}]  published ${age} ago`)
+  }
+  lines.push('Consider an older version until there is a fix.')
   return lines
 }

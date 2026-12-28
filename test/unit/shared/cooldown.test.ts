@@ -416,6 +416,23 @@ describe('applyReleaseAgeCooldown', () => {
     })
   const caret = { installed: semver.parse('3.10.0'), specifier: '^3.10.0' }
 
+  it('says when the installed version is itself inside the window', () => {
+    expect(run(freshInstalled(), caret).installed).toEqual({
+      version: '3.10.0',
+      publishedAt: minutesAgo(30),
+      ageMinutes: 30,
+      eligibleInMinutes: 30,
+    })
+    expect(run(freshInstalled(), { ...caret, exemptRanges: ['3.9.0'] }).installed).toBeDefined()
+    // Somebody has checked exactly this one.
+    expect(run(freshInstalled(), { ...caret, exemptRanges: ['3.10.0'] }).installed).toBe(undefined)
+    expect(run(parsed()).installed).toBeUndefined()
+    const beta = freshInstalled({ prereleaseVersions: ['4.0.0-beta.1'] })
+    beta.publishTimes = { '4.0.0-beta.1': minutesAgo(2) }
+    const onBeta = { installed: semver.parse('4.0.0-beta.1'), specifier: '4.0.0-beta.1' }
+    expect(run(beta, onBeta).installed).toMatchObject({ version: '4.0.0-beta.1', ageMinutes: 2 })
+  })
+
   it('never reports a version older than the installed one', () => {
     const decision = run(freshInstalled(), caret)
 

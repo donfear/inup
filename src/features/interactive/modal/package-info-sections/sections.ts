@@ -266,6 +266,8 @@ export function buildPackageInfoSections(
       for (const line of wrapPlainText(text, warningContentWidth)) {
         vulnerabilityRows.push(getThemeColor('warning')(line))
       }
+    } else if (state.heldOnly) {
+      vulnerabilityRows.push(getThemeColor('warning')('No version on offer or held back fixes it.'))
     }
 
     sections.push({

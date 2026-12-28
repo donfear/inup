@@ -1,7 +1,12 @@
 import { countHeldPackages, packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
 import type { CooldownHold, PackageInfo } from '../../shared/types'
-import { describeHeldFixes, type HeadlessVulnerability, type HeldFixNotice } from '../audit'
+import {
+  type CooldownNotice,
+  cooldownNotice,
+  describeCooldownNotices,
+  type HeadlessVulnerability,
+} from '../audit'
 import {
   HEADLESS_SCHEMA_VERSION,
   type HeadlessCooldownHold,
@@ -9,6 +14,7 @@ import {
   type HeadlessFailedLookup,
   type HeadlessReport,
   type HeadlessReportEntry,
+  type HeadlessYoungInstall,
 } from './types'
 
 type VulnerabilityMap = Map<PackageInfo, HeadlessVulnerability>
@@ -19,21 +25,19 @@ export function failedLookupNames(all: PackageInfo[]): string[] {
 }
 
 /**
- * What the audit covers: the outdated packages, and those with nothing on offer only because the
- * cooldown holds it back. Those are where a vulnerability with a fix would pass for up to date.
+ * What the audit covers: the outdated packages, those with nothing on offer only because the
+ * cooldown holds it back, and those with an installed version that is itself inside the cooldown.
+ * In the last two a vulnerability that the user can do something about would pass for up to date.
  */
 export function packagesToAudit(all: PackageInfo[], outdated: PackageInfo[]): PackageInfo[] {
   const shown = new Set(outdated)
-  return [...outdated, ...packagesWithHolds(all).filter((pkg) => !shown.has(pkg))]
+  const inCooldown = all.filter((pkg) => pkg.heldByCooldown || pkg.installedInCooldown)
+  return [...outdated, ...inCooldown.filter((pkg) => !shown.has(pkg))]
 }
 
-/** The vulnerable packages whose fix the cooldown holds back. */
-export function heldFixNotices(vulnerabilities: VulnerabilityMap): HeldFixNotice[] {
-  const notices: HeldFixNotice[] = []
-  for (const [{ name, currentVersion }, { count, highestSeverity, heldFix }] of vulnerabilities) {
-    if (heldFix) notices.push({ name, current: currentVersion, count, highestSeverity, heldFix })
-  }
-  return notices
+/** The vulnerable packages that no upgrade fixes, but the user can do something about. */
+export function cooldownNotices(vulnerabilities: VulnerabilityMap): CooldownNotice[] {
+  return [...vulnerabilities].flatMap(([pkg, vulnerability]) => cooldownNotice(pkg, vulnerability))
 }
 
 /**
@@ -73,6 +77,18 @@ export function buildHeadlessReport(
     ...pkg.heldByCooldown,
     ...auditResult(pkg),
   }))
+  const young: HeadlessYoungInstall[] = all.flatMap((pkg) =>
+    pkg.installedInCooldown
+      ? {
+          name: pkg.name,
+          current: pkg.currentVersion,
+          type: pkg.type,
+          packageJsonPath: pkg.packageJsonPath,
+          ...pkg.installedInCooldown,
+          ...auditResult(pkg),
+        }
+      : []
+  )
   // Also from `all`: a failed lookup is not outdated either, and must not pass for up to date.
   const failed: HeadlessFailedLookup[] = all
     .filter((pkg) => pkg.lookupFailed)
@@ -94,7 +110,11 @@ export function buildHeadlessReport(
       vulnerable: unknown ? null : vulnerabilities.size,
       heldFixes: unknown
         ? null
-        : new Set(heldFixNotices(vulnerabilities).map((notice) => notice.name)).size,
+        : new Set(
+            cooldownNotices(vulnerabilities)
+              .filter((notice) => notice.heldFix)
+              .map((notice) => notice.name)
+          ).size,
       // Unique names, like `failed`: packages whose advisory request failed.
       auditFailed: new Set([...unaudited].map((pkg) => pkg.name)).size,
       // Unique packages, NOT array length: this is a risk count, and one package
@@ -124,6 +144,7 @@ export function buildHeadlessReport(
       return { ...entry, ...auditResult(pkg) }
     }),
     heldByCooldown: held,
+    installedInCooldown: young,
     failed,
     ...(cooldown ? { cooldown } : {}),
   }
@@ -137,15 +158,17 @@ export function renderPlainReport(
   cooldown?: HeadlessCooldownStatus | null
 ): string {
   const failed = failedLookupNames(all).length
-  const heldFixes = cooldown ? describeHeldFixes(heldFixNotices(vulnerabilities), cooldown) : []
+  const notices = cooldown
+    ? describeCooldownNotices(cooldownNotices(vulnerabilities), cooldown)
+    : []
   const blocks: string[][] = []
 
   if (outdated.length === 0) {
-    // "Up to date" would be a lie while the cooldown is holding a fix back, and cannot be known at
-    // all for a package whose registry lookup failed.
+    // "Up to date" would be a lie while there is a vulnerability to do something about, and cannot
+    // be known at all for a package whose registry lookup failed.
     if (failed > 0)
       blocks.push([`No updates found, but ${failed} package(s) could not be checked.`])
-    else if (heldFixes.length === 0) {
+    else if (notices.length === 0) {
       blocks.push(['All dependencies are up to date — no upgrades needed.'])
     }
   } else {
@@ -168,15 +191,15 @@ export function renderPlainReport(
   const shown = new Set(outdated)
   const held = packagesWithHolds(all).map((pkg): HeldEntry => {
     const vulnerability = vulnerabilities.get(pkg)
-    // An outdated package has its marker above, and a fix that waits is in the block about it.
-    const elsewhere = shown.has(pkg) || vulnerability?.heldFix
+    // An outdated package has its marker above, and one with a notice is in the block about it.
+    const elsewhere = shown.has(pkg) || vulnerability?.heldFix || pkg.installedInCooldown
     return {
       name: pkg.name,
       hold: pkg.heldByCooldown,
       unfixed: elsewhere ? undefined : vulnerability,
     }
   })
-  if (heldFixes.length > 0) blocks.push(heldFixes)
+  if (notices.length > 0) blocks.push(notices)
   if (held.length > 0) blocks.push(heldLines(held))
   return blocks.map((lines) => lines.join('\n')).join('\n\n')
 }

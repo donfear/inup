@@ -172,6 +172,8 @@ export interface CooldownDecision {
   held?: CooldownHold
   /** Every version `held` counts, the lowest first. */
   heldUpgrades?: HeldVersion[]
+  /** The installed version, when it is itself inside the window. */
+  installed?: HeldVersion
   /** Versions withheld across BOTH channels — the gate's own count, for diagnostics. */
   withheldTotal: number
 }
@@ -273,6 +275,10 @@ export function applyReleaseAgeCooldown(
     })
     .sort((a, b) => semver.rcompare(a.version, b.version))
 
+  const freshInstalled = [...stable.withheld, ...withheldPrerelease].find(
+    ({ version }) => version === installed?.version
+  )
+
   return {
     data: {
       ...parsed,
@@ -286,6 +292,7 @@ export function applyReleaseAgeCooldown(
     heldUpgrades: reportable
       .map((entry) => describeHeldVersion(entry, now, minimumReleaseAgeMinutes))
       .reverse(),
+    installed: freshInstalled && describeHeldVersion(freshInstalled, now, minimumReleaseAgeMinutes),
     withheldTotal,
   }
 }

@@ -1,6 +1,11 @@
 export { type AuditBatch, BackgroundAuditTracker } from './background-audit'
 export { auditVulnerabilities } from './headless-audit'
-export { describeHeldFixes, findHeldFix, type HeldFixNotice } from './held-fix'
+export {
+  type CooldownNotice,
+  cooldownNotice,
+  describeCooldownNotices,
+  findHeldFix,
+} from './held-fix'
 export {
   type AuditFailure,
   type AuditPackageInput,

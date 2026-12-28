@@ -145,6 +145,32 @@ export function heldFixSection(report) {
 }
 
 /**
+ * Known vulnerabilities in installed versions that are themselves inside the cooldown, without a
+ * fix: a bad release that got in. No upgrade helps, so no other section mentions them.
+ */
+export function freshVulnerableSection(report) {
+  const seen = new Map()
+  for (const p of report.installedInCooldown ?? []) {
+    if (p.vulnerability && !p.vulnerability.heldFix) seen.set(`${p.name}@${p.current}`, p)
+  }
+  if (seen.size === 0) return []
+
+  const lines = ['> [!CAUTION]']
+  lines.push(
+    `> No upgrade on offer fixes a known vulnerability in a version that is itself inside the ${cooldownLabel(report)}. Consider an older version until there is a fix.`,
+    '>'
+  )
+  for (const { name, current, ageMinutes, vulnerability } of seen.values()) {
+    const { count, highestSeverity } = vulnerability
+    lines.push(
+      `> - \`${name}\` \`${current}\` — ${count} advisory(ies), highest ${severityBadge(highestSeverity)}, published ${formatAge(ageMinutes)} ago.`
+    )
+  }
+  lines.push('')
+  return lines
+}
+
+/**
  * A warning when the configured cooldown could not act at all.
  *
  * The policy fails open on missing publish times, so a registry that doesn't expose `time`
@@ -170,7 +196,11 @@ export function cooldownWarningSection(report) {
  * reviewer has to be told which of the two it is.
  */
 export function auditWarningSection(report) {
-  const entries = [...report.outdated, ...(report.heldByCooldown ?? [])]
+  const entries = [
+    ...report.outdated,
+    ...(report.heldByCooldown ?? []),
+    ...(report.installedInCooldown ?? []),
+  ]
   const names = [...new Set(entries.filter((e) => e.auditFailed).map((e) => e.name))]
   if (names.length === 0) return []
   const shown = names
@@ -302,12 +332,16 @@ export function render(report) {
 
   lines.push(...cooldownWarningSection(report))
   lines.push(...heldFixSection(report))
+  const freshVulnerable = freshVulnerableSection(report)
+  lines.push(...freshVulnerable)
   lines.push(...auditWarningSection(report))
 
   if (outdated.length === 0) {
     const held = heldSection(report)
     if (held.length === 0) {
-      lines.push('Everything is up to date. 🎉')
+      lines.push(
+        freshVulnerable.length > 0 ? 'No upgrades were applied.' : 'Everything is up to date. 🎉'
+      )
       return lines.join('\n')
     }
     lines.push('No upgrades were applied, but the cooldown is holding versions back.')

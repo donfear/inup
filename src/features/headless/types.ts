@@ -1,4 +1,4 @@
-import type { CooldownHold, DependencyType } from '../../shared/types'
+import type { CooldownHold, DependencyType, HeldVersion } from '../../shared/types'
 import type { HeadlessVulnerability } from '../audit'
 
 /** Version policy for `--apply`: how far to bump. `minor`/`patch` stay in-range; `latest` allows majors. */
@@ -28,6 +28,19 @@ export interface HeadlessCooldownHold extends CooldownHold {
   type: DependencyType
   packageJsonPath: string
   vulnerability?: HeadlessVulnerability // As in `outdated`: a held package is audited too
+  auditFailed?: true // As in `outdated`
+}
+
+/**
+ * A package with nothing on offer whose installed version is itself inside the cooldown. Not a
+ * hold, and mostly nothing to worry about, but the first place to look for a bad release.
+ */
+export interface HeadlessYoungInstall extends HeldVersion {
+  name: string
+  current: string // Raw specifier from package.json (with ^/~ prefix)
+  type: DependencyType
+  packageJsonPath: string
+  vulnerability?: HeadlessVulnerability // As in `outdated`
   auditFailed?: true // As in `outdated`
 }
 
@@ -69,14 +82,15 @@ export interface HeadlessReport {
     total: number // Packages scanned
     outdated: number // Packages with an available update
     major: number // Of the outdated, how many have a latest beyond the in-range target
-    vulnerable: number | null // Of the outdated and the held, how many have ≥1 known advisory on the current version; null with --no-audit or when none of them could be audited
+    vulnerable: number | null // Of the outdated, the held and installedInCooldown, how many have ≥1 known advisory on the current version; null with --no-audit or when none of them could be audited
     heldFixes: number | null // Packages with a known advisory whose fix the cooldown holds back (unique names); null when `vulnerable` is
-    auditFailed: number // Of the outdated and the held, how many could not be audited because their registry's advisory request failed (unique names)
+    auditFailed: number // Of the outdated, the held and installedInCooldown, how many could not be audited because their registry's advisory request failed (unique names)
     heldByCooldown: number // Packages with ≥1 version withheld by minimumReleaseAge (0 when disabled)
     failed: number // Packages whose registry lookup failed (unique names)
   }
   outdated: HeadlessReportEntry[]
   heldByCooldown: HeadlessCooldownHold[] // Every withheld package, outdated or not
+  installedInCooldown: HeadlessYoungInstall[] // Not outdated, and installed in a version inside the cooldown
   failed: HeadlessFailedLookup[] // One entry per location, like `outdated`
   cooldown?: HeadlessCooldownStatus // Present only when a release-age cooldown was configured
 }

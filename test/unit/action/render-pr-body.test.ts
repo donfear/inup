@@ -600,6 +600,43 @@ describe('render-pr-body release-age cooldown section', () => {
     }
   })
 
+  it('warns about a fresh vulnerable version that nothing fixes, and claims no fix', async () => {
+    const vulnerability = {
+      count: 1,
+      highestSeverity: 'critical',
+      fixedByRange: false,
+      fixedByLatest: false,
+      advisories: [],
+    }
+    const young = (name: string, over = {}) => ({
+      ...hold({ name, current: '^3.10.0', version: '3.10.0', ageMinutes: 4320 }),
+      ...over,
+    })
+    const body = await renderPrBody({
+      schemaVersion: 2,
+      summary: { ...baseSummary, total: 4, vulnerable: 1 },
+      outdated: [],
+      heldByCooldown: [],
+      installedInCooldown: [
+        young('@acme/bad', { vulnerability }),
+        young('@acme/bad', { vulnerability, packageJsonPath: '/repo/apps/web/package.json' }),
+        young('@acme/unchecked', { auditFailed: true }),
+        young('@acme/calm'),
+      ],
+      cooldown: { minimumReleaseAge: 10080, source: '.npmrc', publishTimesAvailable: true },
+    })
+
+    expect(body).toContain(
+      '> No upgrade on offer fixes a known vulnerability in a version that is itself inside the release-age cooldown (7d, from `.npmrc`). Consider an older version until there is a fix.'
+    )
+    const line =
+      '> - `@acme/bad` `^3.10.0` — 1 advisory(ies), highest 🟣 critical, published 3d ago.'
+    expect(body.split(line)).toHaveLength(2)
+    expect(body).toMatch(/\*\*1\*\* package\(s\) could not be checked .*`@acme\/unchecked`/)
+    expect(body).not.toContain('@acme/calm')
+    expect(body).not.toContain('up to date')
+  })
+
   describe('with the fix for a known vulnerability held back', () => {
     const vulnerability = {
       count: 1,

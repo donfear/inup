@@ -300,6 +300,28 @@ describe('buildPackageInfoSections (info tab)', () => {
     expect(fixText(3)).toContain('1.0.1 fixes 1, but the cooldown')
   })
 
+  it('says so when neither an upgrade nor a held version fixes the vulnerability', () => {
+    const vulnerability = {
+      count: 1,
+      highestSeverity: 'critical' as const,
+      advisories: [
+        { id: 1, title: 'Hole', severity: 'critical' as const, url: 'https://a.example' },
+      ],
+    }
+    const text = (over: Partial<PackageSelectionState>) =>
+      plain(
+        buildPackageInfoSections(
+          makeSelectionState({ vulnerability, ...over }),
+          MODAL_WIDTH,
+          'info'
+        )
+      )
+
+    expect(text({ heldOnly: true })).toContain('No version on offer or held back fixes it.')
+    // Whether an upgrade on offer does is not known here.
+    expect(text({ heldOnly: false })).not.toContain('fixes it')
+  })
+
   it('omits the cooldown line entirely when nothing was held', () => {
     const text = plain(buildPackageInfoSections(makeSelectionState(), MODAL_WIDTH, 'info'))
 
