@@ -1,5 +1,10 @@
 export { type AuditBatch, BackgroundAuditTracker } from './background-audit'
-export { describeAdvisory, summarizeVulnerabilities, versionsInQuestion } from './headless-audit'
+export {
+  describeAdvisory,
+  remainingQuestions,
+  summarizeVulnerabilities,
+  versionsInQuestion,
+} from './headless-audit'
 export {
   type CooldownNotice,
   checkable,

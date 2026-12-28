@@ -67,7 +67,7 @@ Scanned 212 declared dependencies. Packages with a compatible update: 9, with a 
 | `inup --apply --verify "npm test" --agent` | The same, and puts back each upgrade that the tests fail with or that can't be installed. Shows the end of the tests' output when they fail, and nothing when they pass. |
 | `inup vite --apply --target latest --agent` | Writes one breaking update. |
 
-Vulnerable packages come sorted by what fixes them: a compatible update, a breaking one, a version that the cooldown or `ignoreMajor` holds back, or nothing yet. The last two are in the report even when there is nothing to upgrade, and a vulnerable version that came out within the cooldown is marked as a possible bad release. inup asks the registry about the installed version and about each version it offers, so "not affected" and "fixes it" are answers, not guesses. What the registry didn't answer, and what your config ignores, is listed under "Not checked".
+Vulnerable packages come sorted by what fixes them: a compatible update, a breaking one, a version that the cooldown or `ignoreMajor` holds back, one that inup [doesn't offer](ci.md#which-versions-are-offered), or nothing yet. The last three are in the report even when there is nothing to upgrade, and a vulnerable version that came out within the cooldown is marked as a possible bad release. inup asks the registry about the installed version and about each version it offers, so "not affected" and "fixes it" are answers, not guesses. What the registry didn't answer, and what your config ignores, is listed under "Not checked".
 
 Exit codes are the same as for [every other run](cli.md#exit-codes): 0 when it worked, 2 when it failed, with the reason on stderr. The report is all there is on stdout.
 

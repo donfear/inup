@@ -7,7 +7,7 @@ import {
   renderAgentReport,
 } from '../../../../src/features/headless'
 import type { HeadlessRunFindings } from '../../../../src/features/headless/report'
-import type { PackageInfo } from '../../../../src/shared/types'
+import type { NotOffered, PackageInfo } from '../../../../src/shared/types'
 import { makePackageInfo } from '../../../fixtures/package-info-factory'
 import { makeAdvisory as advisory, knownFor } from '../../../helpers/known-advisories'
 
@@ -507,8 +507,12 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
 
     it('names the version that inup does not offer, and why', () => {
       const above = { version: '3.0.0', reason: 'aboveLatestTag' as const, latestTag: '1.0.0' }
-      const report = (range: string) => {
-        const stuck = upToDate('stuck', { notOffered: [above] })
+      const beta = { version: '4.0.0-beta.1', reason: 'prerelease' as const }
+      const report = (range: string, ...more: NotOffered[]) => {
+        const stuck = upToDate('stuck', {
+          notOffered: [above, ...more],
+          newerVersions: () => [above],
+        })
         return render([], {}, { all: [stuck], holes: new Map([[stuck, [advisory(1, range)]]]) })
       }
       const fixed = report('<3.0.0')
@@ -520,6 +524,10 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
         '- Where inup does not offer the version with the fix, tell the user which one it is and why. Whether to take it is for them to decide.',
       ])
       expect(section(report('>=0'), 'Vulnerable: no update fixes everything')?.[0]).toBe(
+        '- stuck ^1.0.0: high, 1 advisory; no newer version fixes it'
+      )
+      // Nobody knows whether the beta does.
+      expect(section(report('>=0', beta), 'Vulnerable: no update fixes everything')?.[0]).toBe(
         '- stuck ^1.0.0: high, 1 advisory; no version on offer fixes it'
       )
     })

@@ -13,6 +13,7 @@ import type {
   VulnerabilitySeverity,
   VulnerabilitySummary,
 } from '../../shared/types'
+import { findRangeTargetVersion } from '../../shared/versions'
 import type { KnownAdvisories } from './known-advisories'
 import { isUpgrade } from './upgrade-clears'
 import type { VulnerabilityInfo } from './vulnerability-checker'
@@ -28,7 +29,7 @@ interface Upgrades {
   majorIgnored?: boolean
   heldUpgrades?: HeldUpgrade[]
   heldMajors?: HeldVersion[]
-  notOffered?: NotOffered[]
+  newerVersions?: () => NotOffered[]
   applied?: string
 }
 
@@ -37,11 +38,12 @@ interface Upgrades {
  * that ignoreMajor rules out as well, `notOfferedFix` one that is not offered at all. Each is the
  * lowest of those with the fewest advisories, which changes the least. One that has some itself still
  * counts when they are fewer than the package has now, or a critical hole with a fix would go
- * unmentioned because of a lesser one without.
+ * unmentioned because of a lesser one without. Of the ones that are not offered, those that the
+ * declared range reaches come first, and then those that are not deprecated.
  *
- * "Now" is what was just written, if anything was, and what is `installed`. `counted` are the
- * advisories the report counts, which after an upgrade has those from before it too. Versions that
- * `known` has nothing about are left out, and so are those older than the `installed` one.
+ * `counted` are the advisories the report counts, which after an upgrade has those from before it
+ * too. Versions that `known` has nothing about are left out, and so are those older than the
+ * `installed` one.
  */
 export function findHeldFixes(
   pkg: Upgrades,
@@ -51,10 +53,13 @@ export function findHeldFixes(
 ): { heldFix?: HeldFix; ignoredFix?: IgnoredFix; notOfferedFix?: NotOfferedFix } {
   const declared = pkg.applied ?? pkg.currentVersion
   const of = (version: string) => known.of(pkg.name, version)
-  const now = new Set(of(declared) ?? counted)
-  for (const advisory of (installed && of(installed)) || []) now.add(advisory)
+  const now = openNow(pkg, counted, known, installed)
 
-  const find = <T extends { version: string }>(held: T[] = [], others: string[]) => {
+  const find = <T extends { version: string }>(
+    held: T[] = [],
+    others: string[],
+    isEnough = (other: string, version: string) => !isUpgrade(version, other)
+  ) => {
     let best: (T & FixedAdvisories) | undefined
     let fewest = now.size
     for (const candidate of held) {
@@ -66,7 +71,7 @@ export function findHeldFixes(
       const isNoBetter = others.some(
         (other) =>
           isUpgrade(declared, other, installed) &&
-          !isUpgrade(version, other) &&
+          isEnough(other, version) &&
           of(other)?.every((advisory) => left.includes(advisory))
       )
       if (isNoBetter) continue
@@ -83,15 +88,38 @@ export function findHeldFixes(
   const heldFix = find(pkg.heldUpgrades, pkg.hasMajorUpdate ? [...offers, latestVersion] : offers)
   const nearer = [...offers, latestVersion, ...(heldFix ? [heldFix.version] : [])]
   const ignoredFix = find(pkg.heldMajors, nearer)
+
+  // The ones that are offered, now or later, and the rest.
+  const { heldUpgrades = [], heldMajors = [], newerVersions = () => [] } = pkg
+  const told = [rangeVersion, latestVersion, ...versionsOf(heldUpgrades), ...versionsOf(heldMajors)]
+  const inRange = (version: string) => findRangeTargetVersion(declared, [version]) !== null
+  const preferred = ({ version, deprecated }: NotOffered) =>
+    (inRange(version) ? 0 : 2) + (deprecated ? 1 : 0)
   const notOfferedFix = find(
-    checkable(pkg.notOffered),
-    ignoredFix ? [...nearer, ignoredFix.version] : nearer
+    newerVersions()
+      .filter(({ version }) => !told.includes(version))
+      .sort((a, b) => preferred(a) - preferred(b)),
+    [...nearer, ...versionsOf(ignoredFix ? [ignoredFix] : [])],
+    () => true
   )
   return {
     ...(heldFix ? { heldFix } : {}),
     ...(ignoredFix ? { ignoredFix } : {}),
     ...(notOfferedFix ? { notOfferedFix } : {}),
   }
+}
+
+export const versionsOf = (all: { version: string }[]) => all.map(({ version }) => version)
+
+/** The advisories of what was just written, or else declared, and of what is `installed`. */
+export function openNow(
+  { name, currentVersion, applied }: Pick<Upgrades, 'name' | 'currentVersion' | 'applied'>,
+  counted: VulnerabilityInfo[],
+  known: KnownAdvisories,
+  installed: string | undefined
+): Set<VulnerabilityInfo> {
+  const declared = known.of(name, applied ?? currentVersion) ?? counted
+  return new Set([...declared, ...((installed && known.of(name, installed)) || [])])
 }
 
 /** Without the prereleases: npm says nothing about their advisories, which is not that there are none. */

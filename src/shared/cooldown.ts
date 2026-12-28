@@ -174,6 +174,18 @@ function withoutExempt(
   )
 }
 
+/** Which of `versions` are inside the window. */
+export function versionsInCooldown(
+  versions: string[],
+  publishTimes: ParsedVersions['publishTimes'],
+  { minimumReleaseAgeMinutes, exemptRanges = [] }: Partial<CooldownContext>
+): Set<string> {
+  if (!minimumReleaseAgeMinutes) return new Set()
+  const times = withoutExempt(publishTimes, exemptRanges)
+  const { withheld } = partitionVersionsByReleaseAge(versions, times, minimumReleaseAgeMinutes)
+  return new Set(withheld.map(({ version }) => version))
+}
+
 /** Inputs the cooldown needs about the dependency the packument is being resolved for. */
 export interface CooldownContext {
   /** Minutes a version must have been public. `<= 0` disables the policy. */

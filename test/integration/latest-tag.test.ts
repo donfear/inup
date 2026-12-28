@@ -69,6 +69,13 @@ const PACKAGES: Record<string, Record<string, number>> = {
   channel: published('2.0.0-beta.1', '2.0.0-beta.2', '2.0.0', '2.1.0', '3.0.0-rc.1'),
   waiting: published('1.9.0', '2.0.0-beta.1', '2.0.0-canary.7', '2.0.0-rc.1', '3.0.0-beta.1'),
   hole: published('1.0.0', '1.1.0', '2.0.0'),
+  // The fix is above the tag, or behind the newest version, and the newest one has another hole.
+  backport: published('1.0.0', '1.1.0', '1.1.1', '2.0.0'),
+  patched: published('1.0.0', '1.1.0', '1.1.1', '2.0.0'),
+  withdrawn: published('1.0.0', '1.1.0'),
+  between: published('1.0.0', '1.1.0', '1.2.0'),
+  hopeless: published('1.0.0', '1.1.0'),
+  hasty: { '1.0.0': OLD, '1.1.0': 1 },
   // The release candidate is out, and somebody is still on the previews.
   preview: published('0.9.0', '1.0.0-preview.2', '1.0.0-rc.1', '1.0.0-rc-2363bc2b-20261105'),
   nightly: published('0.9.0', '1.0.0-canary-1620f7b9-20261111', '1.0.0-canary-2363bc2b-20261105'),
@@ -83,14 +90,30 @@ const TAGS = {
   eager: '2.0.0-beta.2',
   waiting: '1.9.0',
   hole: '1.1.0',
+  backport: '1.1.0',
+  patched: '1.1.0',
+  withdrawn: '1.0.0',
+  hopeless: '1.0.0',
+  hasty: '1.0.0',
   preview: '0.9.0',
   nightly: '0.9.0',
 }
 const DEPRECATED = {
   taken: { '1.0.2': 'broken build', '1.2.0': 'use 1.1.0' },
   abandoned: { '1.0.0': 'no longer maintained', '1.1.0': 'no longer maintained' },
+  withdrawn: { '1.1.0': 'use another' },
+  hopeless: { '1.1.0': 'use another' },
 }
-const ADVISORIES = { hole: { severity: 'high', vulnerable_versions: '<2.0.0' } }
+const affected = (range: string) => ({ severity: 'high', vulnerable_versions: range })
+const ADVISORIES = {
+  hole: affected('<2.0.0'),
+  backport: affected('<1.1.1 || 2.0.0'),
+  patched: affected('<1.1.1'),
+  withdrawn: affected('<1.1.0'),
+  between: affected('1.0.0 || 1.2.0'),
+  hopeless: affected('>=1.0.0'),
+  hasty: affected('<1.1.0'),
+}
 
 const above = (name: string, version: string, latestTag: string) => ({
   name,
@@ -151,14 +174,17 @@ describe('the version on offer is the one the author means', () => {
     clearPackageCache()
     clearRegistryTargetCache()
     const lines: string[] = []
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const errors: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((message) => {
+      errors.push(stripVTControlCharacters(String(message)))
+    })
     vi.spyOn(console, 'log').mockImplementation((message) => {
       lines.push(stripVTControlCharacters(String(message)))
     })
     process.exitCode = 0
     const options = { exclude: '', ignore: '', maxDepth: '10', native: false }
     await runCli({ ...options, dir: projectDir, ...flags })
-    return { stdout: lines.join('\n'), exitCode: process.exitCode }
+    return { stdout: lines.join('\n'), stderr: errors.join('\n'), exitCode: process.exitCode }
   }
 
   /** What `--apply` writes for each target: minor, patch, latest. */
@@ -283,7 +309,7 @@ describe('the version on offer is the one the author means', () => {
       ].join('\n')
     )
     const check = await run({ dependencies }, { check: true, audit: false })
-    expect(check).toEqual({ stdout: plain.stdout, exitCode: 0 })
+    expect(check).toMatchObject({ stdout: plain.stdout, exitCode: 0 })
 
     const report = await reportOn({ dependencies })
     expect(report).toMatchObject({ outdated: [], failed: [] })
@@ -358,6 +384,82 @@ describe('the version on offer is the one the author means', () => {
     expect(agent.stdout).toContain(
       "2.0.0 fixes it, but inup does not offer it, because it is above the registry's latest tag (1.1.0)"
     )
+  }, 30_000)
+
+  it.each([
+    // The newest one has another hole, or is further away than need be.
+    ['backport', '1.1.1', "above the registry's latest tag (1.1.0)"],
+    ['patched', '1.1.1', "above the registry's latest tag (1.1.0)"],
+    // Nobody hears of it otherwise.
+    ['withdrawn', '1.1.0', "above the registry's latest tag (1.0.0) and deprecated"],
+    // On offer is only the newest one.
+    ['between', '1.1.0', 'not the newest version'],
+  ])(
+    'names the version of %s that has the fix: %s',
+    async (name, fix, why) => {
+      const manifest = { dependencies: { [name]: '^1.0.0' } }
+      const { stdout } = await run(manifest, { check: true })
+      expect(stdout).toContain(`[vuln: 1 high → fixed by ${fix}, which is ${why}]`)
+      const agent = await run(manifest, { agent: true })
+      expect(agent.stdout).toContain(
+        `${fix} fixes it, but inup does not offer it, because it is ${why}`
+      )
+
+      const report = JSON.parse((await run(manifest, { json: true })).stdout)
+      const [entry] = [...report.outdated, ...report.vulnerableWithoutUpdate]
+      expect(entry.vulnerability).not.toHaveProperty('fixUnknown')
+      expect(entry).toMatchObject({
+        advisoriesByVersion: { [fix]: [] },
+        vulnerability: { notOfferedFix: { version: fix, clears: 1 } },
+      })
+    },
+    30_000
+  )
+
+  it.each([
+    ['backport', '^1.1.0', '1.1.1', "above the registry's latest tag (1.1.0)"],
+    ['patched', '^1.1.0', '1.1.1', "above the registry's latest tag (1.1.0)"],
+    ['withdrawn', '^1.0.0', '1.1.0', "above the registry's latest tag (1.0.0) and deprecated"],
+    // From here on it would be a step back.
+    ['between', '^1.2.0', undefined, ''],
+  ])(
+    'writes %s %s, and says on stderr or in the report that %s has the fix',
+    async (name, range, fix, why) => {
+      const { stdout, stderr } = await run(
+        { dependencies: { [name]: '^1.0.0' } },
+        { apply: true, target: 'latest' }
+      )
+      expect(JSON.parse(read('package.json')).dependencies).toEqual({ [name]: range })
+      const lines = `${stdout}\n${stderr}`.split('\n').filter((line) => line.includes('[vuln'))
+      expect(lines).toEqual(
+        fix ? [`  ${name}  ${range}  [vuln: 1 high → fixed by ${fix}, which is ${why}]`] : []
+      )
+    },
+    30_000
+  )
+
+  it('says that nothing fixes a hole only when that is true for every version', async () => {
+    const manifest = { dependencies: { hopeless: '^1.0.0' } }
+    const { stdout } = await run(manifest, { check: true })
+    expect(stdout).toContain('hopeless  ^1.0.0  [vuln: 1 high → not fixed by any newer version]')
+    const agent = await run(manifest, { agent: true })
+    expect(agent.stdout).toContain('no newer version fixes it')
+    expect(agent.stdout).not.toContain('there is no newer version')
+  }, 30_000)
+
+  it('says of a fix above the tag that it is still inside the cooldown', async () => {
+    const cooldown = { 'pnpm-workspace.yaml': 'minimumReleaseAge: 10080\n' }
+    const { stdout } = await run({ dependencies: { hasty: '^1.0.0' } }, { check: true }, cooldown)
+    expect(stdout).toContain(
+      "fixed by 1.1.0, which is above the registry's latest tag (1.0.0) and still inside the cooldown]"
+    )
+    const { vulnerableWithoutUpdate } = JSON.parse(
+      (await run({ dependencies: { hasty: '^1.0.0' } }, { json: true }, cooldown)).stdout
+    )
+    expect(vulnerableWithoutUpdate[0].vulnerability.notOfferedFix).toMatchObject({
+      version: '1.1.0',
+      inCooldown: true,
+    })
   }, 30_000)
 
   it('has the release notes up to the tag, with those of the deprecated versions on the way', async () => {

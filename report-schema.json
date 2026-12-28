@@ -518,7 +518,7 @@
             "notOffered",
             "notChecked"
           ],
-          "description": "Why there is no update that fixes it. noFix: no version does that inup would offer, with or without the cooldown and ignoreMajor. ignoreMajor: `latest` fixes it, and the config file's ignoreMajor holds it back. heldByCooldown: `vulnerability.heldFix` does, and the release-age cooldown holds it back. ignoreMajorAndCooldown: `vulnerability.ignoredFix` does, and both hold it back. notOffered: `vulnerability.notOfferedFix` does, and inup doesn't offer it. notChecked: the registry did not answer."
+          "description": "Why there is no update that fixes it. noFix: no newer version does, prereleases aside. ignoreMajor: `latest` fixes it, and the config file's ignoreMajor holds it back. heldByCooldown: `vulnerability.heldFix` does, and the release-age cooldown holds it back. ignoreMajorAndCooldown: `vulnerability.ignoredFix` does, and both hold it back. notOffered: `vulnerability.notOfferedFix` does, and inup doesn't offer it. notChecked: the registry did not answer."
         },
         "installed": {
           "type": "string",
@@ -863,7 +863,7 @@
         },
         "notOfferedFix": {
           "type": "object",
-          "description": "The same for the versions that inup doesn't offer: see `notOffered`. Prereleases are left out, because the registry says nothing about them. Not counted in `summary.heldFixes`.",
+          "description": "The same for the versions that inup doesn't offer: the lowest that fixes it, in the declared range before outside it. Not only those in `notOffered`: every newer one counts. Prereleases are left out, because the registry says nothing about them. Not counted in `summary.heldFixes`.",
           "required": [
             "version",
             "reason",
@@ -878,9 +878,10 @@
               "type": "string",
               "enum": [
                 "aboveLatestTag",
-                "deprecated"
+                "deprecated",
+                "notNewest"
               ],
-              "description": "As in `notOffered`."
+              "description": "As in `notOffered`. notNewest: it is an older one than the version on offer, which doesn't fix it."
             },
             "latestTag": {
               "type": "string",
@@ -888,7 +889,11 @@
             },
             "deprecated": {
               "type": "string",
-              "description": "With deprecated: the author's message."
+              "description": "The author's message when the version is deprecated, whatever the reason is."
+            },
+            "inCooldown": {
+              "const": true,
+              "description": "The release-age cooldown would hold it back as well."
             },
             "clears": {
               "type": "integer",
@@ -959,7 +964,7 @@
     },
     "advisoriesByVersion": {
       "type": "object",
-      "description": "The known advisories of the installed version, `range`, `latest`, the written one, the held-back fixes, the stable versions in `notOffered` and the newest version that ignoreMajor and the cooldown both hold back, by version. An empty list means that the registry was asked and knows of none; a version that is missing was not checked. Only for vulnerable packages, and not for those whose advisory request failed.",
+      "description": "The known advisories of the installed version, `range`, `latest`, the written one, the fixes that are held back or not on offer, the stable versions in `notOffered` and the newest version there is, by version. An empty list means that the registry was asked and knows of none; a version that is missing was not checked. Only for vulnerable packages, and not for those whose advisory request failed.",
       "additionalProperties": {
         "type": "array",
         "items": {

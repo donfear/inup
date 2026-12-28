@@ -248,20 +248,24 @@ function ageOf({ publishedAt, ageMinutes, eligibleInMinutes }: HeldVersion) {
 
 /** The versions an entry names besides the declared one. */
 function reportedVersions(
-  { hasRangeUpdate, rangeVersion, latestVersion, applied, heldMajors, notOffered }: PackageInfo,
+  pkg: PackageInfo,
   installed: string | undefined,
   vulnerability: HeadlessVulnerability | undefined
 ): string[] {
+  const { hasRangeUpdate, rangeVersion, latestVersion, applied } = pkg
   const range = hasRangeUpdate ? rangeVersion : undefined
   // The one that is written is a range: it stands for its lowest version, like the declared one.
   const written = applied === undefined ? undefined : toComparableVersion(applied)
-  const fixes = [vulnerability?.heldFix?.version, vulnerability?.ignoredFix?.version]
+  const { heldFix, ignoredFix, notOfferedFix } = vulnerability ?? {}
   // Of a vulnerable package also the newest that nothing offers, so that nobody takes it for one
   // without a newer version.
-  const beyond = [heldMajors?.at(-1), ...checkable(notOffered)].map((one) => one?.version)
-  const newest = vulnerability ? beyond : []
-  const versions = [installed, range, latestVersion, written, ...fixes, ...newest]
-  return versions.filter((version) => typeof version === 'string')
+  const newest = vulnerability
+    ? [pkg.heldMajors?.at(-1), ...checkable(pkg.notOffered), pkg.newerVersions?.().at(-1)]
+    : []
+  const others = [heldFix, ignoredFix, notOfferedFix, ...newest].map((one) => one?.version)
+  return [installed, range, latestVersion, written, ...others].filter(
+    (version) => typeof version === 'string'
+  )
 }
 
 /** Render the plain, line-based report (one line per package + a recap) as a single string. */
@@ -408,12 +412,26 @@ function heldLines(held: HeldEntry[]): string[] {
   return lines
 }
 
+/**
+ * What a run that prints no report has to say about the fixes that inup doesn't offer, or somebody
+ * who has just upgraded everything would not know that there is more to do.
+ */
+export function unofferedFixLines(vulnerabilities: VulnerabilityMap): string[] {
+  const open = [...vulnerabilities].flatMap(([pkg, vulnerability]) =>
+    vulnerability.notOfferedFix && cooldownNotice(pkg, vulnerability).length === 0
+      ? { pkg, vulnerability, reason: reasonFor(pkg, vulnerability) }
+      : []
+  )
+  return open.length > 0 ? unfixedLines(open) : []
+}
+
 /** One line per package and range, however many files declare it. */
 function unfixedLines(unfixed: ReturnType<typeof withoutUpdate>): string[] {
   const lines = new Set(
     unfixed.map(({ pkg, vulnerability, reason }) => {
       const { count, highestSeverity } = vulnerability
-      const newer = [...(pkg.heldMajors ?? []), ...checkable(pkg.notOffered)]
+      const newer = [...(pkg.heldMajors ?? []), ...(pkg.newerVersions?.() ?? [])]
+      // Nobody can say it of the prereleases, so they are the exception.
       const none = pkg.notOffered ? 'no newer version on offer' : 'no newer version'
       const noFix = newer.length > 0 ? 'not fixed by any newer version' : none
       const why =
@@ -423,7 +441,7 @@ function unfixedLines(unfixed: ReturnType<typeof withoutUpdate>): string[] {
           : pkg.majorIgnored
             ? `not fixed by ${pkg.latestVersion}`
             : noFix)
-      return `  ${pkg.name}  ${pkg.currentVersion}  [vuln: ${count} ${highestSeverity} → ${why}]`
+      return `  ${pkg.name}  ${pkg.applied ?? pkg.currentVersion}  [vuln: ${count} ${highestSeverity} → ${why}]`
     })
   )
   const names = new Set(unfixed.map(({ pkg }) => pkg.name)).size

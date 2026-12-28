@@ -129,9 +129,10 @@ describe('report-schema.json', () => {
             allVersions: ['1.5.0', '1.4.0'],
             publishTimes: { '1.5.0': fresh, '1.4.0': old },
           },
-          // The tag stays on 1.5.0, and the author takes 1.5.0 back.
+          // The tag stays on 1.5.0, and the author takes 1.5.0 back. 2.0.0 is too new as well.
           tagged: versions({
             latestTag: '1.5.0',
+            publishTimes: { '2.0.0': fresh, '1.5.0': old, '1.0.0': old },
             deprecations: [{ text: 'broken build', versions: ['1.5.0'] }],
           }),
           missing: { latestVersion: 'unknown', allVersions: [] },
@@ -156,8 +157,8 @@ describe('report-schema.json', () => {
         barred: [hole(6, '<2.0.0'), hole(7, '<2.0.0'), hole(8, '2.0.0')],
         // The installed version is the bad release.
         broken: [hole(5, '1.5.0')],
-        // Fixed above the tag only, where there is another.
-        tagged: [hole(9, '<1.5.0'), hole(10, '<2.0.0'), hole(11, '2.0.0')],
+        // Fixed above the tag only.
+        tagged: [hole(9, '<1.5.0'), hole(10, '<2.0.0')],
         dark: [hole(4, '<1.5.0')],
       },
       // Whether an upgrade fixes `dark` stays unknown.

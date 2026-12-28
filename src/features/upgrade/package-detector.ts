@@ -7,6 +7,7 @@ import {
   type CooldownDecision,
   releaseAgeExemption,
   takeEarlyHint,
+  versionsInCooldown,
 } from '../../shared/cooldown'
 import { debugLog } from '../../shared/debug-logger'
 import {
@@ -17,7 +18,7 @@ import {
   readPackageJson,
 } from '../../shared/fs'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
-import { selectOffers } from '../../shared/offers'
+import { type Offers, selectOffers } from '../../shared/offers'
 import { comparePackageNames } from '../../shared/package-names'
 import { isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
 import { PnpmPatches } from '../../shared/pnpm-patches'
@@ -31,6 +32,7 @@ import type {
   DependencyEntry,
   HeldUpgrade,
   NetworkProfile,
+  NotOffered,
   OnPackageReadyCallback,
   PackageInfo,
   PackageLoadProgress,
@@ -639,6 +641,7 @@ export class PackageDetector {
           deprecated: noteOn(gated.deprecations, effectiveLatest),
           enginesNode: noteOn(gated.engines, effectiveLatest),
           notOffered,
+          newerVersions: () => this.withCooldown(dep.name, offers),
           heldByCooldown: held,
           heldUpgrades,
           heldMajors,
@@ -661,6 +664,21 @@ export class PackageDetector {
   /** Whether `ignoreMajor` rules the version out, be it on offer or held by the cooldown. */
   private isIgnoredMajor(name: string, installed: semver.SemVer, version: string): boolean {
     return isBreakingUpdate(installed, version) && this.ignoresMajor(name)
+  }
+
+  /** The newer versions, with a mark on those that the release-age cooldown would hold back. */
+  private withCooldown(name: string, { data, newerVersions }: Offers): NotOffered[] {
+    const versions = newerVersions()
+    const exemption = releaseAgeExemption(name, this.minimumReleaseAgeExclude)
+    const held = versionsInCooldown(
+      versions.map(({ version }) => version),
+      data.publishTimes,
+      {
+        minimumReleaseAgeMinutes: exemption === 'all' ? 0 : this.minimumReleaseAge,
+        exemptRanges: exemption === 'all' ? [] : exemption,
+      }
+    )
+    return versions.map((one) => (held.has(one.version) ? { ...one, inCooldown: true } : one))
   }
 
   /**

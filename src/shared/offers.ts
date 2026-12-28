@@ -10,6 +10,12 @@ export interface Offers {
   deprecated: string[]
   /** What would have been offered otherwise, and why it is not. */
   notOffered: NotOffered[]
+  /**
+   * Every newer stable version, the lowest first, and why it is not on offer unless it is the one
+   * for the range or the latest. Made on demand: only a vulnerability that nothing on offer fixes
+   * asks for it.
+   */
+  newerVersions: () => NotOffered[]
 }
 
 /**
@@ -90,10 +96,27 @@ export function selectOffers(
   if (elsewhere && elsewhere !== prerelease && semver.gt(elsewhere, latestVersion)) {
     notOffered.push({ version: elsewhere, reason: 'otherChannel' })
   }
+
+  const newerVersions = () => {
+    const skipped = new Set(deprecated)
+    const stable = newer.filter((version) => semver.prerelease(version) === null)
+    return stable.reverse().map((version): NotOffered => {
+      const message = messages.get(version)
+      return {
+        version,
+        ...(tag !== undefined && semver.gt(version, tag)
+          ? { reason: 'aboveLatestTag', latestTag: tag }
+          : { reason: skipped.has(version) ? 'deprecated' : 'notNewest' }),
+        ...(message ? { deprecated: message } : {}),
+      }
+    })
+  }
+
   return {
     data: { ...parsed, latestVersion, allVersions, prereleaseVersions },
     deprecated,
     notOffered,
+    newerVersions,
   }
 }
 
@@ -101,10 +124,21 @@ export function selectOffers(
 export function describeNotOffered({
   reason,
   latestTag,
-}: Pick<NotOffered, 'reason' | 'latestTag'>): string {
-  if (reason === 'aboveLatestTag') return `above the registry's latest tag (${latestTag})`
-  if (reason === 'otherChannel') return 'a prerelease of another channel'
-  return reason === 'deprecated' ? 'deprecated' : 'a prerelease'
+  deprecated,
+  inCooldown,
+}: Omit<NotOffered, 'version'>): string {
+  const why = {
+    aboveLatestTag: `above the registry's latest tag (${latestTag})`,
+    deprecated: 'deprecated',
+    prerelease: 'a prerelease',
+    otherChannel: 'a prerelease of another channel',
+    notNewest: 'not the newest version',
+  }
+  const more = [
+    ...(inCooldown ? ['still inside the cooldown'] : []),
+    ...(deprecated && reason !== 'deprecated' ? ['deprecated'] : []),
+  ]
+  return [why[reason], ...more].join(' and ')
 }
 
 /** The block of a report about them, one line for each version however many files declare it. */

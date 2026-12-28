@@ -15,6 +15,7 @@ import {
   fetchVulnerabilitiesPerVersion,
   type HeadlessVulnerability,
   KnownAdvisories,
+  remainingQuestions,
   summarizeVulnerabilities,
   versionsInQuestion,
 } from '../audit'
@@ -29,6 +30,7 @@ import {
   type HeadlessRunFindings,
   renderNothingUpgraded,
   renderPlainReport,
+  unofferedFixLines,
   upToFive,
 } from './report'
 import type { ApplyTarget, HeadlessOptions } from './types'
@@ -169,7 +171,7 @@ export class HeadlessRunner {
         assessed = await this.assess(known, packages, outdated, options)
         // Last, below the install's own output, and also when the install failed. The plain report
         // says it on stdout.
-        if (!plain) this.warnAboutCooldownNotices(assessed.vulnerabilities)
+        if (!plain) this.warnAboutOpenHoles(assessed.vulnerabilities)
         const movedPeers = await describeMovedPeerRanges([...choices.keys()], this.options)
         if (movedPeers) console.error(chalk.yellow(movedPeers))
       }
@@ -266,6 +268,10 @@ export class HeadlessRunner {
       })),
       (failure) => failures.push(failure)
     )
+    // Rarely any: only when nothing on offer fixes a hole.
+    await known.ask(remainingQuestions(packages, known, installed), (failure) =>
+      failures.push(failure)
+    )
     warnAboutFailedAudit(
       'the installed and the newer versions could not be checked for vulnerabilities',
       failures
@@ -297,11 +303,12 @@ export class HeadlessRunner {
   }
 
   /** Warn on stderr about each known vulnerability that no upgrade fixes but the user can act on. */
-  private warnAboutCooldownNotices(vulnerabilities: Map<PackageInfo, HeadlessVulnerability>): void {
+  private warnAboutOpenHoles(vulnerabilities: Map<PackageInfo, HeadlessVulnerability>): void {
     const cooldown = this.detector.getCooldownDiagnostics()
-    if (!cooldown) return
-    const lines = describeCooldownNotices(cooldownNotices(vulnerabilities), cooldown)
-    if (lines.length > 0) console.error(chalk.yellow(`Warning: ${lines.join('\n')}`))
+    const held = cooldown ? describeCooldownNotices(cooldownNotices(vulnerabilities), cooldown) : []
+    for (const lines of [held, unofferedFixLines(vulnerabilities)]) {
+      if (lines.length > 0) console.error(chalk.yellow(`Warning: ${lines.join('\n')}`))
+    }
   }
 
   /**
@@ -426,8 +433,8 @@ export class HeadlessRunner {
     if (target === 'patch') {
       // Strictly patch-level: computed from the full version list, not `rangeVersion` (which may
       // be a minor bump). Null when the only updates cross a minor boundary.
-      const { allVersions = [], skippedVersions = [] } = pkg
-      const offered = allVersions.filter((version) => !skippedVersions.includes(version))
+      const skipped = new Set(pkg.skippedVersions)
+      const offered = (pkg.allVersions ?? []).filter((version) => !skipped.has(version))
       return findHighestPatchVersion(pkg.currentVersion, offered, pkg.majorIgnored)
     }
     // minor: in-range bump only; major-only updates are skipped.

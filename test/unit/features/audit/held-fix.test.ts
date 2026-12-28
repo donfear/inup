@@ -9,7 +9,7 @@ import {
   fixOutOfReach,
   KnownAdvisories,
 } from '../../../../src/features/audit'
-import type { NotOfferedFix } from '../../../../src/shared/types'
+import type { NotOffered, NotOfferedFix } from '../../../../src/shared/types'
 import { advisoryEndpoint } from '../../../helpers/advisory-endpoint'
 
 const held = (version: string) => ({
@@ -44,7 +44,7 @@ async function heldFixes(pkg: Subject, affected: string[], installed?: string) {
   const known = new KnownAdvisories(declared, await fetchVulnerabilitiesPerVersion(declared))
   const kept = [...(pkg.heldUpgrades ?? []), ...(pkg.heldMajors ?? [])].map((one) => one.version)
   const now = [pkg.applied, installed].filter((version) => version !== undefined)
-  const beyond = checkable(pkg.notOffered).map((one) => one.version)
+  const beyond = (pkg.newerVersions?.() ?? []).map((one) => one.version)
   const versions = [pkg.rangeVersion, pkg.latestVersion, ...now, ...kept, ...beyond]
   await known.ask([{ name: 'vuln', versions }])
   const counted = ['^1.0.0', ...now].flatMap((version) => known.of('vuln', version) ?? [])
@@ -177,7 +177,10 @@ describe('findHeldFixes, with versions that are not offered', () => {
     reason: 'aboveLatestTag' as const,
     latestTag: '1.0.0',
   })
-  const beyond = (pkg: Subject) => ({ ...pkg, notOffered: [above('3.0.0')] })
+  const beyond = (pkg: Subject, ...others: NotOffered[]) => ({
+    ...pkg,
+    newerVersions: () => [...others, above('3.0.0')],
+  })
 
   it('names the one that fixes what nothing else does', async () => {
     expect(await heldFixes(beyond(onHold()), ['<3.0.0'])).toEqual({
@@ -206,17 +209,44 @@ describe('findHeldFixes, with versions that are not offered', () => {
     })
   })
 
-  it('says nothing about a prerelease, about which npm says nothing', async () => {
+  it('is the lowest, in the declared range before outside it, and not deprecated', async () => {
+    const passed = (version: string, deprecated?: string): NotOffered => ({
+      version,
+      reason: 'notNewest',
+      ...(deprecated ? { deprecated } : {}),
+    })
+    const all = [passed('1.1.0'), passed('1.2.0'), passed('2.0.0')]
+    const fixOf = async (pkg: Subject, ...affected: string[]) =>
+      (await heldFixes(pkg, affected)).notOfferedFix
+    expect(await fixOf(beyond(onHold(), ...all), '<1.0.1')).toEqual({
+      ...passed('1.1.0'),
+      clears: 1,
+    })
+    expect(await fixOf(beyond(onHold(), ...all), '<1.2.0')).toMatchObject({ version: '1.2.0' })
+    expect(await fixOf(beyond(onHold(), ...all), '<=1.2.0')).toMatchObject({ version: '2.0.0' })
+    // One that fixes more is better than one that is nearer.
+    const both = await fixOf(beyond(onHold(), ...all), '<1.1.0', '<2.0.0')
+    expect(both).toMatchObject({ version: '2.0.0', clears: 2 })
+    // The deprecated one only when no other in the range has the fix.
+    const old = passed('1.1.0', 'broken')
+    const others = [passed('1.2.0'), passed('2.0.0')]
+    expect(await fixOf(beyond(onHold(), old, ...others), '<1.1.0')).toEqual({
+      ...passed('1.2.0'),
+      clears: 1,
+    })
+    expect(await fixOf(beyond(onHold(), old, passed('2.0.0')), '<1.1.0')).toEqual({
+      ...old,
+      clears: 1,
+    })
+    // The range is that of the version that was just written.
+    const written = { ...beyond(onHold(), ...all), applied: '^2.0.0' }
+    expect(await fixOf(written, '<3.0.0')).toMatchObject({ version: '3.0.0' })
+  })
+
+  it('counts out the prereleases, about which npm says nothing', () => {
     const rc = { version: '2.0.0-rc.1', reason: 'prerelease' as const }
     expect(checkable([rc, above('3.0.0')])).toEqual([above('3.0.0')])
     expect(checkable()).toEqual([])
-    const pkg = { ...onHold(), notOffered: [rc] }
-    expect(await heldFixes(pkg, ['<2.0.0'])).toEqual({})
-    // Not when it was asked about either, because another package.json declares it.
-    const declared = ['^1.0.0', '2.0.0-rc.1'].map((version) => ({ name: 'vuln', version }))
-    const known = new KnownAdvisories(declared, await fetchVulnerabilitiesPerVersion(declared))
-    expect(known.of('vuln', '2.0.0-rc.1')).toEqual([])
-    expect(findHeldFixes(pkg, known.of('vuln', '^1.0.0') ?? [], known)).toEqual({})
   })
 })
 

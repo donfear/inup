@@ -344,7 +344,9 @@ function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
   } else if (isNewest && !heldByCooldown && !notOffered && reason !== 'notChecked') {
     facts.push('there is no newer version')
   } else if (reason === 'noFix' && !entry.majorIgnored) {
-    facts.push(notOffered ? 'no version on offer fixes it' : 'no newer version fixes it')
+    // npm says nothing about prereleases, so neither does this.
+    const isUnclear = notOffered?.some(({ version }) => semver.prerelease(version) !== null)
+    facts.push(isUnclear ? 'no version on offer fixes it' : 'no newer version fixes it')
   }
   if (installedInCooldown) {
     facts.push(

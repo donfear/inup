@@ -6,7 +6,7 @@ import {
   renderPlainReport,
 } from '../../../../src/features/headless/report'
 import { HEADLESS_SCHEMA_VERSION } from '../../../../src/features/headless/types'
-import type { PackageInfo } from '../../../../src/shared/types'
+import type { NotOffered, PackageInfo } from '../../../../src/shared/types'
 import { makePackageInfo } from '../../../fixtures/package-info-factory'
 
 const vulnerability = (overrides?: Partial<HeadlessVulnerability>): HeadlessVulnerability => ({
@@ -803,8 +803,9 @@ describe('newer versions that are not offered', () => {
   })
 
   it('are the reason why a vulnerability stays, when one has the fix', () => {
-    const reported = (notOffered: PackageInfo['notOffered'], fix?: object) => {
-      const pkg = upToDate({ notOffered })
+    const isStable = ({ version }: NotOffered) => !version.includes('-')
+    const reported = (notOffered: NotOffered[], fix?: object) => {
+      const pkg = upToDate({ notOffered, newerVersions: () => notOffered.filter(isStable) })
       const found = vulnerability(
         fix ? { notOfferedFix: { ...above, clears: 2, ...fix } } : undefined
       )

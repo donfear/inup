@@ -50,14 +50,15 @@ export interface HeldFix extends HeldUpgrade, FixedAdvisories {}
 export interface IgnoredFix extends HeldVersion, FixedAdvisories {}
 
 /**
- * A version that would be on offer, if it were not that the registry's `latest` tag is on an older
- * one, that its author deprecated it while another one fits, or that it is a prerelease.
+ * A newer version that is not on offer, because the registry's `latest` tag is on an older one, its
+ * author deprecated it while another one fits, it is a prerelease, or there is a newer one.
  */
 export interface NotOffered {
   version: string
-  reason: 'aboveLatestTag' | 'deprecated' | 'prerelease' | 'otherChannel'
+  reason: 'aboveLatestTag' | 'deprecated' | 'prerelease' | 'otherChannel' | 'notNewest'
   latestTag?: string // With aboveLatestTag: the version the tag is on
-  deprecated?: string // With deprecated: what its author says
+  deprecated?: string // What its author says, if it is deprecated, whatever the reason is
+  inCooldown?: true // The release-age cooldown would hold it back as well. Only known of a fix
 }
 
 /** The same for one that fixes a known vulnerability nothing on offer fixes. */
@@ -119,6 +120,7 @@ export interface PackageInfo {
   allVersions?: string[] // The versions up to the ones on offer, as far as the package's own channel goes
   skippedVersions?: string[] // Of those, the newer ones that are not on offer because they are deprecated
   notOffered?: NotOffered[] // What would be on offer otherwise, and why it is not
+  newerVersions?: () => NotOffered[] // Every newer stable version, the lowest first, with why it isn't on offer in case it isn't
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
   heldUpgrades?: HeldUpgrade[] // All the versions heldByCooldown counts, the lowest first
   heldMajors?: HeldVersion[] // Not in those: the ones that ignoreMajor rules out as well, the lowest first
