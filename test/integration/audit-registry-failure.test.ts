@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -95,6 +95,7 @@ describe('advisory audit when one registry fails', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
     rmSync(projectDir, { recursive: true, force: true })
     process.exitCode = originalExitCode
     vi.restoreAllMocks()
@@ -141,6 +142,42 @@ describe('advisory audit when one registry fails', () => {
     expect(report.summary).toMatchObject({ outdated: 1, vulnerable: null, auditFailed: 1 })
     expect(report.outdated[0]).toMatchObject({ name: '@down/sdk', auditFailed: true })
     expect(publicAdvisoryRequests).toEqual([])
+  })
+
+  it('warns once about a registry, however many versions of a package it holds', async () => {
+    writeProject({ axios: '^0.27.0' })
+    for (let i = 0; i < 40; i++) {
+      const dir = join(projectDir, 'packages', `p${i}`)
+      mkdirSync(dir, { recursive: true })
+      const manifest = { name: `p${i}`, dependencies: { '@down/sdk': `^2.0.${i}` } }
+      writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+    }
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await runCli(cliOptions({ json: true }))
+
+    const warnings = error.mock.calls.flat().filter((line) => line.includes('vulnerabilities'))
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('1 package(s) not audited: @down/sdk')
+    const report = JSON.parse(String(log.mock.calls[0][0]))
+    expect(report.summary).toMatchObject({ outdated: 41, vulnerable: 1, auditFailed: 1 })
+  })
+
+  it('never prints a token, not even one with a line break in it', async () => {
+    writeProject({ '@down/sdk': '^2.0.0' })
+    appendFileSync(join(projectDir, '.npmrc'), `//127.0.0.1:9/:_authToken=\${INUP_TEST_TOKEN}\n`)
+    vi.stubEnv('INUP_TEST_TOKEN', 'npm_first\nsecond')
+    const printed = (['log', 'warn', 'error'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {})
+    )
+
+    await runCli(cliOptions({ json: true }))
+
+    const text = printed.flatMap((spy) => spy.mock.calls.flat()).join('\n')
+    expect(text).toContain(`could not be checked at ${DOWN_REGISTRY} — its credentials`)
+    expect(text).not.toContain('npm_first')
+    expect(text).not.toContain('second')
   })
 
   it('reports a clean audit as before when no registry fails', async () => {

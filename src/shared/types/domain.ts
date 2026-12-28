@@ -63,7 +63,6 @@ export interface PackageInfo {
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
   patchPins?: string[] // Version selectors of the pnpm patches pinned to this package (`16.3.5`, `^2.0.0`)
   heldByPatch?: string // pnpm patch key (`next@16.3.5`) the --apply bump would orphan, so it is skipped
-  applied?: string // The specifier --apply wrote for this declaration
   revertedByVerify?: string // The verify command this package's --apply upgrade failed, so it was put back
   lookupFailed?: boolean // The registry returned nothing (network, auth, not found): updates unknown
 }
@@ -139,8 +138,7 @@ export interface UpgradeOptions extends VulnerabilityDisplayOptions {
   adaptive?: boolean
   concurrency?: number // Pin registry fetch parallelism (1..24) and disable adaptation
   minimumReleaseAge?: number // Minutes a version must have been public before it's offered. 0/absent disables.
-  minimumReleaseAgeExclude?: string[] // Package names/patterns exempt from minimumReleaseAge, optionally only at some versions (name@1.2.3)
-  minimumReleaseAgeSource?: string // Where minimumReleaseAge was set, for reports: a flag, inup's config file or the package manager's
+  minimumReleaseAgeExclude?: string[] // Package names/patterns exempt from minimumReleaseAge
   global?: boolean // `inup -g`: the packages are global installs listed in a throwaway manifest
   audit?: boolean // Check vulnerabilities on every run; false skips it (--no-audit). Defaults to true
   verify?: string // Command the upgrades must keep passing (--verify or the config file); the ones it fails are reverted

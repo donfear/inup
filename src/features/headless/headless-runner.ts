@@ -1,6 +1,4 @@
 import chalk from 'chalk'
-import { formatAge } from '../../shared/duration'
-import { InstalledVersions } from '../../shared/installed-versions'
 import { PackageManagerDetector } from '../../shared/package-manager'
 import { findBlockingPatch } from '../../shared/pnpm-patches'
 import { ConsoleUtils } from '../../shared/terminal'
@@ -13,18 +11,15 @@ import {
   fetchVulnerabilitiesPerVersion,
   type PackageVulnerabilities,
 } from '../audit'
-import type { ReleaseHistory } from '../changelog'
 import { PackageDetector, PackageUpgrader, VerifiedUpgrade } from '../upgrade'
-import { renderAgentReport } from './agent-report'
 import { buildHeadlessReport, failedLookupNames, renderPlainReport } from './report'
 import type { ApplyTarget, HeadlessOptions } from './types'
-import { upgradePaths } from './upgrade-paths'
 
 /**
  * Non-interactive entry point. Resolves the outdated list without rendering the TUI, then either
- * emits a JSON report (--json), a short one for AI agents (--agent) or a plain line-based report.
- * With --check, sets a non-zero exit code when updates exist so CI can gate on it. With --apply,
- * writes the bumps to package.json and runs install — the only non-interactive write path.
+ * emits a JSON report (--json) or a plain line-based report. With --check, sets a non-zero exit
+ * code when updates exist so CI can gate on it. With --apply, writes the bumps to package.json and
+ * runs install — the only non-interactive write path.
  *
  * This is the headless counterpart to the interactive `UpgradeRunner`; it shares the
  * `PackageDetector` (scan/resolve) and, for --apply, the `PackageUpgrader` (write + install).
@@ -48,14 +43,6 @@ export class HeadlessRunner {
       // react-dom`) turns a name into the filter. stderr keeps `--json` stdout a pure document.
       const only = this.options?.onlyPackages ?? []
       if (only.length > 0) console.error(chalk.gray(`Checking only ${only.join(', ')}`))
-
-      // Said every run too: it may come from the package manager's config rather than inup's, and
-      // a version it holds back would otherwise look like one inup missed.
-      const cooldown = this.detector.getCooldownDiagnostics()
-      if (cooldown) {
-        const age = formatAge(cooldown.minimumReleaseAge)
-        console.error(chalk.gray(`Release-age cooldown: ${age}, from ${cooldown.source}`))
-      }
 
       // --no-audit: no advisory request at all, and the report says vulnerabilities are unknown.
       const audit = this.options?.audit ?? true
@@ -114,25 +101,22 @@ export class HeadlessRunner {
 
       // Audit the current versions (bulk requests, best-effort) and cross-reference each
       // advisory against the upgrade targets, so the report says whether upgrading *fixes* it.
-      const [vulnerabilities, changelogs] = await Promise.all([
-        auditVulnerabilities(outdated, advisories),
-        options.changelog ? this.fetchChangelogs(outdated) : undefined,
-      ])
+      const vulnerabilities = await auditVulnerabilities(outdated, advisories)
 
       // Before the report is built, so it can say which packages --apply left alone and why.
       if (options.apply) {
         this.holdPatchedPackages(outdated, options.target ?? 'minor')
       }
 
-      const cooldownResult = this.detector.getCooldownDiagnostics()
+      const cooldown = this.detector.getCooldownDiagnostics()
 
       // A cooldown that could not act must say so. It fails open on missing publish times, so
       // staying quiet here would present an inert control as a satisfied one — and this is the
       // path CI gates on. stderr keeps `--json` stdout a pure document.
-      if (cooldownResult && !cooldownResult.publishTimesAvailable) {
+      if (cooldown && !cooldown.publishTimesAvailable) {
         console.error(
           chalk.yellow(
-            `Warning: the release-age cooldown (${cooldownResult.minimumReleaseAge} minutes, from ${cooldownResult.source}) had no effect — the registry did not return publish times for any package.`
+            `Warning: --minimum-release-age ${cooldown.minimumReleaseAge} had no effect — the registry did not return publish times for any package.`
           )
         )
       }
@@ -156,31 +140,20 @@ export class HeadlessRunner {
       // --apply writes the bumps + lockfile. The scan above already honored the config file
       // (ignore/exclude/scanDirs), so the set we write is exactly the set we report — never more.
       if (options.apply) {
-        await this.applyUpgrades(outdated, options)
+        await this.applyUpgrades(outdated, options.target ?? 'minor', !!options.json)
       }
 
-      if (options.json || options.agent) {
+      if (options.json) {
         // From the outdated set found before --apply: the report describes what this run addressed,
         // marking what --apply held back or --verify put back. stdout is reserved for it alone.
-        const report = buildHeadlessReport(packages, outdated, audit ? vulnerabilities : null, {
-          cooldown: cooldownResult,
-          unaudited,
-          unreadable: this.detector.getUnreadableManifests(),
-          changelogs,
-          installed: this.findInstalled(outdated),
-        })
-        const cwd = this.options?.cwd ?? process.cwd()
-        console.log(
-          options.json
-            ? JSON.stringify(report, null, 2)
-            : renderAgentReport(report, {
-                root: cwd,
-                only,
-                global: this.options?.global ?? false,
-                apply: options.apply ?? false,
-                verify: this.options?.verify,
-              })
+        const report = buildHeadlessReport(
+          packages,
+          outdated,
+          audit ? vulnerabilities : null,
+          cooldown,
+          unaudited
         )
+        console.log(JSON.stringify(report, null, 2))
       } else if (!options.apply) {
         console.log(renderPlainReport(outdated, vulnerabilities, packages))
       }
@@ -196,21 +169,6 @@ export class HeadlessRunner {
       console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`))
       process.exit(2)
     }
-  }
-
-  /** Read last, so after --apply it is what the install put there. */
-  private findInstalled(outdated: PackageInfo[]): Map<PackageInfo, string | undefined> {
-    const installed = new InstalledVersions()
-    return new Map(outdated.map((pkg) => [pkg, installed.find(pkg.name, pkg.packageJsonPath)]))
-  }
-
-  /** Loaded on demand: most headless runs never read release notes. */
-  private async fetchChangelogs(outdated: PackageInfo[]): Promise<ReleaseHistory[]> {
-    ConsoleUtils.showProgress('Reading release notes…')
-    const { ReleaseHistoryService } = await import('../changelog')
-    const changelogs = await new ReleaseHistoryService().fetchHistories(upgradePaths(outdated))
-    ConsoleUtils.clearProgress()
-    return changelogs
   }
 
   /**
@@ -239,7 +197,7 @@ export class HeadlessRunner {
       const more = names.length > 5 ? ` (+${names.length - 5} more)` : ''
       console.error(
         chalk.yellow(
-          `Warning: vulnerabilities could not be checked at ${registry} — ${message}. ${names.length} package(s) not audited: ${names.slice(0, 5).join(', ')}${more}`
+          `Warning: vulnerabilities could not be checked${registry ? ` at ${registry}` : ''} — ${message}. ${names.length} package(s) not audited: ${names.slice(0, 5).join(', ')}${more}`
         )
       )
     }
@@ -253,29 +211,28 @@ export class HeadlessRunner {
    */
   private async applyUpgrades(
     outdated: PackageInfo[],
-    { target = 'minor', json, agent = false }: HeadlessOptions
+    target: ApplyTarget,
+    json: boolean
   ): Promise<void> {
-    const quiet = !!json || agent
     const choices = this.buildChoices(outdated, target)
     if (choices.size === 0) return
 
     const packageManager = PackageManagerDetector.resolve(this.options)
-    // With --json or --agent, run the upgrader quietly: its own progress + the install child's
-    // stdout go to stderr, leaving stdout for the report only.
+    // With --json, run the upgrader quietly: its own progress + the install child's stdout go to
+    // stderr, leaving stdout for the JSON document only.
     const upgrader = new PackageUpgrader(packageManager, {
-      quiet,
+      quiet: json,
       global: this.options?.global,
     })
     const command = this.options?.verify
     if (!command) {
-      markApplied(choices, await upgrader.upgradePackages([...choices.values()]))
+      await upgrader.upgradePackages([...choices.values()])
       return
     }
 
     const cwd = this.options?.cwd ?? process.cwd()
-    const verified = new VerifiedUpgrade(upgrader, { command, cwd, quiet, captureOutput: agent })
-    const { reverted, written } = await verified.run([...choices.values()])
-    markApplied(choices, written)
+    const verified = new VerifiedUpgrade(upgrader, { command, cwd, quiet: json })
+    const { reverted } = await verified.run([...choices.values()])
     // So the report never lists an upgrade --verify put back as applied.
     for (const [pkg, choice] of choices) {
       if (reverted.includes(choice.name)) pkg.revertedByVerify = command
@@ -375,16 +332,5 @@ export class HeadlessRunner {
     // minor: in-range bump only; major-only updates are skipped.
     if (!pkg.hasRangeUpdate) return null
     return pkg.rangeVersion || null
-  }
-}
-
-/** Stamp each package whose choice was written with the specifier it now has. */
-function markApplied(
-  choices: Map<PackageInfo, PackageUpgradeChoice>,
-  written: PackageUpgradeChoice[]
-): void {
-  const applied = new Set(written)
-  for (const [pkg, choice] of choices) {
-    if (applied.has(choice)) pkg.applied = choice.targetVersion
   }
 }

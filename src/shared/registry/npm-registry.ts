@@ -35,14 +35,18 @@ export type PackageVersionData = ParsedVersions
 
 const inFlightLookups = new InflightMap<PackageVersionData>()
 
-// Time allowed until a registry response's headers arrive. A stalled connection
-// that never answers would otherwise stay invisible to the completion-based
-// adaptive controller; with the timeout it surfaces as a transient error the
-// controller reacts to and the retry loop handles. Bodies have no timeout.
-const HEADERS_TIMEOUT_MS = 30_000
+// Time allowed until a registry response's headers arrive, then between the chunks
+// of its body. A stalled connection would otherwise stay invisible to the
+// completion-based adaptive controller, and keep the run waiting forever; with the
+// timeout it surfaces as a transient error the controller reacts to and the retry
+// loop handles. A body that keeps coming has no time limit.
+const SILENCE_TIMEOUT_MS = 30_000
 
 const MAX_REGISTRY_ATTEMPTS = 3
 const RETRY_BACKOFF_MS = [500, 1500, 3000]
+// The longest Retry-After worth waiting for. A registry that asks for more gets no second
+// request: it would refuse that too, and somebody is waiting for this run.
+const MAX_RETRY_AFTER_MS = 120_000
 
 async function getFreshPackageData(
   packageName: string,
@@ -303,7 +307,7 @@ async function attemptWithNodeHttp(
     const { statusCode, headers, body } = await httpRequest(target.origin, {
       path,
       headers: requestHeaders,
-      headersTimeoutMs: HEADERS_TIMEOUT_MS,
+      silenceTimeoutMs: SILENCE_TIMEOUT_MS,
       signal,
     })
 
@@ -379,6 +383,7 @@ async function fetchFromRegistryWithRetries(
       // sleeps are deliberately NOT timed into the controller's latency EWMA.
       const congestedWait =
         outcome.kind === 'congested' && outcome.retryAfterMs !== null ? outcome.retryAfterMs : null
+      if (congestedWait !== null && congestedWait > MAX_RETRY_AFTER_MS) break
       const backoff =
         congestedWait ?? RETRY_BACKOFF_MS[Math.min(attempt, RETRY_BACKOFF_MS.length - 1)]
       if (signal) await delay(backoff, undefined, { signal })
@@ -398,6 +403,8 @@ async function fetchPackageFromRegistry(
   // Scoped packages may live on a different registry (with credentials) than
   // unscoped ones — resolved from the npm config chain, memoized per scope.
   const target = registryTargetFor(packageName)
+  // Nobody knows where this package lives, so nobody is asked. npmConfigIssues() says why.
+  if (!target) return { latestVersion: 'unknown', allVersions: [] }
   const path = encodeRegistryPath(packageName, target.pathPrefix)
   const outcome = await fetchFromRegistryWithRetries(
     target,

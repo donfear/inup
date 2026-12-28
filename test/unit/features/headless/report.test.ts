@@ -31,8 +31,6 @@ describe('buildHeadlessReport', () => {
       heldByCooldown: 0,
       failed: 0,
       auditFailed: 0,
-      unreadable: 0,
-      applied: 0,
     })
     expect(report.outdated[0]).toMatchObject({
       name: 'test-pkg',
@@ -385,9 +383,13 @@ describe('failed audit reporting', () => {
   it('flags only the unaudited entries and keeps the count of the audited ones', () => {
     const vulns = new Map([[axios, vulnerability()]])
 
-    const report = buildHeadlessReport([axios, scoped], [axios, scoped], vulns, {
-      unaudited: new Set([scoped]),
-    })
+    const report = buildHeadlessReport(
+      [axios, scoped],
+      [axios, scoped],
+      vulns,
+      null,
+      new Set([scoped])
+    )
 
     expect(report.summary).toMatchObject({ vulnerable: 1, auditFailed: 1 })
     expect(report.outdated[0]).not.toHaveProperty('auditFailed')
@@ -396,9 +398,13 @@ describe('failed audit reporting', () => {
   })
 
   it('reports vulnerable as null when no outdated package was audited', () => {
-    const report = buildHeadlessReport([axios, scoped], [axios, scoped], new Map(), {
-      unaudited: new Set([axios, scoped]),
-    })
+    const report = buildHeadlessReport(
+      [axios, scoped],
+      [axios, scoped],
+      new Map(),
+      null,
+      new Set([axios, scoped])
+    )
 
     expect(report.summary).toMatchObject({ vulnerable: null, auditFailed: 2 })
   })
@@ -408,7 +414,8 @@ describe('failed audit reporting', () => {
       [axios, axiosElsewhere, scoped],
       [axios, axiosElsewhere, scoped],
       new Map(),
-      { unaudited: new Set([axios, axiosElsewhere]) }
+      null,
+      new Set([axios, axiosElsewhere])
     )
 
     expect(report.summary).toMatchObject({ vulnerable: 0, auditFailed: 1 })
@@ -418,38 +425,8 @@ describe('failed audit reporting', () => {
   it('keeps vulnerable at 0 with nothing outdated, whatever failed', () => {
     const fresh = makePackageInfo({ name: 'fresh', isOutdated: false })
 
-    const report = buildHeadlessReport([fresh], [], new Map(), { unaudited: new Set() })
+    const report = buildHeadlessReport([fresh], [], new Map(), null, new Set())
 
     expect(report.summary).toMatchObject({ vulnerable: 0, auditFailed: 0 })
-  })
-})
-
-describe('what --apply wrote', () => {
-  it('names the new specifier on each entry written, and counts them', () => {
-    const written = makePackageInfo({ applied: '^1.1.0' })
-    const left = makePackageInfo({ name: 'left-alone' })
-
-    const report = buildHeadlessReport([written, left], [written, left], new Map())
-
-    expect(report.summary.applied).toBe(1)
-    expect(report.outdated[0].applied).toBe('^1.1.0')
-    expect(report.outdated[1]).not.toHaveProperty('applied')
-  })
-})
-
-describe('manifests that could not be read', () => {
-  it('lists each one with its reason', () => {
-    const unreadable = [
-      { packageJsonPath: '/repo/a/package.json', reason: 'expected a JSON object' },
-    ]
-
-    const report = buildHeadlessReport([], [], new Map(), { unreadable })
-
-    expect(report.summary.unreadable).toBe(1)
-    expect(report.unreadable).toEqual(unreadable)
-  })
-
-  it('is an empty list when every manifest was read', () => {
-    expect(buildHeadlessReport([], [], new Map()).unreadable).toEqual([])
   })
 })

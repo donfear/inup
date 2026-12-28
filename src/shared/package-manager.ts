@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import chalk from 'chalk'
 import { findUp } from './fs/find-up'
-import { readPackageJson } from './fs/io'
+import { readOptionalText, readPackageJson } from './fs/io'
 import type { PackageManager, PackageManagerInfo, UpgradeOptions } from './types'
 
 /**
@@ -87,9 +87,31 @@ export class PackageManagerDetector {
     return PACKAGE_MANAGERS.npm
   }
 
-  /** The same answer as `detect`, npm fallback included, without its warnings: for reading config. */
-  static detectQuietly(cwd: string): PackageManager {
-    return (PackageManagerDetector.find(cwd, { quiet: true }) ?? PACKAGE_MANAGERS.npm).name
+  /** What `detect` finds, without its warnings and its fallback to npm: for reading config. */
+  static detectQuietly(cwd: string): PackageManager | undefined {
+    return PackageManagerDetector.find(cwd, { quiet: true })?.name
+  }
+
+  /**
+   * The major version of `name` that the project in `dir` uses, where it can be told without running
+   * it: from `packageManager`, and for Yarn also from the format of the lockfile. Files that can't be
+   * read tell nothing.
+   */
+  static majorVersion(dir: string, name: PackageManager): number | undefined {
+    try {
+      const { packageManager } = readPackageJson(join(dir, 'package.json'))
+      const declared = /^(\w+)@(\d+)/.exec(packageManager ?? '')
+      if (declared?.[1] === name) return Number(declared[2])
+    } catch {
+      // No package.json, or an invalid one: the lockfile may still tell.
+    }
+    if (name !== 'yarn') return undefined
+    try {
+      const lockfile = readOptionalText(join(dir, 'yarn.lock'))
+      return lockfile ? (lockfile.includes('# yarn lockfile v1') ? 1 : 2) : undefined
+    } catch {
+      return undefined
+    }
   }
 
   private static find(cwd: string, { quiet = false } = {}): PackageManagerInfo | null {

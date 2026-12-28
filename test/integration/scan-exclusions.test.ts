@@ -92,6 +92,35 @@ describe('what a scan leaves out', () => {
     expect(await reported('packages/legacy')).toEqual(['legacy-dep'])
   }, 20_000)
 
+  // Patterns that leave nothing of a directory, whether or not they match its own path.
+  it.each([
+    ['^packages/legacy/.+', 'packages/legacy', ['legacy-dep', 'sub-dep']],
+    ['packages/legacy/.*package.json', 'packages/legacy', ['legacy-dep', 'sub-dep']],
+    ['^packages/.+', 'packages', ['a-dep', 'legacy-dep', 'sub-dep']],
+    ['^packages/legacy(/sub)?$', 'packages/legacy', ['legacy-dep', 'sub-dep']],
+  ])(
+    'scans a directory whose whole content %s excludes, when run in it',
+    async (pattern, dir, found) => {
+      write('packages/legacy/sub/package.json', {
+        name: 's',
+        dependencies: { 'sub-dep': '^1.0.0' },
+      })
+      write('inup.config.jsonc', { exclude: [pattern] })
+
+      expect(await reported(dir)).toEqual(found)
+      expect(await reported('.')).not.toContain('legacy-dep')
+    },
+    20_000
+  )
+
+  it('still excludes a part of the directory it is run in', async () => {
+    write('packages/legacy/sub/package.json', { name: 's', dependencies: { 'sub-dep': '^1.0.0' } })
+    write('inup.config.jsonc', { exclude: ['^packages/legacy/sub/.+'] })
+
+    expect(await reported('packages/legacy')).toEqual(['legacy-dep'])
+    expect(await reported('packages')).toEqual(['a-dep', 'legacy-dep'])
+  }, 20_000)
+
   it('keeps reading --exclude from the directory inup runs in', async () => {
     expect(await reported('packages', '^legacy')).toEqual(['a-dep'])
     expect(await reported('packages', '^packages/legacy')).toEqual(['a-dep', 'legacy-dep'])
@@ -111,6 +140,25 @@ describe('what a scan leaves out', () => {
       '   - packages/list/package.json: expected a JSON object',
       '   - packages/null/package.json: expected a JSON object',
     ])
+  }, 20_000)
+
+  it('names five of many unreadable files, one line each, and counts the rest', async () => {
+    // The reason quotes the file, line breaks and all.
+    for (let i = 1; i <= 8; i++) write(`templates/t${i}/package.json`, '{\n"a": <%= name %>\n}')
+
+    await reported('.')
+
+    const warning = stderr.find((line) => line.includes('could not be read'))
+    const lines = warning?.split('\n') ?? []
+    expect(lines[0]).toContain('8 package.json file(s) could not be read')
+    expect(lines.slice(1, 6)).toEqual(
+      [1, 2, 3, 4, 5].map((i) =>
+        expect.stringMatching(
+          new RegExp(`^ {3}- templates/t${i}/package\\.json: .*is not valid JSON$`)
+        )
+      )
+    )
+    expect(lines.slice(6)).toEqual(['   … and 3 more'])
   }, 20_000)
 
   it('says nothing when every package.json reads fine', async () => {

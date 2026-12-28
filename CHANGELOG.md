@@ -7,41 +7,44 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
+### Security
 
-- inup uses the release-age cooldown your package manager is already configured with: `minimumReleaseAge` in `pnpm-workspace.yaml`, `npmMinimalAgeGate` in `.yarnrc.yml`, `min-release-age` in `.npmrc` and `minimumReleaseAge` in `bunfig.toml`, together with their exclusion lists. Before, inup could write a version that was too new and the install then refused it. `--minimum-release-age` and `minimumReleaseAge` in the inup config still take precedence, and `0` turns the cooldown off. ([#214](https://github.com/donfear/inup/issues/214))
-- `minimumReleaseAgeExclude` accepts versions (`"webpack@4.47.0 || 5.102.1"`), to take one vetted release early, and exceptions (`"!@myco/legacy"`).
-- Scripted runs print the cooldown in effect and where it was set, and the `--json` report has it in `cooldown.source`.
-- `--apply --json` says what it wrote: each upgraded entry has the new specifier in `applied`, and `summary.applied` counts them. Before, only a second run could tell.
-- The `--json` report lists every `package.json` it couldn't read, with the reason, in `unreadable`.
-- `inup --agent` prints a report made for AI agents: one line per package however many files declare it, vulnerable ones first, with the commands to run next. In a monorepo with 1,400 outdated entries it is 50 times shorter than `--json`. With `--apply` it says what was written and what is left.
-- Each `--json` entry has the version in `node_modules` in `installed`. A vulnerable range often has a safe version installed, and `--agent` says so.
-- A skill that teaches coding agents to update dependencies with inup: `npx skills add donfear/inup`, or `/plugin install inup --marketplace donfear/inup` in Claude Code. ([guide](docs/guide/agents.md))
-- `inup vite react --agent --changelog` (or `--json`) adds the release notes of every version between the one you declare and the latest, breaking releases first.
-- `report-schema.json`, a JSON Schema of the `--json` report, ships with the package.
+- One bad line in an `.npmrc` no longer sends the names of private packages to the public registry. A variable that isn't set (often `${NPM_TOKEN}` on a developer's machine), a `tokenHelper` with a variable, a token with broken quotes or a `cafile` that is a folder made inup ignore the whole file, its `@scope:registry` lines included, and look those packages up on registry.npmjs.org. So did a line like `cache=${CI_PROJECT_DIR}/.npm` when inup was started with `npm run` or `npx`. Now the rest of the file counts.
+- When your npm config names a registry that inup can't use, the packages it is for are not looked up, and a warning names the file and the reason. That is an address with a variable that isn't set, one that is empty, or one that is no web address, for `registry` as well as for `@scope:registry`. The same goes for a config file that can't be read. Before, inup asked the public registry.
+- Started in a package of a workspace, inup uses the `.npmrc` in the workspace root. Before, it missed the registries set there and asked the public one. As in npm, Bun and pnpm 11 and newer, that goes only for packages that the workspace lists as its members. pnpm 10 and older use the root's `.npmrc` in every project below it, so there inup does the same.
+- Started as `yarn inup` or from a script with Yarn 1, inup asks the registry that your `.npmrc` names. Yarn passes its own default on to everything it runs, so inup asked registry.yarnpkg.com instead. pnpm 10 and older do that when they can't use a line of your `.npmrc`.
+- inup finds the global `npmrc` that npm uses when npm's prefix is not the folder of Node.js, as with Homebrew, when the project's `.npmrc` names it with `globalconfig=`, and when inup is started with `pnpm run` of pnpm 10. Before, it missed the registries set there and asked the public one.
+- On Windows, inup reads the `.npmrc` in the folder that `HOME` names, as npm does, also when that is not your user profile. Before, it looked in the profile only, missed the registries, and asked the public one.
+- An `_auth` without a registry is sent only to the default registry of the file it is in. Before, every registry without credentials of its own received it.
+
+Registries set outside `.npmrc` (`.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.toml`) are still not read. [The guide](docs/guide/faq.md#do-private-registries-and-npmrc-work) says when a private name can still reach the public registry, and what to do about it.
+
+### Changed
+
+- The `.npmrc` of a workspace member no longer counts when inup is started there, because npm, Bun and pnpm 11 and newer ignore it as well. A warning says so when it names a registry or a token: move those lines to the `.npmrc` in the workspace root. With pnpm 10 and older and with Yarn 1, which do read it, it still counts.
+- When versions of your package manager would ask different registries for a package, and inup can't tell which version you use, it doesn't look that package up. That can happen with pnpm and Yarn, in a workspace member with an `.npmrc` of its own and, with pnpm, in a project that lies in a workspace without being listed there. A warning names the files: write `"packageManager": "pnpm@12.21.0"`, or whichever you use, into package.json.
 
 ### Fixed
 
-- One registry that can't answer the security-advisory request no longer wipes out the audit for every package. Before, a scoped registry that was down or had no advisory endpoint (common for private registries) made inup report no vulnerabilities at all, even for public packages. Now only that registry's packages go unchecked: the warning names the registry and its packages, the picker marks just those rows as failed, and `--json` flags each one with `auditFailed: true` and counts them in `summary.auditFailed`.
-- `--json` reports `summary.vulnerable` as `null`, not `0`, when none of the outdated packages could be audited, so a failed audit no longer reads as a clean one.
-- Release notes are found when a changelog heads 9.0.0 with `## 9.0`, as lru-cache does.
-- The picker opens the right page for packages whose repository is an SSH or `git://` address. It used to open `https://github.com/ssh://git@github.com/…`.
+- A `package.json` that can't be read (a stray comma, a merge conflict marker) is named in a warning, with the reason. inup used to skip it without a word, so its dependencies looked up to date. Of many such files, the warning names five and counts the rest.
+- A `package.json` holding `null` or a list no longer stops the whole run.
+- `exclude` patterns in the config file are matched from the config file's directory. When inup ran in a subdirectory of the repo, a pattern such as `^packages/legacy` matched nothing and the excluded packages were reported and upgraded. A directory you run inup in is still scanned, even if a pattern excludes it or everything in it (`^packages/legacy/.+`).
+- One registry that can't answer the security-advisory request no longer wipes out the audit for every package. Before, a scoped registry that was down or had no advisory endpoint (common for private registries) made inup report no vulnerabilities at all, even for public packages. Now only that registry's packages go unchecked: one warning names the registry and its packages, and `--json` flags each one with `auditFailed: true` and counts them in `summary.auditFailed`. The picker keeps the badges it has, says "Audit failed for 2 of 40", and asks the failed registry again when you press `s`.
+- `--json` reports `summary.vulnerable` as `null`, not `0`, when none of the outdated packages could be audited, so a failed audit no longer reads as a clean one. The GitHub Action leaves its `vulnerable` output empty then, and the pull request names the packages that were not checked.
+- A registry token with a line break or another character that can't be sent, as a badly pasted secret may have, was printed in full in the warning about the failed audit and in the `--debug` log. The warning now says what is wrong with the token without repeating it.
+- The picker no longer crashes, losing your selection, when the details, help, theme or timings box is open in a terminal narrower than about 60 columns, or gets resized to that.
+- Boxes in the picker fit small windows: long lines wrap or are cut inside the border, and a box that is too tall scrolls. Before, the right border broke, the top of the screen scrolled away, and the end of the theme list couldn't be reached.
+- The picker draws each update at once. Closing the timings box (`!`) could leave a garbled header, boxes had patches in the wrong background color, and the last column of the list could go missing in xterm and Terminal.app.
+- Emoji in descriptions and release notes no longer push the border out or scroll the screen in terminals that show them wider, such as the one in VS Code.
+- In a narrow terminal the picker's status line gives up its key hint before the number of selected packages, failed lookups or the audit result.
+- Text from security advisories can't send escape codes to your terminal, and package text can't switch the direction in which a line is shown.
 - Upgrading a dependency changes only its version in `package.json`. inup used to write the whole file out again, which put `"workspaces": ["packages/*"]` on three lines, moved keys that look like numbers to the front, and turned `1.0` into `1`.
 - A dependency removed from `package.json` while inup runs is reported as skipped. inup used to add it back.
 - Upgrading a pnpm catalog entry changes only that version in `pnpm-workspace.yaml`. inup used to write the whole file out again, so one upgrade could re-indent every line, re-wrap long lists and turn CRLF line endings into LF.
 - Catalogs whose name YAML reads as a number (`catalogs: { 18: … }`, used as `catalog:18`) are upgraded. inup reported success for them but left the file unchanged.
 - A catalog entry removed from `pnpm-workspace.yaml` while inup runs is reported as skipped and no longer counted as upgraded.
-- A `package.json` that can't be read (a stray comma, a merge conflict marker) is named in a warning, with the reason. inup used to skip it without a word, so its dependencies looked up to date.
-- A `package.json` holding `null` or a list no longer stops the whole run.
-- Release notes of a package in a monorepo come from its own releases and its own changelog. The picker could show the notes another package in the repo published under the same version number.
-- An upgrade whose `package.json` or `pnpm-workspace.yaml` disappeared while inup ran is no longer counted in "Successfully upgraded".
-- The picker no longer crashes, losing your selection, when the details, help, theme or timings box is open in a terminal narrower than about 60 columns, or gets resized to that.
-- Boxes in the picker fit small windows: long lines wrap or are cut inside the border, and what doesn't fit scrolls. Before, the right border broke, the top of the screen scrolled away, and part of the package details or theme list couldn't be reached.
-- The picker draws each update at once. Closing the timings box (`!`) could leave a garbled header, boxes had patches in the wrong background color, and the last column of the list could go missing in xterm and Terminal.app.
-- Emoji in descriptions and release notes no longer push the border out or scroll the screen in terminals that show them wider, such as the one in VS Code.
-- In a narrow terminal the picker's status line gives up its key hint before the number of selected packages, failed lookups or the audit result.
-- Text from security advisories can't send escape codes to your terminal, and package text can't switch the direction in which a line is shown.
-- `exclude` patterns in the config file are matched from the config file's directory. When inup ran in a subdirectory of the repo, a pattern such as `^packages/legacy` matched nothing and the excluded packages were reported and upgraded.
+- A registry that stops in the middle of an answer no longer leaves inup loading forever. After 30 seconds without a byte the package is asked for again, and the security audit gives up after 10 seconds without an answer, or 30 when an answer has begun.
+- A registry that asks to be left alone for an hour no longer keeps inup waiting that long. It waits for up to two minutes; when the registry asks for more, the package is reported as failed at once.
 
 ## [1.9.1] - 2026-11-14
 

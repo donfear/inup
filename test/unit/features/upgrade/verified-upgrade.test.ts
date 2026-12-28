@@ -57,7 +57,6 @@ describe('VerifiedUpgrade', () => {
         for (const { name } of choices) installed.add(name)
         writeFileSync(manifest, `after ${[...installed].join(',')}`)
         writeFileSync(lockfile, 'lock after')
-        return choices
       }),
       reinstall: vi.fn(async () => {
         installed = new Set(
@@ -82,80 +81,17 @@ describe('VerifiedUpgrade', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  describe('with the output captured', () => {
-    const captured = () =>
-      new VerifiedUpgrade(upgrader as unknown as PackageUpgrader, {
-        command: 'npm test',
-        cwd: dir,
-        quiet: true,
-        captureOutput: true,
-      })
-    let stderr: ReturnType<typeof vi.spyOn>
-    beforeEach(() => {
-      stderr = vi.spyOn(console, 'error').mockImplementation(() => {})
-    })
-    afterEach(() => stderr.mockRestore())
-
-    it('says nothing of a command that passes', async () => {
-      spawnSyncMock.mockReturnValue({ status: 0, stdout: '300 tests pass', stderr: 'a warning' })
-
-      await captured().run([choice('a')])
-
-      const printed = stderr.mock.calls.join('\n')
-      expect(printed).not.toContain('300 tests pass')
-      expect(printed).not.toContain('a warning')
-      // Never cut off or killed for printing a lot, which spawnSync does past 1 MB by default.
-      expect(spawnSyncMock.mock.calls[0][1]).toMatchObject({
-        stdio: ['inherit', 'pipe', 'pipe'],
-        maxBuffer: Number.POSITIVE_INFINITY,
-      })
-    })
-
-    it('shows the end of what a failing one printed, on both streams', async () => {
-      spawnSyncMock
-        .mockReturnValueOnce({ status: 0, stdout: 'before' })
-        .mockReturnValueOnce({
-          status: 1,
-          stdout: `${'noise\n'.repeat(5000)}\u001b[31m1 test failed\u001b[39m\n`,
-          stderr: 'TypeError: a is not a function\n',
-        })
-        .mockReturnValue({ status: 0 })
-
-      await captured().run([choice('a')])
-
-      const printed = stderr.mock.calls.join('\n')
-      expect(printed).toContain('noise\n1 test failed\n')
-      expect(printed).toContain('TypeError: a is not a function')
-      expect(printed.length).toBeLessThan(4000)
-    })
-
-    it('shows it too when the command fails before upgrading', async () => {
-      spawnSyncMock.mockReturnValue({ status: 1, stdout: '', stderr: 'no test specified' })
-
-      await expect(captured().run([choice('a')])).rejects.toThrow('fails before upgrading')
-      expect(stderr.mock.calls.join('\n')).toContain('no test specified')
-    })
-
-    it('survives a command that could not start', async () => {
-      spawnSyncMock.mockReturnValue({ status: null, stdout: null, stderr: null })
-      await expect(captured().run([choice('a')])).rejects.toThrow('fails before upgrading')
-    })
-  })
-
   it('keeps everything when the command passes with every upgrade', async () => {
     const result = await verified().run([choice('a'), choice('b')])
 
-    expect(result).toEqual({
-      kept: ['a', 'b'],
-      reverted: [],
-      written: [choice('a'), choice('b')],
-    })
+    expect(result).toEqual({ kept: ['a', 'b'], reverted: [] })
     expect(upgrader.upgradePackages).toHaveBeenCalledTimes(1)
     expect(spawnSyncMock).toHaveBeenCalledTimes(2)
-    expect(spawnSyncMock).toHaveBeenCalledWith(
-      'npm test',
-      expect.objectContaining({ cwd: dir, stdio: 'inherit', shell: true })
-    )
+    expect(spawnSyncMock).toHaveBeenCalledWith('npm test', {
+      cwd: dir,
+      stdio: 'inherit',
+      shell: true,
+    })
     expect(readFileSync(manifest, 'utf-8')).toBe('after a,b')
   })
 
@@ -164,11 +100,7 @@ describe('VerifiedUpgrade', () => {
 
     const result = await verified().run([choice('a'), choice('b'), choice('c')])
 
-    expect(result).toEqual({
-      kept: ['a', 'c'],
-      reverted: ['b'],
-      written: [choice('a'), choice('c')],
-    })
+    expect(result).toEqual({ kept: ['a', 'c'], reverted: ['b'] })
     expect(readFileSync(manifest, 'utf-8')).toBe('after a,c')
     expect(readFileSync(lockfile, 'utf-8')).toBe('lock after')
     const lines = log.mock.calls.map(([line]) => String(line))
@@ -186,11 +118,7 @@ describe('VerifiedUpgrade', () => {
 
     const result = await verified().run([choice('a'), choice('b'), choice('a', nested)])
 
-    expect(result).toEqual({
-      kept: ['a'],
-      reverted: ['b'],
-      written: [choice('a'), choice('a', nested)],
-    })
+    expect(result).toEqual({ kept: ['a'], reverted: ['b'] })
     expect(upgrader.upgradePackages.mock.calls.map(([choices]) => choices)).toEqual([
       [choice('a'), choice('b'), choice('a', nested)],
       [choice('a'), choice('a', nested)],
@@ -204,7 +132,7 @@ describe('VerifiedUpgrade', () => {
 
     const result = await verified().run([choice('a')])
 
-    expect(result).toEqual({ kept: [], reverted: ['a'], written: [] })
+    expect(result).toEqual({ kept: [], reverted: ['a'] })
     expect(upgrader.upgradePackages).toHaveBeenCalledTimes(1)
     expect(spawnSyncMock).toHaveBeenCalledTimes(2)
     expect(upgrader.reinstall).toHaveBeenCalledWith([choice('a')])
@@ -222,12 +150,11 @@ describe('VerifiedUpgrade', () => {
       if (choices.some(({ name }) => name === 'b')) throw new Error('install exited 1')
       for (const { name } of choices) installed.add(name)
       writeFileSync(manifest, `after ${[...installed].join(',')}`)
-      return choices
     })
 
     const result = await verified().run([choice('a'), choice('b')])
 
-    expect(result).toEqual({ kept: ['a'], reverted: ['b'], written: [choice('a')] })
+    expect(result).toEqual({ kept: ['a'], reverted: ['b'] })
     expect(readFileSync(manifest, 'utf-8')).toBe('after a')
     expect(
       log.mock.calls.some(([line]) =>
@@ -250,10 +177,11 @@ describe('VerifiedUpgrade', () => {
 
     await verified(true).run([choice('a')])
 
-    expect(spawnSyncMock).toHaveBeenCalledWith(
-      'npm test',
-      expect.objectContaining({ cwd: dir, stdio: ['inherit', 2, 'inherit'], shell: true })
-    )
+    expect(spawnSyncMock).toHaveBeenCalledWith('npm test', {
+      cwd: dir,
+      stdio: ['inherit', 2, 'inherit'],
+      shell: true,
+    })
     expect(log).not.toHaveBeenCalled()
     expect(error).toHaveBeenCalled()
     error.mockRestore()

@@ -13,26 +13,18 @@ export function normalizeReleaseTag(tagName?: string): string | null {
 }
 
 // A `#`–`###` heading that opens with a version, bare, `v`-prefixed or in Keep a
-// Changelog brackets: `## 1.2.3`, `## [1.2.3] - 2024-01-01`, `# [1.3.0](compare-link)`, or
-// `## <small>[1.3.1](compare-link)</small>`, as Vite sets its patch releases.
-const RELEASE_HEADING_PREFIX = '(#{1,3})[ \\t]+(?:<small>)?\\[?v?'
+// Changelog brackets: `## 1.2.3`, `## [1.2.3] - 2024-01-01`, `# [1.3.0](compare-link)`.
+const RELEASE_HEADING_PREFIX = '(#{1,3})[ \\t]+\\[?v?'
 
-export function extractVersionSection(
-  changelog: string,
-  version: string,
-  maxLines = 100
-): string | null {
-  const headingOf = (text: string) =>
-    // The version has to end there, so 1.2.3 never picks up 1.2.30 or 1.2.3-beta.1.
-    new RegExp(
-      `^${RELEASE_HEADING_PREFIX}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\s\\])]|$)[^\\n]*\\n`,
-      'm'
-    ).exec(changelog)
+export function extractVersionSection(changelog: string, version: string): string | null {
+  const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // The version has to end there, so 1.2.3 never picks up 1.2.30 or 1.2.3-beta.1.
+  const sectionRegex = new RegExp(
+    `^${RELEASE_HEADING_PREFIX}${escapedVersion}(?=[\\s\\])]|$)[^\\n]*\\n`,
+    'm'
+  )
 
-  // Some projects head the notes of 9.0.0 with `## 9.0`.
-  const short = /^(\d+\.\d+)\.0$/.exec(version)?.[1]
-  const full = headingOf(version)
-  const match = full ?? (short ? headingOf(short) : null)
+  const match = sectionRegex.exec(changelog)
   if (!match) return null
 
   // The section ends at the next release heading, or at any `#`/`##` heading at or above
@@ -42,7 +34,7 @@ export function extractVersionSection(
   const level = Math.min(match[1].length, 2)
   const startIndex = match.index + match[0].length
   const nextSectionMatch = new RegExp(
-    `^(?:#{1,${level}}[ \\t]|${RELEASE_HEADING_PREFIX}\\d+\\.\\d+${full ? '\\.\\d+' : ''})`,
+    `^(?:#{1,${level}}[ \\t]|${RELEASE_HEADING_PREFIX}\\d+\\.\\d+\\.\\d+)`,
     'm'
   ).exec(changelog.slice(startIndex))
   const endIndex = nextSectionMatch ? startIndex + nextSectionMatch.index : changelog.length
@@ -51,8 +43,8 @@ export function extractVersionSection(
   if (section.length === 0) return null
 
   const lines = section.split('\n')
-  if (lines.length > maxLines) {
-    return `${lines.slice(0, maxLines).join('\n')}\n...`
+  if (lines.length > 100) {
+    return `${lines.slice(0, 100).join('\n')}\n...`
   }
 
   return section

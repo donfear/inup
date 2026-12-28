@@ -2,8 +2,6 @@ import { countHeldPackages, packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
 import type { CooldownHold, PackageInfo } from '../../shared/types'
 import type { HeadlessVulnerability } from '../audit'
-import type { ReleaseHistory } from '../changelog'
-import type { UnreadableManifest } from '../upgrade'
 import {
   HEADLESS_SCHEMA_VERSION,
   type HeadlessCooldownHold,
@@ -20,35 +18,18 @@ export function failedLookupNames(all: PackageInfo[]): string[] {
   return [...new Set(all.filter((pkg) => pkg.lookupFailed).map((pkg) => pkg.name))]
 }
 
-/** What a run found out besides the packages themselves. */
-export interface HeadlessRunFindings {
-  cooldown?: HeadlessCooldownStatus | null
-  /**
-   * The outdated packages whose advisory request failed: they carry `auditFailed`, and when it is
-   * every outdated package the vulnerable count is null, because nothing it counts was checked.
-   */
-  unaudited?: ReadonlySet<PackageInfo>
-  unreadable?: UnreadableManifest[]
-  changelogs?: ReleaseHistory[]
-  /** The version found in node_modules for each package, where there is one. */
-  installed?: ReadonlyMap<PackageInfo, string | undefined>
-}
-
 /**
  * Build the machine-readable `--json` payload from the scanned + outdated package sets.
- * `vulnerabilities` is null when the audit was skipped (--no-audit).
+ * `vulnerabilities` is null when the audit was skipped (--no-audit). `unaudited` holds the
+ * outdated packages whose advisory request failed: they carry `auditFailed`, and when it is
+ * every outdated package the vulnerable count is null — nothing it counts was checked.
  */
 export function buildHeadlessReport(
   all: PackageInfo[],
   outdated: PackageInfo[],
   vulnerabilities: VulnerabilityMap | null,
-  {
-    cooldown,
-    unaudited = new Set(),
-    unreadable = [],
-    changelogs,
-    installed,
-  }: HeadlessRunFindings = {}
+  cooldown?: HeadlessCooldownStatus | null,
+  unaudited: ReadonlySet<PackageInfo> = new Set()
 ): HeadlessReport {
   const nothingAudited = outdated.length > 0 && outdated.every((pkg) => unaudited.has(pkg))
   // Drawn from `all`, not `outdated`: a package whose only newer versions are inside the
@@ -88,8 +69,6 @@ export function buildHeadlessReport(
       // Unique names too: the lookup is per package, so one failure is one, however many
       // workspaces declare it.
       failed: failedLookupNames(all).length,
-      unreadable: unreadable.length,
-      applied: outdated.filter((pkg) => pkg.applied !== undefined).length,
     },
     outdated: outdated.map((pkg) => {
       const entry: HeadlessReportEntry = {
@@ -101,15 +80,12 @@ export function buildHeadlessReport(
         packageJsonPath: pkg.packageJsonPath,
         hasMajorUpdate: pkg.hasMajorUpdate,
       }
-      const installedVersion = installed?.get(pkg)
-      if (installedVersion) entry.installed = installedVersion
       if (pkg.majorIgnored) entry.majorIgnored = true
       if (pkg.catalog) entry.catalog = pkg.catalog
       if (pkg.deprecated) entry.deprecated = pkg.deprecated
       if (pkg.enginesNode) entry.enginesNode = pkg.enginesNode
       if (pkg.heldByCooldown) entry.heldByCooldown = pkg.heldByCooldown
       if (pkg.heldByPatch) entry.heldByPatch = pkg.heldByPatch
-      if (pkg.applied !== undefined) entry.applied = pkg.applied
       if (pkg.revertedByVerify) entry.revertedByVerify = pkg.revertedByVerify
       const vulnerability = vulnerabilities?.get(pkg)
       if (vulnerability) entry.vulnerability = vulnerability
@@ -118,9 +94,7 @@ export function buildHeadlessReport(
     }),
     heldByCooldown: held,
     failed,
-    unreadable,
     ...(cooldown ? { cooldown } : {}),
-    ...(changelogs ? { changelogs } : {}),
   }
 }
 

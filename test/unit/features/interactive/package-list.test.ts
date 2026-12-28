@@ -431,8 +431,17 @@ describe('renderInterface status line', () => {
       auditProgress: { completed: 5, total: 5, failed: 2, isRunning: false, hasData: true },
     })
 
-    expect(text).toContain('Audit failed')
+    expect(text).toContain('Audit failed for 2 of 5')
     expect(text).not.toContain('Audit 5/5')
+  })
+
+  it('does not count when the audit failed for everything', () => {
+    const text = renderPlain([baseState], {
+      auditProgress: { completed: 5, total: 5, failed: 5, isRunning: false, hasData: false },
+    })
+
+    expect(text).toContain('Audit failed')
+    expect(text).not.toContain('Audit failed for')
   })
 
   it('omits audit progress when nothing was audited', () => {

@@ -9,7 +9,6 @@ import {
   findConfigFilesIn,
   findProjectConfigDir,
   INIT_CONFIG_FILENAME,
-  type InupProjectConfig,
   isValidConcurrency,
   isValidMinimumReleaseAge,
   loadProjectConfig,
@@ -20,9 +19,8 @@ import {
 } from './shared/config'
 import { enableDebugLogging } from './shared/debug-logger'
 import { type GitWorkingTreeState, getGitWorkingTreeState } from './shared/git'
-import { PACKAGE_MANAGER_NAMES, PackageManagerDetector } from './shared/package-manager'
+import { PACKAGE_MANAGER_NAMES } from './shared/package-manager'
 import { checkForUpdateAsync, type VersionCheckResult } from './shared/registry/version-checker'
-import { readPackageManagerReleaseAge } from './shared/release-age-config'
 import { applyColorSetting, isInteractiveTerminal, TerminalInput } from './shared/terminal'
 import type { PackageManager, UpgradeOptions } from './shared/types'
 
@@ -62,8 +60,6 @@ export interface CliOptions {
   minimumReleaseAge?: string
   verify?: string | false // false: --no-verify
   global?: boolean
-  changelog?: boolean
-  agent?: boolean
 }
 
 /** A comma-separated flag value as a list, trimmed and without empty entries. */
@@ -137,45 +133,6 @@ function loadProjectConfigOrExit(cwd: string) {
 }
 
 /**
- * The release-age cooldown for this run: flag > inup's config file > the package manager's own
- * setting, so a project that already asks pnpm, Yarn, npm or Bun for one gets it here too. Whatever
- * inup offered past it, the install would refuse. An explicit 0 in either of the first two turns
- * it off.
- */
-function resolveReleaseAge(
-  flag: number | undefined,
-  config: InupProjectConfig,
-  packageManager: () => PackageManager,
-  projectDir: string | null
-): Pick<
-  UpgradeOptions,
-  'minimumReleaseAge' | 'minimumReleaseAgeExclude' | 'minimumReleaseAgeSource'
-> {
-  const exclude = config.minimumReleaseAgeExclude
-  if (flag !== undefined) {
-    return {
-      minimumReleaseAge: flag,
-      minimumReleaseAgeExclude: exclude,
-      minimumReleaseAgeSource: '--minimum-release-age',
-    }
-  }
-  if (config.minimumReleaseAge !== undefined) {
-    return {
-      minimumReleaseAge: config.minimumReleaseAge,
-      minimumReleaseAgeExclude: exclude,
-      minimumReleaseAgeSource: 'the inup config file',
-    }
-  }
-  const native = readPackageManagerReleaseAge(packageManager(), projectDir)
-  if (!native) return { minimumReleaseAge: 0, minimumReleaseAgeExclude: exclude }
-  return {
-    minimumReleaseAge: native.minutes,
-    minimumReleaseAgeExclude: [...native.exclude, ...(exclude ?? [])],
-    minimumReleaseAgeSource: native.source,
-  }
-}
-
-/**
  * Asks before upgrading over local changes: false when the user declines. `gitState` is
  * already running when this is called.
  */
@@ -208,8 +165,7 @@ export async function runCli(options: CliOptions): Promise<void> {
   // Headless when stdin or stdout is not a terminal, in CI, or when a non-interactive flag is set.
   // The TUI only renders in interactive mode; everything else routes through the headless path
   // (read-only, unless --apply).
-  const interactive =
-    isInteractiveTerminal() && !options.json && !options.agent && !options.check && !options.apply
+  const interactive = isInteractiveTerminal() && !options.json && !options.check && !options.apply
 
   // Validate --minimum-release-age the same way. Undefined means "defer to the config file"; an
   // explicit 0 means "disable the configured cooldown for this run", so presence is what
@@ -238,22 +194,6 @@ export async function runCli(options: CliOptions): Promise<void> {
     }
     if (!interactive && !options.apply) {
       console.error(chalk.red('--verify checks upgrades: use it in the picker or with --apply.'))
-      process.exit(2)
-    }
-  }
-
-  // --changelog puts release notes in a report, and one for every outdated package in a repo would
-  // be a book: it wants the packages by name (or `'*'`, for whoever does want them all).
-  if (options.changelog) {
-    if (!options.json && !options.agent) {
-      console.error(
-        chalk.red('--changelog adds release notes to a report: use it with --agent or --json.')
-      )
-      process.exit(2)
-    }
-    if (splitList(options.packages?.join()).length === 0) {
-      console.error(chalk.red('--changelog needs to know which: name the packages to read about,'))
-      console.error(chalk.yellow('for example: inup vite react --agent --changelog'))
       process.exit(2)
     }
   }
@@ -353,13 +293,9 @@ export async function runCli(options: CliOptions): Promise<void> {
     showOptionalDependencyVulnerabilities:
       projectConfig.showOptionalDependencyVulnerabilities ?? false,
     saveExact: options.saveExact ?? false,
-    ...resolveReleaseAge(
-      cliMinimumReleaseAge,
-      projectConfig,
-      () => packageManager ?? PackageManagerDetector.detectQuietly(cwd),
-      // Global installs answer to the user's own config, not to the directory inup runs in.
-      options.global ? null : cwd
-    ),
+    // CLI wins over the config file for the scalar; the exclusion list only comes from config.
+    minimumReleaseAge: cliMinimumReleaseAge ?? projectConfig.minimumReleaseAge ?? 0,
+    minimumReleaseAgeExclude: projectConfig.minimumReleaseAgeExclude,
     // Pinned parallelism: flag > the config file; undefined lets the controller adapt.
     concurrency: concurrency ?? projectConfig.concurrency,
     // Commander sets false for --no-audit; a caller that builds CliOptions itself may omit it.
@@ -375,11 +311,9 @@ export async function runCli(options: CliOptions): Promise<void> {
     const { HeadlessRunner } = await import('./features/headless')
     await new HeadlessRunner(runnerOptions).run({
       json: options.json,
-      agent: options.agent,
       check: options.check,
       apply: options.apply,
       target: options.target,
-      changelog: options.changelog,
     })
     return
   }
@@ -468,16 +402,6 @@ program
   .option('--no-native', 'use the TypeScript registry core for this run')
   .option('--no-audit', 'skip the vulnerability check (the picker still runs it when you press s)')
   .option('--json', 'print a machine-readable JSON report and exit (non-interactive, read-only)')
-  .addOption(
-    new Option(
-      '--agent',
-      'print a short Markdown report for AI agents, with the commands to run next, and exit (read-only; with --apply: what was written)'
-    ).conflicts('json')
-  )
-  .option(
-    '--changelog',
-    'with --agent or --json: add the release notes between the declared and the latest version of the packages named'
-  )
   .option('-c, --check', 'exit non-zero if updates exist, without writing (for CI; read-only)')
   .option(
     '--apply',
@@ -498,20 +422,6 @@ program
       '--target <level>',
       'with --apply: how far to bump — minor (in-range: ^1.2.3 → 1.x, ^0.2.3 → 0.2.x, ~1.2.3 → 1.2.x) | patch (same major.minor only) | latest (default: minor)'
     ).choices(['minor', 'patch', 'latest'] satisfies ApplyTarget[])
-  )
-  .addHelpText(
-    'after',
-    `
-Examples:
-  $ inup                                 pick upgrades interactively
-  $ inup react "@babel/*"                look at these packages only
-  $ inup --check                         fail when updates exist, for CI
-  $ inup --apply --verify "npm test"     upgrade in range, put back what the tests fail with
-
-Exit codes: 0 done, 1 updates exist (with --check), 2 error.
-
-AI agents: \`inup --agent\` prints a short report with the commands to run next.
-Guide: https://github.com/donfear/inup/blob/main/docs/guide/agents.md`
   )
   // Exit codes: 0 ok, 1 updates exist (--check), 2 error. Commander exits 1 on a usage error,
   // which --check would read as "updates exist"; --help and --version keep their 0.

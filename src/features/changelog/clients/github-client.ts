@@ -52,7 +52,7 @@ export class GitHubClient {
 
     try {
       const response = await fetchGitHubApi(
-        `https://api.github.com/repos/${repo.owner}/${repo.repo}/releases/tags/${encodeURIComponent(tag)}`,
+        `https://api.github.com/repos/${repo.owner}/${repo.repo}/releases/tags/${tag}`,
         signal
       )
 
@@ -79,7 +79,7 @@ export class GitHubClient {
 
     try {
       const response = await fetch(
-        `https://github.com/${repo.owner}/${repo.repo}/releases/tag/${encodeURIComponent(tag)}`,
+        `https://github.com/${repo.owner}/${repo.repo}/releases/tag/${tag}`,
         {
           method: 'GET',
           signal,
@@ -139,47 +139,39 @@ export class GitHubClient {
     return result
   }
 
-  /** The changelog of the package in `directory` when it keeps its own, else the repo's. */
-  async fetchRawChangelog(
-    repoUrl: string,
-    signal: AbortSignal,
-    directory = ''
-  ): Promise<string | null> {
+  async fetchRawChangelog(repoUrl: string, signal: AbortSignal): Promise<string | null> {
     const repo = parseGitHubRepo(repoUrl)
     if (!repo) return null
 
-    // The directory comes from the package's manifest: only plain segments go in the address.
-    const segments = directory.split('/').filter((part) => !['', '.', '..'].includes(part))
-    const cacheKey = [repo.owner, repo.repo, ...segments].join('/')
+    const cacheKey = `${repo.owner}/${repo.repo}`
     const cached = this.rawChangelogCache.get(cacheKey)
     if (cached !== undefined) {
       return cached
     }
 
-    const paths = ['CHANGELOG.md', 'CHANGES.md', 'HISTORY.md']
-    if (segments.length > 0) {
-      paths.unshift([...segments.map(encodeURIComponent), 'CHANGELOG.md'].join('/'))
-    }
+    const branches = ['main', 'master']
+    const filenames = ['CHANGELOG.md', 'CHANGES.md', 'HISTORY.md']
 
-    for (const path of paths) {
-      try {
-        // HEAD is the default branch, whatever it is called.
-        const response = await fetch(
-          `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/HEAD/${path}`,
-          {
-            method: 'GET',
-            signal,
+    for (const branch of branches) {
+      for (const filename of filenames) {
+        try {
+          const response = await fetch(
+            `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${branch}/${filename}`,
+            {
+              method: 'GET',
+              signal,
+            }
+          )
+
+          if (response.ok) {
+            const text = await response.text()
+            this.rawChangelogCache.set(cacheKey, text)
+            return text
           }
-        )
-
-        if (response.ok) {
-          const text = await response.text()
-          this.rawChangelogCache.set(cacheKey, text)
-          return text
-        }
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') {
-          throw error
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') {
+            throw error
+          }
         }
       }
     }

@@ -27,9 +27,13 @@ test/
 ├── integration/             # Integration tests
 │   ├── package-managers.test.ts
 │   ├── services.test.ts
-│   └── apply-config-invariant.test.ts
+│   ├── apply-config-invariant.test.ts
+│   ├── private-registry-names.test.ts     # which registry may learn which package name
+│   └── private-registry-names-cli.test.ts # the same table with the built CLI
+├── e2e/                     # Real package managers, run in CI (`node test/e2e/<file>`)
 ├── fixtures/                # Test fixtures and factories
 │   ├── test-package/        # Sample package for integration detection tests
+│   ├── private-registry-rows.ts       # the table: npm configs, and who is asked with them
 │   ├── package-info-factory.ts        # makePackageInfo(overrides)
 │   ├── selection-state-factory.ts     # makeSelectionState(overrides)
 │   └── performance-snapshot-factory.ts # makeSnapshot(overrides)
@@ -37,6 +41,8 @@ test/
 └── helpers/                 # Shared test infrastructure
     ├── setup.ts             # hoisted() wrapper around vi.hoisted
     ├── screen.ts            # screenOf(output) — what a terminal shows after it
+    ├── registry-recorder.ts # recordRegistries() — one local server that gets every request
+    ├── redirect-requests.cjs # the same for a CLI in a process of its own
     ├── fake-stdin.ts        # installFakeStdin() — raw-mode TTY stand-in
     └── terminal-capture.ts  # captureStdout()/captureStderr() with geometry
 ```
@@ -161,25 +167,29 @@ Integration tests verify the tool works correctly with real package managers:
 
 ## CI/CD Testing
 
-### Unit Test Workflow ([test.yml](../.github/workflows/test.yml))
+### Every pull request ([ci.yml](../.github/workflows/ci.yml))
 
-- **Operating Systems**: Ubuntu, macOS, Windows (Node 24)
-- **Coverage**: `pnpm test:coverage` runs in a dedicated job and enforces the
-  thresholds; reports are uploaded as workflow artifacts.
+- **Quality**: formatting, lint, types, build, and the contents of the package.
+- **Test**, on Ubuntu, macOS and Windows with Node 24, and on Ubuntu with the oldest supported
+  Node: all unit and integration tests. Ubuntu with Node 24 also checks the coverage thresholds
+  and the README badges.
+- **Upgrade with real package managers**, a step of the Node 24 jobs: see below.
 
-### Package Manager Integration Workflow ([test-package-managers.yml](../.github/workflows/test-package-managers.yml))
+### Pull requests that change the native core ([native.yml](../.github/workflows/native.yml))
 
-Tests real package manager interactions (npm, yarn, pnpm, bun + workspaces).
-Runs on push to main, pull requests, and a weekly schedule.
+Builds and tests the Rust core on all 8 platforms. Every push to `main` runs it too.
 
-### Standard CI ([ci.yml](../.github/workflows/ci.yml))
+### Real package managers
 
-Runs on every push/PR:
+[test/e2e/package-managers.mjs](e2e/package-managers.mjs) upgrades a single package and a
+workspace with the real npm, pnpm, Yarn and Bun, from the real registry. Then it checks that the
+lockfile matches and that Node loads the new version.
 
-- Formatting checks
-- Unit tests
-- Build verification
-- Architecture boundary checks (`test/unit/architecture.test.ts`)
+```bash
+pnpm build
+node test/e2e/package-managers.mjs           # all four, side by side
+node test/e2e/package-managers.mjs pnpm yarn # only these
+```
 
 ## Writing Tests
 

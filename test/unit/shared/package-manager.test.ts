@@ -327,7 +327,7 @@ describe('PackageManagerDetector', () => {
       try {
         // Nothing to go by: stops at the .git, so the machine's own files can't answer.
         mkdirSync(join(testDir, '.git'))
-        expect(PackageManagerDetector.detectQuietly(testDir)).toBe('npm')
+        expect(PackageManagerDetector.detectQuietly(testDir)).toBeUndefined()
 
         writeFileSync(join(testDir, 'yarn.lock'), '')
         writeFileSync(join(testDir, 'package-lock.json'), '')
@@ -340,6 +340,34 @@ describe('PackageManagerDetector', () => {
       } finally {
         errorSpy.mockRestore()
       }
+    })
+  })
+
+  describe('majorVersion', () => {
+    const major = (name: 'npm' | 'pnpm' | 'yarn') =>
+      PackageManagerDetector.majorVersion(testDir, name)
+    const declare = (packageManager: string) =>
+      writeFileSync(join(testDir, 'package.json'), JSON.stringify({ packageManager }))
+
+    it('reads it from packageManager, for the one that is named there', () => {
+      declare('pnpm@10.28.1+sha512.abc')
+      expect(major('pnpm')).toBe(10)
+      expect(major('npm')).toBeUndefined()
+      declare('pnpm')
+      expect(major('pnpm')).toBeUndefined()
+    })
+
+    it('tells Yarn 1 by its lockfile', () => {
+      expect(major('yarn')).toBeUndefined()
+      writeFileSync(join(testDir, 'yarn.lock'), '# yarn lockfile v1\n')
+      expect(major('yarn')).toBe(1)
+      writeFileSync(join(testDir, 'yarn.lock'), '__metadata:\n  version: 9\n')
+      expect(major('yarn')).toBe(2)
+      writeFileSync(join(testDir, 'yarn.lock'), '# yarn lockfile v1\0')
+      expect(major('yarn')).toBeUndefined()
+      declare('yarn@1.22.22')
+      expect(major('yarn')).toBe(1)
+      expect(major('pnpm')).toBeUndefined()
     })
   })
 

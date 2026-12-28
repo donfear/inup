@@ -1,17 +1,13 @@
 import type { CooldownHold, DependencyType } from '../../shared/types'
 import type { HeadlessVulnerability } from '../audit'
-import type { ReleaseHistory } from '../changelog'
-import type { UnreadableManifest } from '../upgrade'
 
 /** Version policy for `--apply`: how far to bump. `minor`/`patch` stay in-range; `latest` allows majors. */
 export type ApplyTarget = 'minor' | 'patch' | 'latest'
 
 export interface HeadlessOptions {
   json?: boolean // Emit a machine-readable JSON report on stdout
-  agent?: boolean // Emit a short Markdown report for AI agents on stdout, with the commands to run next
   check?: boolean // Exit non-zero when updates exist (CI gate)
   apply?: boolean // Write the bumps to package.json + run install (the only write path)
-  changelog?: boolean // Add the release notes of every version the upgrades pass through
   target?: ApplyTarget // --apply version policy; defaults to 'minor' (in-range only)
 }
 
@@ -54,7 +50,6 @@ export interface HeadlessReportEntry {
   packageJsonPath: string // pnpm-workspace.yaml for catalog entries
   catalog?: string // pnpm catalog the range is defined in ('default' or a named catalog)
   hasMajorUpdate: boolean
-  installed?: string // Version in node_modules for this manifest when the run ended (absent: not installed, or Yarn PnP)
   majorIgnored?: boolean // Major update exists but the config file ignoreMajor suppresses it (hasMajorUpdate is false)
   deprecated?: string // npm deprecation message for the latest version, if any
   enginesNode?: string // declared engines.node range for the latest version, if any
@@ -62,7 +57,6 @@ export interface HeadlessReportEntry {
   auditFailed?: true // The advisory request for this package failed: no vulnerability does NOT mean none known
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
   heldByPatch?: string // --apply skipped it: this pnpm patch key is pinned to a version the bump would leave
-  applied?: string // --apply wrote this specifier (absent: left as it was)
   revertedByVerify?: string // --apply put it back: its upgrade fails this verify command
 }
 
@@ -76,15 +70,11 @@ export interface HeadlessReport {
     auditFailed: number // Of the outdated, how many could not be audited because their registry's advisory request failed (unique names)
     heldByCooldown: number // Packages with ≥1 version withheld by minimumReleaseAge (0 when disabled)
     failed: number // Packages whose registry lookup failed (unique names)
-    unreadable: number // package.json files that could not be read: nothing they declare was checked
-    applied: number // Of the outdated, how many --apply wrote (0 without --apply)
   }
   outdated: HeadlessReportEntry[]
   heldByCooldown: HeadlessCooldownHold[] // Every withheld package, outdated or not
   failed: HeadlessFailedLookup[] // One entry per location, like `outdated`
-  unreadable: UnreadableManifest[] // One entry per file, with the reason
   cooldown?: HeadlessCooldownStatus // Present only when a release-age cooldown was configured
-  changelogs?: ReleaseHistory[] // Present only with --changelog: one entry per outdated package
 }
 
 /**
@@ -97,6 +87,5 @@ export interface HeadlessReport {
  */
 export interface HeadlessCooldownStatus {
   minimumReleaseAge: number // The configured window, in minutes
-  source: string // Where it was set: "--minimum-release-age", "the inup config file", or the package manager's file
   publishTimesAvailable: boolean // false = the registry returned no `time`; the cooldown did nothing
 }

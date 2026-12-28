@@ -1,9 +1,8 @@
 import * as semver from 'semver'
 import { stripControlCharacters } from '../../../shared/terminal'
 import { GitHubClient } from '../clients/github-client'
-import { extractVersionSection } from '../parsers/changelog-parser'
+import { extractVersionSection, normalizeReleaseTag } from '../parsers/changelog-parser'
 import { extractReleaseNotesFromHtml } from '../parsers/github-release-html-parser'
-import { notesByVersion, releaseTagsFor } from '../parsers/release-tags'
 import type { PackageMetadataService } from './package-metadata-service'
 
 const RELEASE_NOTES_FETCH_TIMEOUT_MS = 5000
@@ -63,14 +62,7 @@ export class ReleaseNotesService {
     const repoUrl = metadata?.repositoryUrl || ''
 
     if (repoUrl.includes('github.com')) {
-      const directory = metadata?.repository?.directory
-      for (const loadSource of this.getGitHubSources(
-        repoUrl,
-        packageName,
-        version,
-        directory,
-        signal
-      )) {
+      for (const loadSource of this.getGitHubSources(repoUrl, version, signal)) {
         const notes = await loadSource()
         // Release text is author-written and printed to the terminal, so escape sequences
         // and control characters go. That includes the `\r` of GitHub's CRLF line endings,
@@ -84,32 +76,29 @@ export class ReleaseNotesService {
 
   private getGitHubSources(
     repoUrl: string,
-    packageName: string,
     version: string,
-    directory: string | undefined,
     signal: AbortSignal
   ): Array<() => Promise<string | null>> {
-    const tags = releaseTagsFor(packageName, version, directory)
     // Scraped release page first (richer content than the API body), then the
     // release API by tag.
     const directReleaseSources = [
-      () => this.fetchGitHubReleasePageNotes(repoUrl, tags, signal),
-      () => this.fetchGitHubReleaseNotes(repoUrl, tags, signal),
+      () => this.fetchGitHubReleasePageNotes(repoUrl, version, signal),
+      () => this.fetchGitHubReleaseNotes(repoUrl, version, signal),
     ]
 
     return [
       ...directReleaseSources,
-      () => this.fetchGitHubReleaseListNotes(repoUrl, packageName, version, signal),
-      () => this.fetchGitHubChangelogMd(repoUrl, version, directory, signal),
+      () => this.fetchGitHubReleaseListNotes(repoUrl, version, signal),
+      () => this.fetchGitHubChangelogMd(repoUrl, version, signal),
     ]
   }
 
   private async fetchGitHubReleasePageNotes(
     repoUrl: string,
-    tags: string[],
+    version: string,
     signal: AbortSignal
   ): Promise<string | null> {
-    for (const tag of tags) {
+    for (const tag of [`v${version}`, version]) {
       const html = await this.githubClient.fetchReleasePageHtml(repoUrl, tag, signal)
       if (!html) continue
 
@@ -122,10 +111,10 @@ export class ReleaseNotesService {
 
   private async fetchGitHubReleaseNotes(
     repoUrl: string,
-    tags: string[],
+    version: string,
     signal: AbortSignal
   ): Promise<string | null> {
-    for (const tag of tags) {
+    for (const tag of [`v${version}`, version]) {
       const notes = await this.githubClient.fetchReleaseByTag(repoUrl, tag, signal)
       if (notes) return notes
     }
@@ -135,7 +124,6 @@ export class ReleaseNotesService {
 
   private async fetchGitHubReleaseListNotes(
     repoUrl: string,
-    packageName: string,
     version: string,
     signal: AbortSignal
   ): Promise<string | null> {
@@ -145,16 +133,26 @@ export class ReleaseNotesService {
     const normalizedVersion = semver.clean(version)
     if (!normalizedVersion) return null
 
-    return notesByVersion(releases, packageName).get(normalizedVersion) ?? null
+    for (const release of releases) {
+      if (release.draft) continue
+
+      const releaseVersion = normalizeReleaseTag(release.tag_name)
+      if (releaseVersion !== normalizedVersion) continue
+
+      if (release.body?.trim()) {
+        return release.body.trim()
+      }
+    }
+
+    return null
   }
 
   private async fetchGitHubChangelogMd(
     repoUrl: string,
     version: string,
-    directory: string | undefined,
     signal: AbortSignal
   ): Promise<string | null> {
-    const fullText = await this.githubClient.fetchRawChangelog(repoUrl, signal, directory)
+    const fullText = await this.githubClient.fetchRawChangelog(repoUrl, signal)
     if (!fullText) return null
 
     return extractVersionSection(fullText, version)

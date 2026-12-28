@@ -38,19 +38,15 @@ export class PackageUpgrader {
     this.log = this.quiet ? (msg) => console.error(msg) : (msg) => console.log(msg)
   }
 
-  /**
-   * Write the choices and install. Returns the ones that were written: a file or catalog entry
-   * that is gone by now is skipped with a warning.
-   */
-  public async upgradePackages(choices: PackageUpgradeChoice[]): Promise<PackageUpgradeChoice[]> {
+  public async upgradePackages(choices: PackageUpgradeChoice[]): Promise<void> {
     if (choices.length === 0) {
       this.log(chalk.yellow('No packages to upgrade.'))
-      return []
+      return
     }
 
     if (this.global) {
       await this.installGlobally(choices)
-      return choices
+      return
     }
 
     // Catalog entries live in pnpm-workspace.yaml, not a package.json — they
@@ -81,12 +77,9 @@ export class PackageUpgrader {
     await this.runInstall(choices)
 
     // Count unique packages upgraded
-    const written = choices.filter((choice) => !skipped.has(choice))
-    const upgraded = new Set(written.map((choice) => choice.name)).size
-    if (upgraded > 0) {
-      this.log(chalk.green(`\n✅ Successfully upgraded ${upgraded} package(s)!`))
-    }
-    return written
+    const upgraded = new Set(choices.filter((c) => !skipped.has(c)).map((c) => c.name))
+    if (upgraded.size === 0) return
+    this.log(chalk.green(`\n✅ Successfully upgraded ${upgraded.size} package(s)!`))
   }
 
   /** Every file upgrading the choices can write: the manifests and each install's lockfile. */
@@ -192,7 +185,7 @@ export class PackageUpgrader {
   /**
    * Apply catalog upgrades by rewriting the referenced ranges inside
    * pnpm-workspace.yaml (comment- and format-preserving). One write per file. Returns the
-   * choices that were not written, because the file or their entry in it is gone.
+   * choices whose entry is no longer in the file, which were not written.
    */
   private async upgradeCatalogChoices(
     choices: CatalogUpgradeChoice[]

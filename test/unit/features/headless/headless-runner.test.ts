@@ -3,22 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   scanResult: vi.fn(),
   getCooldownDiagnostics: vi.fn(() => null),
-  getUnreadableManifests: vi.fn(() => []),
   streamOutdatedPackages: vi.fn(),
   getOutdatedPackagesOnly: vi.fn(),
   hasPackageJson: vi.fn(),
   fetchVulnerabilities: vi.fn(),
-  upgradePackages: vi.fn(async (choices: unknown[]) => choices),
+  upgradePackages: vi.fn(),
   upgraderCtor: vi.fn(),
   verifiedCtor: vi.fn(),
   verifiedRun: vi.fn(),
-  fetchHistories: vi.fn(async (paths: { name: string }[]) => paths.map(({ name }) => ({ name }))),
-}))
-
-vi.mock('../../../../src/features/changelog', () => ({
-  ReleaseHistoryService: class {
-    fetchHistories = mocks.fetchHistories
-  },
 }))
 
 vi.mock('../../../../src/features/upgrade/verified-upgrade', () => ({
@@ -36,7 +28,6 @@ vi.mock('../../../../src/features/upgrade/package-detector', () => ({
     getOutdatedPackagesOnly = mocks.getOutdatedPackagesOnly
     hasPackageJson = mocks.hasPackageJson
     getCooldownDiagnostics = mocks.getCooldownDiagnostics
-    getUnreadableManifests = mocks.getUnreadableManifests
   },
 }))
 
@@ -204,8 +195,6 @@ describe('HeadlessRunner.run', () => {
       heldByCooldown: 0,
       failed: 0,
       auditFailed: 0,
-      unreadable: 0,
-      applied: 0,
     })
     expect(report.outdated).toHaveLength(1)
     expect(report.outdated[0].name).toBe('axios')
@@ -422,7 +411,6 @@ describe('HeadlessRunner.run', () => {
     // An inert cooldown must never read as a satisfied one — this is the path CI gates on.
     mocks.getCooldownDiagnostics.mockReturnValue({
       minimumReleaseAge: 10080,
-      source: 'pnpm-workspace.yaml',
       publishTimesAvailable: false,
     })
     mocks.scanResult.mockResolvedValue([])
@@ -434,18 +422,9 @@ describe('HeadlessRunner.run', () => {
     await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
 
     const report = JSON.parse(logSpy.mock.calls[0][0] as string)
-    expect(report.cooldown).toEqual({
-      minimumReleaseAge: 10080,
-      source: 'pnpm-workspace.yaml',
-      publishTimesAvailable: false,
-    })
+    expect(report.cooldown).toEqual({ minimumReleaseAge: 10080, publishTimesAvailable: false })
     expect(errSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Release-age cooldown: 7d, from pnpm-workspace.yaml')
-    )
-    expect(errSpy).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'the release-age cooldown (10080 minutes, from pnpm-workspace.yaml) had no effect'
-      )
+      expect.stringContaining('--minimum-release-age 10080 had no effect')
     )
 
     logSpy.mockRestore()
@@ -487,7 +466,7 @@ describe('HeadlessRunner.run', () => {
 
   /** Make the advisory request fail for the registry that serves `failing(name)`. */
   function failRegistry(
-    registry: string,
+    registry: string | null,
     message: string,
     failing: (name: string) => boolean,
     answer: (name: string) => unknown = () => undefined
@@ -578,6 +557,23 @@ describe('HeadlessRunner.run', () => {
     expect(byName.get('axios')).not.toHaveProperty('auditFailed')
     expect(byName.get('@acme/client')).toMatchObject({ auditFailed: true })
     expect(byName.get('@acme/client')).not.toHaveProperty('vulnerability')
+    logSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it('says that packages without a usable registry were not checked', async () => {
+    mocks.scanResult.mockResolvedValue([OUTDATED, SCOPED_OUTDATED])
+    failRegistry(null, 'the npm config names no usable registry for them', (name) =>
+      name.startsWith('@acme/')
+    )
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
+
+    expect(errSpy).toHaveBeenCalledWith(
+      'Warning: vulnerabilities could not be checked — the npm config names no usable registry for them. 1 package(s) not audited: @acme/client'
+    )
     logSpy.mockRestore()
     errSpy.mockRestore()
   })
@@ -763,113 +759,10 @@ describe('HeadlessRunner.run', () => {
     errorSpy.mockRestore()
   })
 
-  describe('--agent', () => {
-    const run = async (options: object, runnerOptions: object = {}) => {
-      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
-      await new HeadlessRunner({ cwd: '/repo', ...runnerOptions }).run({ agent: true, ...options })
-      const printed = logSpy.mock.calls.map(([line]) => String(line))
-      logSpy.mockRestore()
-      return printed
-    }
-
-    it('prints one report, for the packages and command the run was given', async () => {
-      mocks.scanResult.mockResolvedValue([{ ...OUTDATED }])
-
-      const printed = await run({}, { onlyPackages: ['axios'], verify: 'npm test' })
-
-      expect(printed).toHaveLength(1)
-      expect(printed[0]).toMatch(/^# inup report\n/)
-      expect(printed[0]).toContain('- axios ^0.27.0 → 0.27.2, breaking 1.16.1\n')
-      expect(printed[0]).toContain('  - declared in package.json')
-      expect(printed[0]).toContain('- `inup axios --apply --agent` writes the compatible updates')
-      expect(mocks.upgradePackages).not.toHaveBeenCalled()
-    })
-
-    it('keeps stdout for the report while it upgrades', async () => {
-      mocks.scanResult.mockResolvedValue([{ ...OUTDATED }])
-
-      const printed = await run({ apply: true }, { global: true })
-
-      expect(mocks.upgraderCtor.mock.calls.at(-1)?.[1]).toEqual({ quiet: true, global: true })
-      expect(printed).toHaveLength(1)
-      expect(printed[0]).toContain('Upgraded 1 package in 1 file and installed.')
-      expect(printed[0]).toContain('`inup -g <names>')
-    })
-
-    it('shows paths from the current directory when none is given', async () => {
-      mocks.scanResult.mockResolvedValue([
-        { ...OUTDATED, packageJsonPath: `${process.cwd()}/a/package.json` },
-      ])
-      const printed = await run({}, { cwd: undefined })
-      expect(printed[0]).toContain('declared in a/package.json')
-    })
-  })
-
-  describe('--changelog', () => {
-    const run = async (packages: unknown[], changelog = true) => {
-      mocks.scanResult.mockResolvedValue(packages)
-      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
-      await new HeadlessRunner({ cwd: '/repo' }).run({ json: true, changelog })
-      const report = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))
-      logSpy.mockRestore()
-      return report
-    }
-
-    it('reads up on each outdated package once, over everything the upgrade passes', async () => {
-      const older = { ...OUTDATED, currentVersion: '~0.26.0', allVersions: ['0.26.0', '0.26.1'] }
-      // On the prerelease channel, so its newest version is a newer one.
-      const newer = {
-        ...OUTDATED,
-        currentVersion: '^1.17.0-beta.1',
-        latestVersion: '1.17.0-beta.2',
-        allVersions: ['1.17.0-beta.2'],
-        packageJsonPath: '/repo/b/package.json',
-      }
-
-      const report = await run([OUTDATED, UP_TO_DATE, older, newer, MINOR_ONLY, MAJOR_ONLY])
-
-      expect(mocks.fetchHistories).toHaveBeenCalledTimes(1)
-      const paths = mocks.fetchHistories.mock.calls[0][0] as any[]
-      expect(paths.map(({ name, from, to }) => [name, from, to])).toEqual([
-        ['axios', '0.26.0', '1.17.0-beta.2'],
-        ['lodash-ish', '2.0.0', '2.3.0'],
-        ['chalk', '4.1.2', '5.6.2'],
-      ])
-      expect(paths[0].versions.sort()).toEqual([
-        '0.26.0',
-        '0.26.1',
-        '0.27.0',
-        '0.27.1',
-        '0.27.2',
-        '1.0.0',
-        '1.16.1',
-        '1.17.0-beta.2',
-      ])
-      expect(report.changelogs).toEqual([
-        { name: 'axios' },
-        { name: 'lodash-ish' },
-        { name: 'chalk' },
-      ])
-    })
-
-    it('stops at the in-range version when the config holds back the major', async () => {
-      await run([{ ...OUTDATED, hasMajorUpdate: false, majorIgnored: true }])
-
-      expect(mocks.fetchHistories.mock.calls[0][0]).toMatchObject([
-        { from: '0.27.0', to: '0.27.2' },
-      ])
-    })
-
-    it('asks for nothing and leaves the field out without the flag', async () => {
-      expect(await run([OUTDATED], false)).not.toHaveProperty('changelogs')
-      expect(mocks.fetchHistories).not.toHaveBeenCalled()
-    })
-  })
-
   describe('--apply', () => {
     it('with a verify command, hands the choices to the verified upgrade instead', async () => {
       mocks.scanResult.mockResolvedValue([OUTDATED])
-      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: [], written: [] })
+      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: [] })
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
       await new HeadlessRunner({ cwd: '/repo', verify: 'npm test' }).run({
@@ -882,7 +775,6 @@ describe('HeadlessRunner.run', () => {
         command: 'npm test',
         cwd: '/repo',
         quiet: true,
-        captureOutput: false,
       })
       expect(mocks.verifiedRun.mock.calls[0][0]).toEqual([
         expect.objectContaining({ name: 'axios', upgradeType: 'range' }),
@@ -892,7 +784,7 @@ describe('HeadlessRunner.run', () => {
 
     it('runs the verify command in the current directory when none is given', async () => {
       mocks.scanResult.mockResolvedValue([OUTDATED])
-      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: [], written: [] })
+      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: [] })
 
       await new HeadlessRunner({ verify: 'npm test' }).run({ apply: true })
 
@@ -900,16 +792,6 @@ describe('HeadlessRunner.run', () => {
         command: 'npm test',
         cwd: process.cwd(),
         quiet: false,
-        captureOutput: false,
-      })
-    })
-
-    it('captures what the verify command prints when an agent is reading', async () => {
-      await new HeadlessRunner({ verify: 'npm test' }).run({ apply: true, agent: true })
-
-      expect(mocks.verifiedCtor.mock.calls.at(-1)?.[1]).toMatchObject({
-        quiet: true,
-        captureOutput: true,
       })
     })
 
@@ -920,11 +802,7 @@ describe('HeadlessRunner.run', () => {
         { ...LODASH_DEP },
         { ...LODASH_PEER },
       ])
-      mocks.verifiedRun.mockImplementation(async (choices: { name: string }[]) => ({
-        kept: ['axios'],
-        reverted: ['lodash-ish', 'lodash'],
-        written: choices.filter(({ name }) => name === 'axios'),
-      }))
+      mocks.verifiedRun.mockResolvedValue({ kept: ['axios'], reverted: ['lodash-ish', 'lodash'] })
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
       await new HeadlessRunner({ cwd: '/repo', verify: 'npm test' }).run({
@@ -941,32 +819,6 @@ describe('HeadlessRunner.run', () => {
         ['lodash', 'dependencies', 'npm test'],
         ['lodash', 'peerDependencies', undefined],
       ])
-      // Only what stayed written counts as applied.
-      expect(report.outdated.map((e: any) => e.applied)).toEqual([
-        '^0.27.2',
-        undefined,
-        undefined,
-        undefined,
-      ])
-      expect(report.summary.applied).toBe(1)
-      logSpy.mockRestore()
-    })
-
-    it('says which specifier it wrote for each entry, and nothing for the ones it left', async () => {
-      mocks.scanResult.mockResolvedValue([{ ...OUTDATED }, { ...MAJOR_ONLY }, { ...MINOR_ONLY }])
-      // The last entry was gone from its file by the time inup wrote it.
-      mocks.upgradePackages.mockImplementationOnce(async (choices: unknown[]) => [choices[0]])
-      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
-
-      await new HeadlessRunner({ cwd: '/repo' }).run({ apply: true, json: true })
-
-      const report = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))
-      expect(report.outdated.map((e: any) => [e.name, e.applied])).toEqual([
-        ['axios', '^0.27.2'],
-        ['chalk', undefined],
-        ['lodash-ish', undefined],
-      ])
-      expect(report.summary.applied).toBe(1)
       logSpy.mockRestore()
     })
 

@@ -245,20 +245,6 @@ export function pickerEnv(box, env = process.env) {
   return result
 }
 
-/** When a file under `dir` was last written, in ms since the epoch; 0 when it holds none. */
-function newestWrite(dir) {
-  let newest = 0
-  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue
-    try {
-      newest = Math.max(newest, statSync(join(entry.parentPath, entry.name)).mtimeMs)
-    } catch {
-      // removed since it was listed
-    }
-  }
-  return newest
-}
-
 /**
  * Time a picker, in seconds: launch `argv` in a terminal (scripts/bench-pty.py)
  * and wait until it goes quiet, with nothing drawn and nothing written under
@@ -319,12 +305,7 @@ export function timePicker(argv, { cwd, box, idleMs = PICKER_IDLE_MS, limitMs = 
     })
     const poll = setInterval(() => {
       const now = Date.now()
-      let quiet = now - Math.max(start, lastDrawn, lastEvent)
-      if (drawn > 0 && quiet >= idleMs) {
-        // macOS can report a write seconds late, so ask the files themselves before settling.
-        lastWritten = Math.max(lastWritten, newestWrite(box))
-        quiet = now - Math.max(start, lastDrawn, lastEvent, lastWritten)
-      }
+      const quiet = now - Math.max(start, lastDrawn, lastEvent)
       const settled = drawn > 0 && quiet >= idleMs
       if (exit === null && !settled && now - start < limitMs) return
       clearInterval(poll)

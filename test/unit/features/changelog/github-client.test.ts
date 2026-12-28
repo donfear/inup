@@ -259,8 +259,8 @@ describe('GitHubClient.fetchReleases', () => {
 describe('GitHubClient.fetchRawChangelog', () => {
   it('returns the first changelog file that exists and caches it', async () => {
     fetchMock
-      .mockResolvedValueOnce(textResponse('', false)) // CHANGELOG.md
-      .mockResolvedValueOnce(textResponse('# Changelog')) // CHANGES.md
+      .mockResolvedValueOnce(textResponse('', false)) // main/CHANGELOG.md
+      .mockResolvedValueOnce(textResponse('# Changelog')) // main/CHANGES.md
 
     const first = await client.fetchRawChangelog(REPO_URL, signal)
     const second = await client.fetchRawChangelog(REPO_URL, signal)
@@ -270,36 +270,24 @@ describe('GitHubClient.fetchRawChangelog', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
-      'https://raw.githubusercontent.com/octo/demo/HEAD/CHANGELOG.md',
+      'https://raw.githubusercontent.com/octo/demo/main/CHANGELOG.md',
       expect.anything()
     )
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
-      'https://raw.githubusercontent.com/octo/demo/HEAD/CHANGES.md',
+      'https://raw.githubusercontent.com/octo/demo/main/CHANGES.md',
       expect.anything()
     )
   })
 
-  it('tries every filename before caching null', async () => {
+  it('tries every branch and filename combination before caching null', async () => {
     fetchMock.mockResolvedValue(textResponse('', false))
 
     expect(await client.fetchRawChangelog(REPO_URL, signal)).toBeNull()
-    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock).toHaveBeenCalledTimes(6) // 2 branches × 3 filenames
 
     expect(await client.fetchRawChangelog(REPO_URL, signal)).toBeNull()
-    expect(fetchMock).toHaveBeenCalledTimes(3) // cached
-  })
-
-  it('looks in the package’s own directory first, and caches each package apart', async () => {
-    fetchMock.mockImplementation(async (url: string) =>
-      url.endsWith('/HEAD/packages/ui/CHANGELOG.md')
-        ? textResponse('# ui')
-        : textResponse('# root', url.endsWith('/HEAD/CHANGELOG.md'))
-    )
-
-    expect(await client.fetchRawChangelog(REPO_URL, signal, 'packages/ui')).toBe('# ui')
-    expect(await client.fetchRawChangelog(REPO_URL, signal, 'packages/cli')).toBe('# root')
-    expect(await client.fetchRawChangelog(REPO_URL, signal)).toBe('# root')
+    expect(fetchMock).toHaveBeenCalledTimes(6) // cached
   })
 
   it('skips candidates that error and keeps trying', async () => {

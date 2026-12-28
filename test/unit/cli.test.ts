@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
   upgradeRunnerRun: vi.fn(),
   headlessRun: vi.fn(),
   loadProjectConfig: vi.fn(),
-  readPackageManagerReleaseAge: vi.fn(),
   checkForUpdateAsync: vi.fn(),
   getGitWorkingTreeState: vi.fn(),
   promptForImmediateConfirmation: vi.fn(),
@@ -56,11 +55,6 @@ vi.mock('../../src/shared/registry/version-checker', () => ({
 
 vi.mock('../../src/shared/registry/rust-core', () => ({
   configureNativeCore: mocks.configureNativeCore,
-}))
-
-// Never the developer's own ~/.npmrc: a test that cares sets what the package manager says.
-vi.mock('../../src/shared/release-age-config', () => ({
-  readPackageManagerReleaseAge: mocks.readPackageManagerReleaseAge,
 }))
 
 vi.mock('../../src/shared/git', () => ({
@@ -699,67 +693,6 @@ describe('CLI verify command', () => {
   })
 })
 
-describe('CLI --agent flag', () => {
-  afterEach(() => {
-    Object.defineProperty(process.stdout, 'isTTY', { value: originalIsTTY, configurable: true })
-  })
-
-  it('prints a report in a terminal too, where inup would open the picker', async () => {
-    vi.clearAllMocks()
-    setInteractive(true)
-    mocks.loadProjectConfig.mockReturnValue({})
-    mocks.headlessRun.mockResolvedValue(undefined)
-
-    await runCli({ dir: '/repo', exclude: '', ignore: '', maxDepth: '10', agent: true })
-
-    expect(mocks.headlessRun).toHaveBeenCalledWith(expect.objectContaining({ agent: true }))
-    expect(mocks.upgradeRunnerRun).not.toHaveBeenCalled()
-  })
-})
-
-describe('CLI --changelog flag', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    setInteractive(false)
-    mocks.loadProjectConfig.mockReturnValue({})
-    mocks.headlessRun.mockResolvedValue(undefined)
-  })
-
-  afterEach(() => {
-    Object.defineProperty(process.stdout, 'isTTY', { value: originalIsTTY, configurable: true })
-  })
-
-  const baseOptions = { dir: '/repo', exclude: '', ignore: '', maxDepth: '10', changelog: true }
-
-  it.each([[['vite']], [['*']]])(
-    'asks for release notes of the packages named: %s',
-    async (packages) => {
-      await runCli({ ...baseOptions, packages, json: true })
-      expect(mocks.headlessRun).toHaveBeenCalledWith(expect.objectContaining({ changelog: true }))
-    }
-  )
-
-  it.each([
-    ['without a report to put them in', { packages: ['vite'] }, 'use it with --agent or --json'],
-    ['without naming packages', { json: true }, 'name the packages'],
-    ['when only the config file names them', { json: true, packages: [] }, 'name the packages'],
-  ])('is an error %s', async (_case, options, message) => {
-    mocks.loadProjectConfig.mockReturnValue({ only: ['vite'] })
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
-      throw new Error('process.exit')
-    }) as never)
-
-    await expect(runCli({ ...baseOptions, ...options })).rejects.toThrow('process.exit')
-    expect(exitSpy).toHaveBeenCalledWith(2)
-    expect(errorSpy.mock.calls.join('\n')).toContain(message)
-    expect(mocks.headlessRun).not.toHaveBeenCalled()
-
-    errorSpy.mockRestore()
-    exitSpy.mockRestore()
-  })
-})
-
 describe('CLI max-depth flag', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -856,51 +789,6 @@ describe('CLI release-age cooldown flag', () => {
     })
     await runCli(baseOptions)
     expect(runnerOptions().minimumReleaseAgeExclude).toEqual(['@myco/*'])
-  })
-
-  describe('with a cooldown in the package manager config', () => {
-    beforeEach(() => {
-      mocks.readPackageManagerReleaseAge.mockReturnValue({
-        minutes: 4320,
-        exclude: ['webpack@5.102.1'],
-        source: 'pnpm-workspace.yaml',
-      })
-    })
-    afterEach(() => mocks.readPackageManagerReleaseAge.mockReset())
-
-    it('uses it, with its exclusions next to the ones in the inup config', async () => {
-      mocks.loadProjectConfig.mockReturnValue({ minimumReleaseAgeExclude: ['@myco/*'] })
-      await runCli({ ...baseOptions, packageManager: 'pnpm' })
-      expect(mocks.readPackageManagerReleaseAge).toHaveBeenCalledWith('pnpm', resolve('/repo'))
-      expect(runnerOptions()).toMatchObject({
-        minimumReleaseAge: 4320,
-        minimumReleaseAgeExclude: ['webpack@5.102.1', '@myco/*'],
-        minimumReleaseAgeSource: 'pnpm-workspace.yaml',
-      })
-    })
-
-    it.each([
-      [{ minimumReleaseAge: '60' }, {}, 60, '--minimum-release-age'],
-      [{ minimumReleaseAge: '0' }, {}, 0, '--minimum-release-age'],
-      [{}, { minimumReleaseAge: 1440 }, 1440, 'the inup config file'],
-      [{}, { minimumReleaseAge: 0 }, 0, 'the inup config file'],
-    ])('gives way to flag %j and config %j', async (flags, config, age, source) => {
-      mocks.loadProjectConfig.mockReturnValue(config)
-      await runCli({ ...baseOptions, ...flags })
-      expect(mocks.readPackageManagerReleaseAge).not.toHaveBeenCalled()
-      expect(runnerOptions()).toMatchObject({
-        minimumReleaseAge: age,
-        minimumReleaseAgeSource: source,
-      })
-      expect(runnerOptions().minimumReleaseAgeExclude).toBeUndefined()
-    })
-
-    it('reads only the user-level config for global packages', async () => {
-      mocks.listGlobalPackages.mockReturnValue({})
-      mocks.writeGlobalManifest.mockReturnValue('/tmp/global')
-      await runCli({ ...baseOptions, global: true })
-      expect(mocks.readPackageManagerReleaseAge).toHaveBeenCalledWith('npm', null)
-    })
   })
 
   it.each(['abc', '-1', '7.5', ''])(

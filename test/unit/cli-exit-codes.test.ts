@@ -51,7 +51,6 @@ describe('CLI exit codes', () => {
     ['an invalid --target choice', ['--target', 'foo']],
     ['an invalid --package-manager choice', ['--package-manager', 'nope']],
     ['a missing option value', ['--max-depth']],
-    ['two kinds of report at once', ['--agent', '--json']],
   ])('exits 2 on %s, not 1 ("updates exist")', (_label, args) => {
     expect(() => program.parse(['--check', ...args], { from: 'user' })).toThrow('process.exit(2)')
     expect(exitSpy).toHaveBeenCalledWith(2)
@@ -69,12 +68,6 @@ describe('CLI exit codes', () => {
     expect(() => program.parse(['--help'], { from: 'user' })).toThrow('process.exit(0)')
     expect(out).toContain('inup.config.jsonc')
     expect(out).not.toContain('.inuprc')
-  })
-
-  it('tells agents which report is theirs in --help', () => {
-    expect(() => program.parse(['--help'], { from: 'user' })).toThrow('process.exit(0)')
-    expect(out).toContain('AI agents: `inup --agent`')
-    expect(out).toContain('Exit codes: 0 done, 1 updates exist (with --check), 2 error.')
   })
 
   it.each([

@@ -91,4 +91,38 @@ describe('--apply edits pnpm-workspace.yaml in place', () => {
     )
     expect(mocks.spawnSync).toHaveBeenCalledTimes(1)
   }, 20_000)
+
+  it('leaves a file alone that somebody is in the middle of editing', async () => {
+    const path = join(projectDir, 'pnpm-workspace.yaml')
+    const halfEdited = WORKSPACE.replace('    legacy:', '      legacy:')
+    mocks.fetchPackageVersions.mockImplementation(
+      async (names: string[], opts: { onPackageReady?: (result: unknown) => void }) => {
+        writeFileSync(path, halfEdited)
+        for (const name of names) {
+          opts.onPackageReady?.({ packageName: name, data: REGISTRY[name] })
+        }
+      }
+    )
+    const errors: string[] = []
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation((message) => errors.push(String(message)))
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code})`)
+    })
+
+    await expect(
+      runCli({
+        dir: projectDir,
+        exclude: '',
+        ignore: '',
+        maxDepth: '10',
+        apply: true,
+        audit: false,
+      })
+    ).rejects.toThrow('process.exit(2)')
+
+    expect(readFileSync(path, 'utf8')).toBe(halfEdited)
+    expect(errors.join('\n')).toMatch(/at line \d+/)
+    expect(mocks.spawnSync).not.toHaveBeenCalled()
+  }, 20_000)
 })

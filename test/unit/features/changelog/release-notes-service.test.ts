@@ -150,33 +150,6 @@ describe('ReleaseNotesService source fallback chain', () => {
     expect(notes).toBe('list notes')
   })
 
-  it('reads a monorepo package’s own release, not the repo’s main one', async () => {
-    const { service, metadataService, githubClient } = makeHarness()
-    metadataService.getCached.mockReturnValue({
-      repositoryUrl: GITHUB_REPO,
-      repository: { directory: 'packages/create-demo' },
-    } as never)
-    githubClient.fetchReleasePageHtml.mockImplementation((async (_repo: string, tag: string) => {
-      const text = { 'create-demo@8.0.0': 'create-demo notes', 'v8.0.0': 'demo notes' }[tag]
-      return text
-        ? `<div data-test-selector="body-content"><div class="markdown-body">${text}</div></div>`
-        : null
-    }) as never)
-
-    expect(await service.fetchReleaseNotesForVersion('create-demo', '8.0.0')).toBe(
-      'create-demo notes'
-    )
-  })
-
-  it('never takes another package’s notes from the release list', async () => {
-    const { service, githubClient } = makeHarness()
-    githubClient.fetchReleases.mockResolvedValue([
-      makeRelease({ tag_name: 'other@1.0.0', body: 'other notes' }),
-    ])
-
-    expect(await service.fetchReleaseNotesForVersion('demo', '1.0.0')).toBeNull()
-  })
-
   it('skips list entries with empty bodies', async () => {
     const { service, githubClient } = makeHarness()
     githubClient.fetchReleases.mockResolvedValue([makeRelease({ body: '   ' })])
