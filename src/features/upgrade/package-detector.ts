@@ -116,6 +116,8 @@ export class PackageDetector {
   private readonly patches = new PnpmPatches()
   /** The package.json files the last scan found but could not read, sorted by path. */
   private unreadableManifests: UnreadableManifest[] = []
+  /** Names the last scan left out because of the ignore list. */
+  private ignoredNames: string[] = []
   /** Latest control decision of the current run, for the slow-network hint. */
   private lastControlTick: ControlTick | null = null
 
@@ -461,6 +463,7 @@ export class PackageDetector {
       a.packageJsonPath.localeCompare(b.packageJsonPath)
     )
     this.warnUnreadableManifests(onEvent)
+    this.ignoredNames = [...seenIgnored].sort(comparePackageNames)
     this.warnUnmatchedFilters(dependenciesByName, seenIgnored, onEvent)
     performanceTracker.recordCounts({ rawDependencies: rawDependencyCount })
 
@@ -515,7 +518,7 @@ export class PackageDetector {
       return dependencies.map((dep) =>
         lookupFailed
           ? { ...this.createFailedPackageInfo(dep), lookupFailed: true }
-          : this.createFailedPackageInfo(dep)
+          : { ...this.createFailedPackageInfo(dep), unpublished: true }
       )
     }
     const { latestVersion } = packageData
@@ -715,6 +718,11 @@ export class PackageDetector {
   /** The package.json files this run could not read: nothing they declare was checked. */
   public getUnreadableManifests(): UnreadableManifest[] {
     return this.unreadableManifests
+  }
+
+  /** The declared packages the ignore list left out: nothing about them was looked up. */
+  public getIgnoredPackages(): string[] {
+    return this.ignoredNames
   }
 
   /**

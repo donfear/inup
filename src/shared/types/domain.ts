@@ -13,6 +13,7 @@ export interface VulnerabilitySummary {
     url: string
   }>
   heldFix?: HeldFix // The release-age cooldown holds back a version that fixes it
+  heldFixUnknown?: true // Whether one of the versions it holds back does could not be checked
 }
 
 /** A version the release-age cooldown holds back, as of the scan. */
@@ -36,7 +37,7 @@ export interface HeldUpgrade extends HeldVersion {
 
 /** The held version that fixes a known vulnerability nothing on offer fixes. */
 export interface HeldFix extends HeldUpgrade {
-  clears: number // How many of the package's advisories it fixes
+  clears: number // How many advisories fewer it has than the package now
 }
 
 /** The list that exempts packages from the cooldown in effect. */
@@ -91,6 +92,7 @@ export interface PackageInfo {
   revertedByVerify?: string // The verify command this package's --apply upgrade failed, so it was put back
   installFailed?: true // With revertedByVerify: it was the install that failed, so the command never ran
   lookupFailed?: boolean // The registry returned nothing (network, auth, not found): updates unknown
+  unpublished?: true // One of the repo's own packages, which the registry doesn't have
 }
 
 export type DependencyType =
