@@ -37,14 +37,6 @@ function known(check: string, why: string, special: Partial<UpgradeCase>): Known
 }
 
 export const KNOWN: Known[] = [
-  known('report', '--apply --json does not say which upgrades it made', { how: 'json' }),
-  known(
-    'silent-skip',
-    'the picker says "up to date" and nothing of a range it left alone, as 1.x',
-    {
-      ...{ ...root('1.x'), how: 'picker' },
-    }
-  ),
   known('silent-skip', 'the picker says "up to date" and nothing of a catalog that is missing', {
     ...{ ...root('catalog:'), how: 'picker' },
   }),
@@ -68,15 +60,6 @@ export const KNOWN: Known[] = [
   known('wrong-version', '--target latest takes a beta to the release candidate of another major', {
     ...{ ...root('^1.0.0-beta.1'), target: 'latest' },
     ...versions('1.0.0-beta.1', '2.0.0', '3.0.0-rc.1'),
-  }),
-  known('wrong-version', 'ignoreMajor lets an exact 0.x version go to a new minor', {
-    ...{ ...root('0.2.3'), ignoreMajor: ['pkg'], ...versions('0.2.3', '0.2.9', '0.3.0') },
-  }),
-  known('should-have-stayed', 'ignoreMajor lets an exact 0.x version go to a new minor', {
-    ...{ ...root('0.2.3'), ignoreMajor: ['pkg'], ...versions('0.2.3', '0.3.0') },
-  }),
-  known('second-run', '--save-exact makes ^0.2.3 a pin, which then goes to a new minor', {
-    ...{ ...root('^0.2.3'), saveExact: true, ...versions('0.2.3', '0.2.9', '0.3.0') },
   }),
 ]
 

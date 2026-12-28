@@ -2,23 +2,38 @@ import * as semver from 'semver'
 import { parseCurrentVersion } from '../../shared/versions'
 
 /**
- * True when upgrading from `current` to `target` escapes an advisory's affected range. Conservative:
- * if a version or the advisory range can't be parsed, we do NOT claim a fix — `semver.satisfies`
- * treats an invalid range as "matches nothing", which would otherwise read as a false "fixed".
- *
- * Only a newer version is an upgrade. `target` can be older when the release-age cooldown leaves
- * nothing newer on offer, and an older version is often not affected.
+ * True unless an advisory's affected range leaves `version` out. Conservative: if one of the two
+ * can't be parsed, the version counts as affected — `semver.satisfies` treats an invalid range as
+ * "matches nothing", which would otherwise read as a false "fixed".
  */
+export function isAffected(version: string, vulnerableVersions: string): boolean {
+  const parsed = parseCurrentVersion(version)
+  // validRange rejects unparseable ranges and `parsed` is a concrete version, so satisfies() has
+  // valid inputs and never throws here.
+  if (!parsed || semver.validRange(vulnerableVersions) === null) return true
+  return semver.satisfies(parsed, vulnerableVersions, { includePrerelease: true })
+}
+
+/**
+ * Only a newer version is an upgrade: newer than the declared one, `current`, and not older than the
+ * installed one where that is known. `target` can be older when the release-age cooldown leaves
+ * nothing newer on offer, and an older version is often not affected, but it is never the fix.
+ */
+export function isUpgrade(current: string, target: string, installed?: string): boolean {
+  return isNewer(target, current) && !(installed && isNewer(installed, target))
+}
+
+/** True when upgrading from `current` to `target` escapes an advisory's affected range. */
 export function upgradeClears(
   current: string,
   target: string,
-  vulnerableVersions: string
+  vulnerableVersions: string,
+  installed?: string
 ): boolean {
-  const from = parseCurrentVersion(current)
-  const to = parseCurrentVersion(target)
-  if (!from || !to || !semver.gt(to, from)) return false
-  // validRange rejects unparseable ranges above and `to` is a concrete version, so satisfies()
-  // has valid inputs and never throws here.
-  if (semver.validRange(vulnerableVersions) === null) return false
-  return !semver.satisfies(to, vulnerableVersions, { includePrerelease: true })
+  return isUpgrade(current, target, installed) && !isAffected(target, vulnerableVersions)
+}
+
+function isNewer(version: string, than: string): boolean {
+  const [a, b] = [parseCurrentVersion(version), parseCurrentVersion(than)]
+  return a !== null && b !== null && semver.gt(a, b)
 }

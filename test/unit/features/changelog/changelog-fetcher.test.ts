@@ -239,7 +239,7 @@ describe('ChangelogFetcher', () => {
           ok: true,
           json: async () => [
             {
-              tag_name: 'next-v1.9.0',
+              tag_name: 'demo-pkg-v1.9.0',
               body: '## Changes\n- Release list fallback worked',
             },
           ],

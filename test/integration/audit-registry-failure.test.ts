@@ -21,6 +21,7 @@ vi.mock('../../src/shared/registry/npm-registry', async (importOriginal) => {
 })
 
 import { runCli } from '../../src/cli'
+import { advisoryEndpoint } from '../helpers/advisory-endpoint'
 
 // Port 9 (discard) is closed on any dev machine or CI runner: the connection is refused.
 const DOWN_REGISTRY = 'http://127.0.0.1:9'
@@ -30,6 +31,12 @@ const VERSIONS: Record<string, { latestVersion: string; allVersions: string[] }>
   axios: { latestVersion: '1.16.1', allVersions: ['1.16.1', '0.27.2', '0.27.0'] },
   '@down/sdk': { latestVersion: '3.0.0', allVersions: ['3.0.0', '2.4.0', '2.0.0'] },
   '@down/ui': { latestVersion: '1.0.0', allVersions: ['1.0.0'] },
+}
+
+const AXIOS_HOLE = {
+  ghsa: 'GHSA-8hc4-vh64-cxmj',
+  severity: 'high',
+  ranges: { 1097679: '<1.0.0' },
 }
 
 let projectDir: string
@@ -72,24 +79,7 @@ describe('advisory audit when one registry fails', () => {
       if (url !== PUBLIC_BULK) return realFetch(url, init)
       const body = JSON.parse(String(init.body)) as Record<string, string[]>
       publicAdvisoryRequests.push(body)
-      return new Response(
-        JSON.stringify(
-          body.axios
-            ? {
-                axios: [
-                  {
-                    id: 1097679,
-                    title: 'Server-Side Request Forgery in axios',
-                    severity: 'high',
-                    url: 'https://github.com/advisories/GHSA-8hc4-vh64-cxmj',
-                    vulnerable_versions: '<1.0.0',
-                  },
-                ],
-              }
-            : {}
-        ),
-        { status: 200, headers: { 'content-type': 'application/json' } }
-      )
+      return advisoryEndpoint({ axios: [AXIOS_HOLE] }).fetch(url, init)
     })
   })
 
@@ -108,11 +98,21 @@ describe('advisory audit when one registry fails', () => {
 
     await runCli(cliOptions({ json: true, check: true }))
 
-    // The scoped names never went to the public endpoint.
-    expect(publicAdvisoryRequests).toEqual([{ axios: ['0.27.0'] }])
+    // The scoped names never went to the public endpoint, in neither request.
+    expect(publicAdvisoryRequests).toEqual([
+      { axios: ['0.27.0'] },
+      { axios: ['0.27.2', '1.16.1', '0.27.0', '0.27.2'] },
+    ])
 
     const report = JSON.parse(String(log.mock.calls[0][0]))
-    expect(report.summary).toMatchObject({ outdated: 2, vulnerable: 1, auditFailed: 1, failed: 0 })
+    expect(report.summary).toMatchObject({ outdated: 2, vulnerable: 1, auditFailed: 2, failed: 0 })
+    expect(report.unaudited).toEqual([
+      {
+        registry: DOWN_REGISTRY,
+        reason: expect.any(String),
+        packages: ['@down/sdk', '@down/ui'],
+      },
+    ])
     const byName = new Map(report.outdated.map((entry: { name: string }) => [entry.name, entry]))
     expect(byName.get('axios')).toMatchObject({
       vulnerability: { count: 1, highestSeverity: 'high', fixedByLatest: true },

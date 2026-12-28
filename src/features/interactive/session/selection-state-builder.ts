@@ -107,6 +107,7 @@ export function createSelectionStates(
       enginesNode: pkg.enginesNode,
       heldByCooldown: pkg.heldByCooldown,
       heldUpgrades: pkg.heldUpgrades,
+      heldMajors: pkg.heldMajors,
       installedInCooldown: pkg.installedInCooldown,
       patchHold:
         rangePatch || latestPatch

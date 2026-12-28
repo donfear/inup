@@ -62,6 +62,8 @@ export interface CliOptions {
   minimumReleaseAge?: string
   verify?: string | false // false: --no-verify
   global?: boolean
+  changelog?: boolean
+  agent?: boolean
 }
 
 /** A comma-separated flag value as a list, trimmed and without empty entries. */
@@ -208,7 +210,8 @@ export async function runCli(options: CliOptions): Promise<void> {
   // Headless when stdin or stdout is not a terminal, in CI, or when a non-interactive flag is set.
   // The TUI only renders in interactive mode; everything else routes through the headless path
   // (read-only, unless --apply).
-  const interactive = isInteractiveTerminal() && !options.json && !options.check && !options.apply
+  const interactive =
+    isInteractiveTerminal() && !options.json && !options.agent && !options.check && !options.apply
 
   // Validate --minimum-release-age the same way. Undefined means "defer to the config file"; an
   // explicit 0 means "disable the configured cooldown for this run", so presence is what
@@ -237,6 +240,22 @@ export async function runCli(options: CliOptions): Promise<void> {
     }
     if (!interactive && !options.apply) {
       console.error(chalk.red('--verify checks upgrades: use it in the picker or with --apply.'))
+      process.exit(2)
+    }
+  }
+
+  // --changelog puts release notes in a report, and one for every outdated package in a repo would
+  // be a book: it wants the packages by name (or `'*'`, for whoever does want them all).
+  if (options.changelog) {
+    if (!options.json && !options.agent) {
+      console.error(
+        chalk.red('--changelog adds release notes to a report: use it with --agent or --json.')
+      )
+      process.exit(2)
+    }
+    if (splitList(options.packages?.join()).length === 0) {
+      console.error(chalk.red('--changelog needs to know which: name the packages to read about,'))
+      console.error(chalk.yellow('for example: inup vite react --agent --changelog'))
       process.exit(2)
     }
   }
@@ -358,9 +377,11 @@ export async function runCli(options: CliOptions): Promise<void> {
     const { HeadlessRunner } = await import('./features/headless')
     await new HeadlessRunner(runnerOptions).run({
       json: options.json,
+      agent: options.agent,
       check: options.check,
       apply: options.apply,
       target: options.target,
+      changelog: options.changelog,
     })
     return
   }
@@ -449,6 +470,16 @@ program
   .option('--no-native', 'use the TypeScript registry core for this run')
   .option('--no-audit', 'skip the vulnerability check (the picker still runs it when you press s)')
   .option('--json', 'print a machine-readable JSON report and exit (non-interactive, read-only)')
+  .addOption(
+    new Option(
+      '--agent',
+      'print a short Markdown report for AI agents, with the commands to run next, and exit (read-only; with --apply: what was written)'
+    ).conflicts('json')
+  )
+  .option(
+    '--changelog',
+    'with --agent or --json: add the release notes between the declared and the latest version of the packages named'
+  )
   .option(
     '-c, --check',
     'exit non-zero if updates exist or a security fix is held back, without writing (for CI; read-only)'
@@ -470,8 +501,22 @@ program
   .addOption(
     new Option(
       '--target <level>',
-      'with --apply: how far to bump — minor (in-range: ^1.2.3 → 1.x, ^0.2.3 → 0.2.x, ~1.2.3 → 1.2.x) | patch (same major.minor only) | latest (default: minor)'
+      'with --apply: how far to bump — minor (in-range: ^1.2.3 → 1.x, ^0.2.3 → 0.2.x, ~1.2.3 → 1.2.x, exact versions as with ^) | patch (same major.minor only) | latest (default: minor)'
     ).choices(['minor', 'patch', 'latest'] satisfies ApplyTarget[])
+  )
+  .addHelpText(
+    'after',
+    `
+Examples:
+  $ inup                                 pick upgrades interactively
+  $ inup react "@babel/*"                look at these packages only
+  $ inup --check                         fail when updates exist, for CI
+  $ inup --apply --verify "npm test"     upgrade in range, put back what the tests fail with
+
+Exit codes: 0 done, 1 updates exist or a security fix is held back (with --check), 2 error.
+
+AI agents: \`inup --agent\` prints a short report with the commands to run next.
+Guide: https://github.com/donfear/inup/blob/main/docs/guide/agents.md`
   )
   // Exit codes: 0 ok, 1 updates exist or a security fix is held back (--check), 2 error. Commander
   // exits 1 on a usage error, which --check would read as that; --help and --version keep their 0.

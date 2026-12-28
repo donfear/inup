@@ -1,66 +1,87 @@
-import type { PackageInfo, VulnerabilitySeverity } from '../../shared/types'
-import { findHeldFix } from './held-fix'
-import { auditKey } from './per-version-audit'
-import type { HeadlessAdvisory, HeadlessVulnerability } from './types'
-import { upgradeClears } from './upgrade-clears'
-import type { PackageVulnerabilities, VulnerabilityInfo } from './vulnerability-checker'
+import type { PackageInfo } from '../../shared/types'
+import { findHeldFixes } from './held-fix'
+import type { KnownAdvisories } from './known-advisories'
+import { worstFirst } from './severity'
+import type { HeadlessVulnerability, VersionAdvisory } from './types'
+import { isUpgrade, upgradeClears } from './upgrade-clears'
+import type { VulnerabilityInfo } from './vulnerability-checker'
+
+type Installed = ReadonlyMap<PackageInfo, string | undefined>
+
+/** Every version of a package that the report says something about, the declared one aside. */
+export function versionsInQuestion(pkg: PackageInfo, installed: string | undefined): string[] {
+  const held = [...(pkg.heldUpgrades ?? []), ...(pkg.heldMajors ?? [])].map((one) => one.version)
+  const versions = [installed, pkg.applied, pkg.rangeVersion, pkg.latestVersion, ...held]
+  return versions.filter((version) => version !== undefined)
+}
 
 /**
- * Cross-reference the advisories for the currently-installed versions of `packages` against the
- * upgrade targets, and the versions the release-age cooldown holds back — so callers can state
- * whether upgrading actually *fixes* the issue, and never miss a fix that only has to wait.
+ * The known vulnerabilities of each package, and which upgrade fixes them: the ones on offer, and
+ * those the release-age cooldown holds back, so that a fix that only has to wait is never missed.
  *
- * `prefetched` is the bulk advisory request (`fetchVulnerabilitiesPerVersion`, keyed by
- * `auditKey`), started by the caller from the dependency set before the registry fetch so it
- * overlaps instead of adding a round-trip. Each package is matched on its own declared version,
- * so lodash@^3 and lodash@^4 in two workspaces never share advisories. Best-effort: that request
- * swallows network errors and resolves to an empty map, so a failed audit never blocks the
- * report. Returns only the vulnerable packages, keyed by package.
+ * Each package is matched on its own declared version, so lodash@^3 and lodash@^4 in two
+ * workspaces never share advisories. Where the installed version is known it counts as well: it is
+ * the one that runs. So does the one that --apply wrote, for when nothing says what is installed.
+ * A version counts as fixed only when a registry was asked about it. Returns only the vulnerable
+ * packages.
  */
-export async function auditVulnerabilities(
+export function summarizeVulnerabilities(
   packages: PackageInfo[],
-  prefetched: Promise<Map<string, PackageVulnerabilities>>
-): Promise<Map<PackageInfo, HeadlessVulnerability>> {
+  known: KnownAdvisories,
+  installed: Installed = new Map()
+): Map<PackageInfo, HeadlessVulnerability> {
   const result = new Map<PackageInfo, HeadlessVulnerability>()
-  if (packages.length === 0) return result
-
-  const advisories = await prefetched
-  if (advisories.size === 0) return result
-
   for (const pkg of packages) {
-    const found = advisories.get(auditKey(pkg.name, pkg.currentVersion))
-    if (!found || found.vulnerabilities.length === 0 || !found.highestSeverity) continue
-    result.set(pkg, summarizeVulnerability(pkg, found.vulnerabilities, found.highestSeverity))
+    // One of the repo's own packages: what the registry has under that name is another one.
+    if (pkg.unpublished) continue
+    const current = installed.get(pkg)
+    const open = new Set(
+      [pkg.currentVersion, pkg.applied, current].flatMap(
+        (version) => (version && known.of(pkg.name, version)) || []
+      )
+    )
+    if (open.size === 0) continue
+    result.set(pkg, summarize(pkg, [...open].sort(worstFirst), known, current))
   }
   return result
 }
 
-function summarizeVulnerability(
+function summarize(
   pkg: PackageInfo,
-  vulnerabilities: VulnerabilityInfo[],
-  highestSeverity: VulnerabilitySeverity
+  open: VulnerabilityInfo[],
+  known: KnownAdvisories,
+  installed: string | undefined
 ): HeadlessVulnerability {
-  const advisories: HeadlessAdvisory[] = vulnerabilities.map((vuln) => ({
-    id: vuln.id,
-    title: vuln.title,
-    severity: vuln.severity,
-    url: vuln.url,
-    vulnerableVersions: vuln.vulnerable_versions,
-    fixedByRange: upgradeClears(pkg.currentVersion, pkg.rangeVersion, vuln.vulnerable_versions),
-    fixedByLatest: upgradeClears(pkg.currentVersion, pkg.latestVersion, vuln.vulnerable_versions),
-  }))
+  const { currentVersion, rangeVersion, latestVersion } = pkg
+  /** What still affects an upgrade target. Undefined when that isn't known. */
+  const left = (target: string) => known.of(pkg.name, target)
+  const fixes = (target: string) =>
+    isUpgrade(currentVersion, target, installed) && left(target)?.length === 0
+  const clears = (target: string, { vulnerable_versions: affected }: VulnerabilityInfo) =>
+    left(target) !== undefined && upgradeClears(currentVersion, target, affected, installed)
 
-  const heldFix = findHeldFix(
-    pkg,
-    vulnerabilities.map((vuln) => vuln.vulnerable_versions)
-  )
-
+  const targets = versionsInQuestion(pkg, undefined)
   return {
-    count: advisories.length,
-    highestSeverity,
-    fixedByRange: advisories.every((advisory) => advisory.fixedByRange),
-    fixedByLatest: advisories.every((advisory) => advisory.fixedByLatest),
-    ...(heldFix ? { heldFix } : {}),
-    advisories,
+    count: open.length,
+    highestSeverity: open[0].severity,
+    fixedByRange: fixes(rangeVersion),
+    fixedByLatest: fixes(latestVersion),
+    ...(targets.some((target) => left(target) === undefined) ? { fixUnknown: true } : {}),
+    ...findHeldFixes(pkg, open, known, installed),
+    advisories: open.map((advisory) => ({
+      ...describeAdvisory(advisory),
+      fixedByRange: clears(rangeVersion, advisory),
+      fixedByLatest: clears(latestVersion, advisory),
+    })),
   }
+}
+
+export function describeAdvisory({
+  id,
+  title,
+  severity,
+  url,
+  vulnerable_versions: vulnerableVersions,
+}: VulnerabilityInfo): VersionAdvisory {
+  return { id, title, severity, url, vulnerableVersions }
 }

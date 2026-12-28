@@ -16,8 +16,8 @@ inup --apply --target latest # include major bumps; --json to also emit the repo
 
 Unlike `--json` and `--check`, **`--apply` writes**: it bumps `package.json` and runs your package manager's install to update the lockfile.
 
-- `--target minor` (default) applies only **in-range** updates and leaves majors for you to review
-- `--target patch` stays within the current `major.minor` line, and within the declared range
+- `--target minor` (default) applies only **in-range** updates and leaves breaking ones for you to review
+- `--target patch` stays within the current `major.minor` line, and within the in-range target
 - `--target latest` includes majors
 
 The in-range target (the `range` field of the JSON report, the TUI's range column) follows each specifier's operator:
@@ -28,15 +28,16 @@ The in-range target (the `range` field of the JSON report, the TUI's range colum
 | `^0.2.3` | newest `0.2.x` — under `0.x` a new minor is breaking |
 | `^0.0.3` | none — nothing newer is in range |
 | `~1.2.3` | newest `1.2.x` |
-| `1.2.3`, `=1.2.3`, `>=1.2.3` | newest `1.x.x` |
+| `~0.0.3` | newest `0.0.x` — the range allows it, although any of them may break |
+| `1.2.3`, `=1.2.3`, `>=1.2.3` | as for `^`: newest `1.x.x`, for `0.2.3` newest `0.2.x`, for `0.0.3` none |
 
-Anything newer than that target is still reported as the latest update (`hasMajorUpdate` in the JSON report) and left for you to review — or applied with `--target latest`.
+So an exact version stays exact and moves as far as `^` would take it. Anything newer than that target is still reported as the latest update (`hasMajorUpdate` in the JSON report) and left for you to review — or applied with `--target latest`.
 
 `--apply` never rewrites `peerDependencies`, at any target. A peer range says which versions of the host your package supports, and raising its floor would quietly drop support for everything below it. Outdated peer ranges still show up in the report so you can widen them yourself.
 
 With pnpm, `--apply` also skips a package whose patch in `patchedDependencies` is pinned to a version the upgrade would leave (`next@16.3.5`). pnpm refuses to install with an unused patch, so the upgrade is left to you: bump the package and re-create the patch with `pnpm patch`. The skipped packages are named in a warning on stderr and carry `heldByPatch` in the `--json` report. In the picker such a package has a `[PATCH]` badge (press `i` for the patch it is tied to), and `m` and `l` skip it; you can still select it by hand.
 
-With `--verify "npm test"`, or [`verify`](configuration.md#verify) in the config file, `--apply` keeps only the upgrades the command passes with and puts the rest back. In the `--json` report, each upgrade it put back carries `revertedByVerify` with the command.
+With `--verify "npm test"`, or [`verify`](configuration.md#verify) in the config file, `--apply` keeps only the upgrades the command passes with and puts the rest back. An upgrade that can't even be installed is put back the same way. In the `--json` report, each upgrade it put back carries `revertedByVerify` with the command, and `installFailed: true` when it was the install that failed.
 
 It honors [the config file](configuration.md) exactly as the report does — a package the config excludes is never written. With `--apply --json`, the install output goes to stderr so stdout stays pure JSON.
 
@@ -56,12 +57,20 @@ Each reported package carries its health signals:
 
 Every advisory is **cross-referenced against the upgrade targets**, so you know whether the upgrade actually fixes it:
 
-- `vulnerability.advisories[].fixedByRange` / `fixedByLatest` — does the in-range / latest target escape this advisory's affected range?
-- `vulnerability.fixedByRange` / `fixedByLatest` — does the target clear **every** advisory?
+- `vulnerability.advisories[].fixedByRange` / `fixedByLatest` — is this advisory gone in the in-range / latest target?
+- `vulnerability.fixedByRange` / `fixedByLatest` — is the target free of **every** known advisory, its own included?
 
-With a [release-age cooldown](configuration.md#minimumreleaseage), the version that fixes an advisory may still be held back. inup doesn't apply it, but it never passes over it either: `vulnerability.heldFix` has the version and what to change to get it now, stderr says the same under `--apply` and `--json`, and `--check` exits `1` even when there is nothing else to upgrade. A vulnerability that no version fixes is shown in the report but doesn't fail the check, because nothing you could do would make it pass. The exception is an installed version that is itself inside the cooldown: that may be a bad release, and an older version may be safe, so it is listed in `installedInCooldown` and does fail the check.
+inup asks the registry about those versions too, so an upgrade that fixes one vulnerability and brings another isn't called a fix. This takes one more request per registry, only when something is vulnerable. If it fails, `fixUnknown: true` says that a `false` may mean unknown.
 
-The summary includes a `vulnerable` count, and the payload carries a `schemaVersion` so scripts and agents can pin to a known shape.
+With a [release-age cooldown](configuration.md#minimumreleaseage), the version that fixes an advisory may still be held back. inup doesn't apply it, but it never passes over it either: `vulnerability.heldFix` has the version and what to change to get it now, stderr says the same under `--apply` and `--json`, and `--check` exits `1` even when there is nothing else to upgrade. A vulnerability that no version fixes, or whose fix [`ignoreMajor`](configuration.md#ignoremajor) rules out, held back or not, is shown in the report but doesn't fail the check, because no upgrade on offer would make it pass. The exception is a vulnerable version that is itself inside the cooldown: that may be a bad release, and an older version may be safe, so it does fail the check.
+
+A vulnerable package with nothing to upgrade to isn't in `outdated`. It is in [`vulnerableWithoutUpdate`](json-schema.md#vulnerablewithoutupdate), with the `reason`, and with `installedInCooldown` when the vulnerable version is itself inside the cooldown. To fail a build on every known vulnerability, whether it can be fixed or not:
+
+```bash
+inup --json | jq -e '.summary | .vulnerable == 0 and .auditFailed == 0' > /dev/null
+```
+
+`summary.vulnerable` counts every dependency with a known vulnerability, with an upgrade or without one. It is `null` when nothing could be checked, and `auditFailed` counts the packages that a registry didn't answer about; `unaudited` names them. The payload carries a `schemaVersion` so scripts and agents can pin to a known shape.
 
 ## Output hygiene
 

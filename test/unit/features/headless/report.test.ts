@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { HeadlessVulnerability } from '../../../../src/features/audit'
-import {
-  buildHeadlessReport,
-  packagesToAudit,
-  renderPlainReport,
-} from '../../../../src/features/headless/report'
+import { type HeadlessVulnerability, KnownAdvisories } from '../../../../src/features/audit'
+import { buildHeadlessReport, renderPlainReport } from '../../../../src/features/headless/report'
 import { HEADLESS_SCHEMA_VERSION } from '../../../../src/features/headless/types'
 import type { PackageInfo } from '../../../../src/shared/types'
 import { makePackageInfo } from '../../../fixtures/package-info-factory'
@@ -36,6 +32,8 @@ describe('buildHeadlessReport', () => {
       heldByCooldown: 0,
       failed: 0,
       auditFailed: 0,
+      unreadable: 0,
+      applied: 0,
     })
     expect(report.outdated[0]).toMatchObject({
       name: 'test-pkg',
@@ -107,6 +105,19 @@ describe('renderPlainReport', () => {
     expect(text).not.toContain('(major)')
   })
 
+  it('calls an update major only when it is breaking', () => {
+    const marked = (currentVersion: string, latestVersion: string) =>
+      renderPlainReport([makePackageInfo({ currentVersion, latestVersion })], new Map()).split(
+        '\n'
+      )[0]
+
+    expect(marked('~1.2.0', '1.9.0')).toBe(
+      'test-pkg  ~1.2.0 → 1.9.0  [dependencies] (outside its range)'
+    )
+    expect(marked('~1.2.0', '2.0.0')).toContain('(major)')
+    expect(marked('0.2.0', '0.3.0')).toContain('(major)')
+  })
+
   it('points the arrow at the in-range target for ignoreMajor-suppressed entries', () => {
     const pkg = makePackageInfo({
       hasMajorUpdate: false,
@@ -136,6 +147,11 @@ describe('renderPlainReport', () => {
     expect(text).toContain('[vuln: 2 high → fixed by latest only]')
     expect(text).toContain('[vuln: 2 high → not fixed by upgrade]')
     expect(text).toContain('3 with known vulnerabilities')
+
+    const unknown = new Map([[unfixed, vulnerability({ fixUnknown: true })]])
+    expect(renderPlainReport([unfixed], unknown)).toContain(
+      '[vuln: 2 high → not checked whether an upgrade fixes it]'
+    )
   })
 })
 
@@ -318,14 +334,6 @@ describe('vulnerabilities behind the cooldown', () => {
   const heldFix = { ...heldAt('1.0.1'), takeEarly: 'exempt it', clears: 2 }
   const fixIsHeld = vulnerability({ heldFix })
 
-  it('audits what is outdated and what the cooldown holds, each once', () => {
-    const outdated = onHold({ isOutdated: true })
-    const held = onHold()
-    const current = makePackageInfo({ name: 'fresh', isOutdated: false })
-
-    expect(packagesToAudit([current, held, outdated], [outdated])).toEqual([outdated, held])
-  })
-
   it('counts a package once, however many files declare it', () => {
     const all = [onHold(), onHold({ packageJsonPath: '/repo/b/package.json' })]
     const report = buildHeadlessReport(all, [], new Map(all.map((pkg) => [pkg, fixIsHeld])))
@@ -344,28 +352,50 @@ describe('vulnerabilities behind the cooldown', () => {
     })
   })
 
-  it('puts the held fix under the recap, and leaves held packages out of its count', () => {
+  it('puts the held fix under the recap, and names each held package in one block', () => {
     const outdated = makePackageInfo({ name: 'stale' })
     const held = onHold()
-    const text = renderPlainReport(
-      [outdated],
-      new Map([[held, fixIsHeld]]),
-      [outdated, held],
-      cooldown
-    )
+    const other = onHold({ name: 'other' })
+    const all = [outdated, held, other]
+    const text = renderPlainReport([outdated], new Map([[held, fixIsHeld]]), all, { cooldown })
 
     expect(text.split('\n\n')).toEqual([
       expect.stringMatching(/^stale /),
       '1 package(s) outdated across 1 file(s).',
       expect.stringMatching(/^1 package\(s\) have a known vulnerability .* exempt it\.$/s),
-      expect.stringMatching(/^Held by release-age cooldown \(1\):/),
+      expect.stringMatching(/^Held by release-age cooldown \(1\):\n {2}other .*$/),
+    ])
+  })
+
+  it('names a vulnerable version that is fresh itself in one block, and in one JSON list', () => {
+    const { version: _, ...age } = {
+      version: '1.0.0',
+      publishedAt: '2026-01-01T00:00:00.000Z',
+      ageMinutes: 60,
+      eligibleInMinutes: 60,
+    }
+    const fresh = onHold({ installedInCooldown: { version: '1.0.0', ...age } })
+    const found = new Map([[fresh, vulnerability()]])
+    const report = buildHeadlessReport([fresh], [], found, { cooldown })
+    expect(report.vulnerableWithoutUpdate).toMatchObject([
+      { name: fresh.name, reason: 'noFix', installedInCooldown: age },
+    ])
+    expect(report.vulnerableWithoutUpdate[0].installedInCooldown).toEqual(age)
+    // Without a vulnerability it is only new, and in no list.
+    expect(buildHeadlessReport([fresh], [], new Map()).vulnerableWithoutUpdate).toEqual([])
+
+    const text = renderPlainReport([], found, [fresh], { cooldown })
+    expect(text.split('\n')).toEqual([
+      expect.stringContaining('no upgrade on offer fixes, in a version that is itself inside'),
+      `  ${fresh.name}  ^1.0.0  [vuln: 2 high → not fixed by 1.0.1, which is held back]  published 1h ago`,
+      'Consider an older version until there is a fix.',
     ])
   })
 
   it('keeps the failed lookups in the headline', () => {
     const held = onHold()
     const failed = makePackageInfo({ name: 'gone', isOutdated: false, lookupFailed: true })
-    const text = renderPlainReport([], new Map([[held, fixIsHeld]]), [held, failed], cooldown)
+    const text = renderPlainReport([], new Map([[held, fixIsHeld]]), [held, failed], { cooldown })
 
     expect(text).toMatch(
       /^No updates found, but 1 package\(s\) could not be checked\.\n\n1 package\(s\) have/
@@ -374,7 +404,7 @@ describe('vulnerabilities behind the cooldown', () => {
 
   it('marks a held package that no version fixes, in whichever file it is', () => {
     const all = [onHold({ currentVersion: '^1.0.1-rc.1' }), onHold(), onHold()]
-    const text = renderPlainReport([], new Map([[all[1], vulnerability()]]), all, cooldown)
+    const text = renderPlainReport([], new Map([[all[1], vulnerability()]]), all, { cooldown })
 
     expect(text).toContain('Held by release-age cooldown (1):')
     expect(text).toContain('1h left  [vuln: 2 high → not fixed by 1.0.1]')
@@ -471,33 +501,35 @@ describe('failed audit reporting', () => {
     expect(report.outdated[0]).not.toHaveProperty('auditFailed')
   })
 
+  /** A registry that did not answer about the declared versions of `packages`. */
+  const failure = (...packages: PackageInfo[]) => ({
+    registry: 'https://npm.acme.example',
+    packages: packages.map(({ name, currentVersion: version }) => ({ name, version })),
+    message: 'offline',
+  })
+
   it('flags only the unaudited entries and keeps the count of the audited ones', () => {
     const vulns = new Map([[axios, vulnerability()]])
 
-    const report = buildHeadlessReport(
-      [axios, scoped],
-      [axios, scoped],
-      vulns,
-      null,
-      new Set([scoped])
-    )
+    const report = buildHeadlessReport([axios, scoped], [axios, scoped], vulns, {
+      auditFailures: [failure(scoped)],
+    })
 
     expect(report.summary).toMatchObject({ vulnerable: 1, auditFailed: 1 })
     expect(report.outdated[0]).not.toHaveProperty('auditFailed')
     expect(report.outdated[0]).toHaveProperty('vulnerability')
     expect(report.outdated[1]).toMatchObject({ name: '@acme/client', auditFailed: true })
+    expect(report.unaudited).toEqual([
+      { registry: 'https://npm.acme.example', reason: 'offline', packages: ['@acme/client'] },
+    ])
   })
 
-  it('reports vulnerable as null when no outdated package was audited', () => {
-    const report = buildHeadlessReport(
-      [axios, scoped],
-      [axios, scoped],
-      new Map(),
-      null,
-      new Set([axios, scoped])
-    )
+  it('reports vulnerable as null when no package was audited', () => {
+    const report = buildHeadlessReport([axios, scoped], [axios], new Map(), {
+      auditFailures: [failure(axios), failure(scoped)],
+    })
 
-    expect(report.summary).toMatchObject({ vulnerable: null, auditFailed: 2 })
+    expect(report.summary).toMatchObject({ vulnerable: null, heldFixes: null, auditFailed: 2 })
   })
 
   it('counts unique package names, not per-workspace entries', () => {
@@ -505,19 +537,266 @@ describe('failed audit reporting', () => {
       [axios, axiosElsewhere, scoped],
       [axios, axiosElsewhere, scoped],
       new Map(),
-      null,
-      new Set([axios, axiosElsewhere])
+      { auditFailures: [failure(axios, axiosElsewhere)] }
     )
 
     expect(report.summary).toMatchObject({ vulnerable: 0, auditFailed: 1 })
     expect(report.outdated.map((entry) => entry.auditFailed)).toEqual([true, true, undefined])
+    expect(report.unaudited[0].packages).toEqual(['axios'])
   })
 
-  it('keeps vulnerable at 0 with nothing outdated, whatever failed', () => {
+  it('counts nothing as vulnerable where there is nothing', () => {
+    expect(buildHeadlessReport([], [], new Map()).summary).toMatchObject({
+      vulnerable: 0,
+      auditFailed: 0,
+    })
+  })
+
+  it('says it in the plain report', () => {
     const fresh = makePackageInfo({ name: 'fresh', isOutdated: false })
+    const text = renderPlainReport([], new Map(), [fresh], { auditFailures: [failure(fresh)] })
+    expect(text).toContain('1 package(s) were not checked for known vulnerabilities.')
+  })
+})
 
-    const report = buildHeadlessReport([fresh], [], new Map(), null, new Set())
+describe('known vulnerabilities without an update', () => {
+  const upToDate = (overrides?: Partial<PackageInfo>) =>
+    makePackageInfo({
+      latestVersion: '1.0.0',
+      isOutdated: false,
+      hasRangeUpdate: false,
+      hasMajorUpdate: false,
+      ...overrides,
+    })
+  const reported = (pkg: PackageInfo, found: Partial<HeadlessVulnerability> = {}) => {
+    const vulnerabilities = new Map([[pkg, vulnerability(found)]])
+    const report = buildHeadlessReport([pkg], [], vulnerabilities)
+    const text = renderPlainReport([], vulnerabilities, [pkg])
+    const [entry] = report.vulnerableWithoutUpdate
+    return { reason: entry.reason, entry, line: text.split('\n').at(-1), text, report }
+  }
 
-    expect(report.summary).toMatchObject({ vulnerable: 0, auditFailed: 0 })
+  it('lists them apart from the updates, and counts them', () => {
+    const outdated = makePackageInfo({ name: 'stale' })
+    const pkg = upToDate({ catalog: 'default' })
+    const report = buildHeadlessReport(
+      [outdated, pkg, upToDate({ name: 'fresh' })],
+      [outdated],
+      new Map([
+        [outdated, vulnerability()],
+        [pkg, vulnerability()],
+      ])
+    )
+    expect(report.summary).toMatchObject({ outdated: 1, vulnerable: 2 })
+    expect(report.outdated).toHaveLength(1)
+    expect(report.vulnerableWithoutUpdate).toEqual([
+      {
+        name: 'test-pkg',
+        current: '^1.0.0',
+        type: 'dependencies',
+        packageJsonPath: '/repo/package.json',
+        catalog: 'default',
+        latest: '1.0.0',
+        reason: 'noFix',
+        vulnerability: vulnerability(),
+      },
+    ])
+  })
+
+  it('says what keeps the fix away', () => {
+    expect(reported(upToDate())).toMatchObject({
+      reason: 'noFix',
+      line: '  test-pkg  ^1.0.0  [vuln: 2 high → no newer version]',
+    })
+    const major = upToDate({ latestVersion: '2.0.0', majorIgnored: true })
+    expect(reported(major, { fixedByLatest: true })).toMatchObject({
+      reason: 'ignoreMajor',
+      line: '  test-pkg  ^1.0.0  [vuln: 2 high → fixed by 2.0.0, which ignoreMajor holds back]',
+    })
+    expect(reported(major)).toMatchObject({
+      reason: 'noFix',
+      line: '  test-pkg  ^1.0.0  [vuln: 2 high → not fixed by 2.0.0]',
+    })
+    expect(reported(upToDate(), { fixUnknown: true })).toMatchObject({
+      reason: 'notChecked',
+      line: '  test-pkg  ^1.0.0  [vuln: 2 high → not checked whether an upgrade fixes it]',
+    })
+  })
+
+  describe('when ignoreMajor and the cooldown both hold back newer versions', () => {
+    const heldAt = (version: string) => ({
+      ...{ version, publishedAt: '2026-08-09T11:00:00Z' },
+      ...{ ageMinutes: 60, eligibleInMinutes: 60 },
+    })
+    const heldMajors = [heldAt('2.0.0'), heldAt('3.0.0')]
+    const ignoredFix = { ...heldAt('2.0.0'), clears: 2 }
+    const by = '2.0.0, which ignoreMajor and the cooldown hold back'
+
+    it('names the one with the fix, and both reasons', () => {
+      expect(reported(upToDate({ heldMajors }), { ignoredFix })).toMatchObject({
+        reason: 'ignoreMajorAndCooldown',
+        line: `  test-pkg  ^1.0.0  [vuln: 2 high → fixed by ${by}]`,
+        // Waiting is not enough, so it is not one of those that a team only has to wait for.
+        report: { summary: { heldFixes: 0 } },
+      })
+      const some = { ...ignoredFix, clears: 1, adds: 3 }
+      expect(reported(upToDate({ heldMajors }), { ignoredFix: some }).line).toBe(
+        `  test-pkg  ^1.0.0  [vuln: 2 high → ${by}, fixes 1, has 3 of its own]`
+      )
+    })
+
+    it('does not say that there is no newer version when none has the fix', () => {
+      expect(reported(upToDate({ heldMajors }))).toMatchObject({
+        reason: 'noFix',
+        line: '  test-pkg  ^1.0.0  [vuln: 2 high → not fixed by any newer version]',
+      })
+      expect(reported(upToDate({ heldMajors: [] })).line).toContain('no newer version]')
+    })
+
+    it('says it in the recap about the version that only the cooldown holds back', () => {
+      const pkg = upToDate({ heldMajors, heldByCooldown: { ...heldAt('1.0.1'), count: 1 } })
+      expect(reported(pkg, { ignoredFix }).line).toBe(
+        `  test-pkg  1.0.1  published 1h ago, 1h left  [vuln: 2 high → fixed by ${by}]`
+      )
+    })
+
+    it('says it next to an update that does not fix it', () => {
+      const line = (found: Partial<HeadlessVulnerability>) => {
+        const pkg = makePackageInfo({ heldMajors })
+        return renderPlainReport([pkg], new Map([[pkg, vulnerability(found)]]), [pkg]).split(
+          '\n'
+        )[0]
+      }
+      expect(line({ ignoredFix })).toContain(`[vuln: 2 high → fixed by ${by}]`)
+      const heldFix = { ...heldAt('1.0.1'), takeEarly: 'exempt it', clears: 1 }
+      expect(line({ ignoredFix, heldFix })).toContain(
+        `[vuln: 2 high → fixed by ${by}, 1.0.1 fixes 1, held by the cooldown]`
+      )
+    })
+  })
+
+  it('does not call the project up to date', () => {
+    expect(reported(upToDate()).text).toBe(
+      [
+        'No updates found.',
+        '',
+        '1 package(s) have a known vulnerability that no upgrade on offer fixes:',
+        '  test-pkg  ^1.0.0  [vuln: 2 high → no newer version]',
+      ].join('\n')
+    )
+  })
+
+  it('has one line per package and range in the plain report', () => {
+    const all = [
+      upToDate(),
+      upToDate({ packageJsonPath: '/repo/b/package.json' }),
+      upToDate({ currentVersion: '~1.0.0' }),
+    ]
+    const text = renderPlainReport([], new Map(all.map((pkg) => [pkg, vulnerability()])), all)
+    expect(text.split('\n').slice(2)).toEqual([
+      '1 package(s) have a known vulnerability that no upgrade on offer fixes:',
+      '  test-pkg  ^1.0.0  [vuln: 2 high → no newer version]',
+      '  test-pkg  ~1.0.0  [vuln: 2 high → no newer version]',
+    ])
+  })
+
+  it('leaves it to the cooldown recap when the held version is no fix, or nobody knows', () => {
+    const hold = { version: '1.0.1', publishedAt: '', ageMinutes: 60, eligibleInMinutes: 60 }
+    const pkg = upToDate({ heldByCooldown: { ...hold, count: 1 } })
+    expect(reported(pkg).text).toBe(
+      [
+        'No updates found.',
+        '',
+        'Held by release-age cooldown (1):',
+        '  test-pkg  1.0.1  published 1h ago, 1h left  [vuln: 2 high → not fixed by 1.0.1]',
+      ].join('\n')
+    )
+    expect(reported(pkg, { fixUnknown: true }).line).toContain(
+      '[vuln: 2 high → not checked whether 1.0.1 fixes it]'
+    )
+    const heldFix = { ...hold, takeEarly: 'exempt it', clears: 2 }
+    expect(reported(pkg, { heldFix }).reason).toBe('heldByCooldown')
+  })
+})
+
+describe('packages the config ignores', () => {
+  const fresh = makePackageInfo({ name: 'fresh', isOutdated: false })
+
+  it('are named', () => {
+    const report = buildHeadlessReport([fresh], [], new Map(), { ignored: ['a', 'b'] })
+    expect(report.ignored).toEqual(['a', 'b'])
+    expect(buildHeadlessReport([fresh], [], new Map()).ignored).toEqual([])
+  })
+
+  it('are named in the plain report, up to five of them', () => {
+    const recap = (...ignored: string[]) =>
+      renderPlainReport([], new Map(), [fresh], { ignored }).split('\n').at(-1)
+    expect(recap('a')).toBe('1 package(s) were not checked, because the config ignores them: a.')
+    expect(recap('a', 'b', 'c', 'd', 'e', 'f', 'g')).toBe(
+      '7 package(s) were not checked, because the config ignores them: a, b, c, d, e (+2 more).'
+    )
+  })
+})
+
+describe('what is known of the other versions', () => {
+  it('is on the entries that were looked into, by version', () => {
+    const pkg = makePackageInfo({ rangeVersion: '1.2.0', hasRangeUpdate: true, applied: '^1.2.0' })
+    const other = makePackageInfo({ name: 'other' })
+    const known = new KnownAdvisories([{ name: 'test-pkg', version: '1.1.0' }])
+    const report = buildHeadlessReport([pkg, other], [pkg, other], new Map(), {
+      known,
+      installed: new Map([[pkg, '1.1.0']]),
+    })
+    // Asked and clean; the targets, which nobody was asked about, are missing.
+    expect(report.outdated[0]).toMatchObject({
+      installed: '1.1.0',
+      advisoriesByVersion: { '1.1.0': [] },
+    })
+    expect(report.outdated[0].advisoriesByVersion).not.toHaveProperty('1.2.0')
+    expect(report.outdated[1]).not.toHaveProperty('installed')
+    expect(report.outdated[1]).not.toHaveProperty('advisoriesByVersion')
+  })
+
+  it('is left out without an audit, but not what is installed', () => {
+    const pkg = makePackageInfo()
+    const absent = makePackageInfo({ name: 'absent' })
+    const installed = new Map([
+      [pkg, '1.1.0'],
+      [absent, undefined],
+    ])
+    const { outdated } = buildHeadlessReport([pkg, absent], [pkg, absent], null, { installed })
+    expect(outdated[0].installed).toBe('1.1.0')
+    expect(outdated[0]).not.toHaveProperty('advisoriesByVersion')
+    expect(outdated[1]).not.toHaveProperty('installed')
+  })
+})
+
+describe('what --apply wrote', () => {
+  it('names the new specifier on each entry written, and counts them', () => {
+    const written = makePackageInfo({ applied: '^1.1.0' })
+    const left = makePackageInfo({ name: 'left-alone' })
+
+    const report = buildHeadlessReport([written, left], [written, left], new Map())
+
+    expect(report.summary.applied).toBe(1)
+    expect(report.outdated[0].applied).toBe('^1.1.0')
+    expect(report.outdated[1]).not.toHaveProperty('applied')
+  })
+})
+
+describe('manifests that could not be read', () => {
+  it('lists each one with its reason', () => {
+    const unreadable = [
+      { packageJsonPath: '/repo/a/package.json', reason: 'expected a JSON object' },
+    ]
+
+    const report = buildHeadlessReport([], [], new Map(), { unreadable })
+
+    expect(report.summary.unreadable).toBe(1)
+    expect(report.unreadable).toEqual(unreadable)
+  })
+
+  it('is an empty list when every manifest was read', () => {
+    expect(buildHeadlessReport([], [], new Map()).unreadable).toEqual([])
   })
 })

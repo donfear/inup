@@ -13,6 +13,8 @@ export interface VulnerabilitySummary {
     url: string
   }>
   heldFix?: HeldFix // The release-age cooldown holds back a version that fixes it
+  heldFixUnknown?: 'checking' | 'failed' // Whether one of the versions it holds back does isn't known, not yet or at all
+  ignoredFix?: IgnoredFix // ignoreMajor and the cooldown both hold back a version that fixes it
 }
 
 /** A version the release-age cooldown holds back, as of the scan. */
@@ -34,10 +36,17 @@ export interface HeldUpgrade extends HeldVersion {
   takeEarly: string // `add "react@19.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`
 }
 
-/** The held version that fixes a known vulnerability nothing on offer fixes. */
-export interface HeldFix extends HeldUpgrade {
-  clears: number // How many of the package's advisories it fixes
+/** What a held version does about the advisories of a package. */
+export interface FixedAdvisories {
+  clears: number // How many of the package's advisories it doesn't have
+  adds?: number // How many it has that the package doesn't, when there are any
 }
+
+/** The held version that fixes a known vulnerability nothing on offer fixes. */
+export interface HeldFix extends HeldUpgrade, FixedAdvisories {}
+
+/** The same for a version that ignoreMajor rules out as well, so waiting is not enough. */
+export interface IgnoredFix extends HeldVersion, FixedAdvisories {}
 
 /** The list that exempts packages from the cooldown in effect. */
 export interface ReleaseAgeExcludeSetting {
@@ -95,11 +104,15 @@ export interface PackageInfo {
   allVersions?: string[] // All available versions from registry
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
   heldUpgrades?: HeldUpgrade[] // All the versions heldByCooldown counts, the lowest first
+  heldMajors?: HeldVersion[] // Not in those: the ones that ignoreMajor rules out as well, the lowest first
   installedInCooldown?: HeldVersion // Nothing is on offer, and the installed version is itself inside the cooldown
   patchPins?: string[] // Version selectors of the pnpm patches pinned to this package (`16.3.5`, `^2.0.0`)
   heldByPatch?: string // pnpm patch key (`next@16.3.5`) the --apply bump would orphan, so it is skipped
+  applied?: string // The specifier --apply wrote for this declaration
   revertedByVerify?: string // The verify command this package's --apply upgrade failed, so it was put back
+  installFailed?: true // With revertedByVerify: it was the install that failed, so the command never ran
   lookupFailed?: boolean // The registry returned nothing (network, auth, not found): updates unknown
+  unpublished?: true // One of the repo's own packages, which the registry doesn't have
 }
 
 export type DependencyType =

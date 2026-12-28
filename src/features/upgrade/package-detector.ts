@@ -56,6 +56,12 @@ import { getPerformanceTracker } from '../debug'
 const SLOW_NETWORK_LIMIT_MAX = 6
 const SLOW_NETWORK_EWMA_MS = 1000
 
+/** A package.json the scan found but could not read, and why. */
+export interface UnreadableManifest {
+  packageJsonPath: string
+  reason: string
+}
+
 interface PreparedDependencies {
   dependenciesByName: Map<string, DependencyEntry[]>
   uniquePackages: string[]
@@ -113,6 +119,10 @@ export class PackageDetector {
   private readonly networkProfile: NetworkProfile | null
   /** pnpm patches pinned to a version: read once per project, stamped on every declaration. */
   private readonly patches = new PnpmPatches()
+  /** The package.json files the last scan found but could not read, sorted by path. */
+  private unreadableManifests: UnreadableManifest[] = []
+  /** Names the last scan left out because of the ignore list. */
+  private ignoredNames: string[] = []
   /** Latest control decision of the current run, for the slow-network hint. */
   private lastControlTick: ControlTick | null = null
 
@@ -410,10 +420,10 @@ export class PackageDetector {
     // right away. Manifests are folded in the order they were found, as a finished list would
     // be, so the first declaration still wins whichever read completes first.
     let folded = Promise.resolve()
-    const unreadable = new Map<string, string>()
+    const unreadable: UnreadableManifest[] = []
     const onPackageJson = (packageJsonPath: string) => {
       const read = collectDependenciesAsync(packageJsonPath, localPackageNames, (reason) =>
-        unreadable.set(packageJsonPath, reason)
+        unreadable.push({ packageJsonPath, reason })
       )
       folded = folded.then(async () => {
         const deps = await read
@@ -455,7 +465,11 @@ export class PackageDetector {
       tDeps
     )
     performanceTracker.recordPhaseDuration('depCollection', Date.now() - tDeps)
-    this.warnUnreadableManifests(unreadable, onEvent)
+    this.unreadableManifests = unreadable.sort((a, b) =>
+      a.packageJsonPath.localeCompare(b.packageJsonPath)
+    )
+    this.warnUnreadableManifests(onEvent)
+    this.ignoredNames = [...seenIgnored].sort(comparePackageNames)
     this.warnUnmatchedFilters(dependenciesByName, seenIgnored, onEvent)
     performanceTracker.recordCounts({ rawDependencies: rawDependencyCount })
 
@@ -510,7 +524,7 @@ export class PackageDetector {
       return dependencies.map((dep) =>
         lookupFailed
           ? { ...this.createFailedPackageInfo(dep), lookupFailed: true }
-          : this.createFailedPackageInfo(dep)
+          : { ...this.createFailedPackageInfo(dep), unpublished: true }
       )
     }
     const { latestVersion } = packageData
@@ -545,6 +559,7 @@ export class PackageDetector {
           data: gated,
           held,
           heldUpgrades,
+          heldMajors,
           installed: installedInCooldown,
         } = this.applyReleaseAgePolicy(dep, packageData, installed)
         const gatedStable = gated.allVersions
@@ -554,7 +569,11 @@ export class PackageDetector {
         // also see prereleases on their own major.minor.patch tuple (npm range
         // semantics: ^1.0.0-beta.2 satisfies 1.0.0-rc.3).
         const candidateVersions = buildRangeCandidates(installed, gatedStable, gatedPrereleases)
-        const rangeTargetVersion = findRangeTargetVersion(dep.version, candidateVersions)
+        const rangeTargetVersion = findRangeTargetVersion(
+          dep.version,
+          candidateVersions,
+          this.ignoresMajor(dep.name)
+        )
         // On the prerelease channel "latest" is the newest publish on any
         // channel — a beta user is told about the rc and about the final.
         const effectiveLatest = currentIsPrerelease
@@ -617,6 +636,7 @@ export class PackageDetector {
           enginesNode: gated.enginesNode,
           heldByCooldown: held,
           heldUpgrades,
+          heldMajors,
           installedInCooldown: isOutdated ? undefined : installedInCooldown,
         }
         resolvedBySpecifier.set(dep.version, info)
@@ -628,12 +648,14 @@ export class PackageDetector {
     })
   }
 
+  /** Whether the config file's `ignoreMajor` names the package. */
+  private ignoresMajor(name: string): boolean {
+    return this.ignoreMajorPackages.length > 0 && isPackageIgnored(name, this.ignoreMajorPackages)
+  }
+
+  /** Whether `ignoreMajor` rules the version out, be it on offer or held by the cooldown. */
   private isIgnoredMajor(name: string, installed: semver.SemVer, version: string): boolean {
-    return (
-      isBreakingUpdate(installed, version) &&
-      this.ignoreMajorPackages.length > 0 &&
-      isPackageIgnored(name, this.ignoreMajorPackages)
-    )
+    return isBreakingUpdate(installed, version) && this.ignoresMajor(name)
   }
 
   /**
@@ -651,7 +673,7 @@ export class PackageDetector {
     dep: DependencyEntry,
     packageData: PackageVersionData,
     installed: semver.SemVer
-  ): Pick<CooldownDecision, 'data' | 'held' | 'installed'> & { heldUpgrades?: HeldUpgrade[] } {
+  ): Omit<CooldownDecision, 'heldUpgrades' | 'withheldTotal'> & { heldUpgrades?: HeldUpgrade[] } {
     if (this.minimumReleaseAge <= 0) return { data: packageData }
     const exemption = releaseAgeExemption(dep.name, this.minimumReleaseAgeExclude)
     if (exemption === 'all') return { data: packageData }
@@ -705,6 +727,16 @@ export class PackageDetector {
     if (!packageData || packageData.latestVersion === 'unknown') return
     this.cooldownPackagesResolved++
     if (packageData.publishTimes !== undefined) this.cooldownPublishTimesSeen = true
+  }
+
+  /** The package.json files this run could not read: nothing they declare was checked. */
+  public getUnreadableManifests(): UnreadableManifest[] {
+    return this.unreadableManifests
+  }
+
+  /** The declared packages the ignore list left out: nothing about them was looked up. */
+  public getIgnoredPackages(): string[] {
+    return this.ignoredNames
   }
 
   /**
@@ -860,19 +892,16 @@ export class PackageDetector {
    * Names every package.json the scan found but could not read. Its dependencies are not checked,
    * and without this a stray comma would look exactly like a package with nothing to update.
    */
-  private warnUnreadableManifests(
-    unreadable: Map<string, string>,
-    onEvent: StreamOutdatedPackagesCallback
-  ): void {
-    if (unreadable.size === 0) return
-    const list = Array.from(
-      unreadable,
-      ([path, reason]) => `${relative(this.cwd, path).replaceAll('\\', '/')}: ${reason}`
-    ).sort()
+  private warnUnreadableManifests(onEvent: StreamOutdatedPackagesCallback): void {
+    if (this.unreadableManifests.length === 0) return
+    const list = this.unreadableManifests.map(
+      ({ packageJsonPath, reason }) =>
+        `${relative(this.cwd, packageJsonPath).replaceAll('\\', '/')}: ${reason}`
+    )
     onEvent({
       type: 'warning',
       payload: {
-        message: `⚠️  ${unreadable.size} package.json file(s) could not be read, so their dependencies were not checked:\n${listSome(list)}`,
+        message: `⚠️  ${list.length} package.json file(s) could not be read, so their dependencies were not checked:\n${listSome(list)}`,
       },
     })
   }

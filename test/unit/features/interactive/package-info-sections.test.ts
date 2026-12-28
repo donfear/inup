@@ -300,7 +300,7 @@ describe('buildPackageInfoSections (info tab)', () => {
     expect(fixText(3)).toContain('1.0.1 fixes 1, but the cooldown')
   })
 
-  it('says so when neither an upgrade nor a held version fixes the vulnerability', () => {
+  describe('with a vulnerability that no version is known to fix', () => {
     const vulnerability = {
       count: 1,
       highestSeverity: 'critical' as const,
@@ -308,18 +308,44 @@ describe('buildPackageInfoSections (info tab)', () => {
         { id: 1, title: 'Hole', severity: 'critical' as const, url: 'https://a.example' },
       ],
     }
-    const text = (over: Partial<PackageSelectionState>) =>
-      plain(
-        buildPackageInfoSections(
-          makeSelectionState({ vulnerability, ...over }),
-          MODAL_WIDTH,
-          'info'
-        )
-      )
+    const text = (heldOnly: boolean, heldFixUnknown?: 'checking' | 'failed') => {
+      const state = makeSelectionState({
+        heldOnly,
+        vulnerability: { ...vulnerability, heldFixUnknown },
+      })
+      return plain(buildPackageInfoSections(state, MODAL_WIDTH, 'info')).replace(/\s+/g, ' ')
+    }
 
-    expect(text({ heldOnly: true })).toContain('No version on offer or held back fixes it.')
-    // Whether an upgrade on offer does is not known here.
-    expect(text({ heldOnly: false })).not.toContain('fixes it')
+    it('says so when neither an upgrade nor a held version does', () => {
+      expect(text(true)).toContain('No version on offer or held back by the cooldown fixes it.')
+      // Whether an upgrade on offer does is not known here.
+      expect(text(false)).not.toContain('fixes it')
+    })
+
+    it('says when it could not check the held versions, and nothing while it checks', () => {
+      for (const heldOnly of [true, false]) {
+        expect(text(heldOnly, 'failed')).toContain(
+          'Could not check whether a version that the cooldown holds back fixes it.'
+        )
+        expect(text(heldOnly, 'failed')).not.toContain('No version on offer')
+        expect(text(heldOnly, 'checking')).not.toContain('fixes it')
+      }
+    })
+
+    it('names the version that ignoreMajor and the cooldown both hold back', () => {
+      const age = { publishedAt: '2026-08-09T11:00:00Z', ageMinutes: 60, eligibleInMinutes: 60 }
+      const shown = (ignoredFix: { version: string; clears: number; adds?: number }) => {
+        const found = { ...vulnerability, ignoredFix: { ...age, ...ignoredFix } }
+        const state = makeSelectionState({ heldOnly: true, vulnerability: found })
+        return plain(buildPackageInfoSections(state, MODAL_WIDTH, 'info')).replace(/\s+/g, ' ')
+      }
+      const fixed = shown({ version: '3.0.0', clears: 1 })
+      expect(fixed).toContain('3.0.0 fixes it, but ignoreMajor and the cooldown hold it back.')
+      expect(fixed).not.toContain('No version on offer')
+      expect(shown({ version: '3.0.0', clears: 1, adds: 2 })).toContain(
+        '3.0.0 fixes 1, has 2 of its own, but ignoreMajor and the cooldown hold it back.'
+      )
+    })
   })
 
   it('omits the cooldown line entirely when nothing was held', () => {
