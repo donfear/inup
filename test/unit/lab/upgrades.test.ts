@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { exampleCases } from '../../lab/examples.mts'
 import { KNOWN, knownFailure } from '../../lab/known.mts'
 import {
   changesOf,
@@ -69,6 +70,37 @@ describe('upgradeOf', () => {
     expect(to({ manager: 'pnpm', patches: ['pkg@1.2.3'] })).toBeNull()
     expect(to({ manager: 'pnpm', patches: ['pkg'] })).toBe('^2.0.0')
   })
+
+  it("goes no higher than the registry's latest tag, and never back to it", () => {
+    const to = (latest: string, spec: string, target: 'minor' | 'latest' = 'latest') =>
+      upgradeOf(repository({ target, latest: { pkg: latest } }), 'pkg', spec)
+    expect(to('1.9.0', '^1.2.3')).toBe('^1.9.0')
+    expect(to('1.2.9', '^1.2.3', 'minor')).toBe('^1.2.9')
+    expect(to('1.2.3', '^1.2.3')).toBeNull()
+    // Whoever is above the tag already goes on as if there were none.
+    expect(to('0.3.0', '^1.2.3')).toBe('^2.0.0')
+  })
+
+  it.each([
+    ['pnpm@10.34.10', '^1.3.0'],
+    ['pnpm@11.0.0', '^1.2.4'],
+    ['yarn@4.14.0', '^1.3.0'],
+    ['yarn@4.15.0', '^1.2.4'],
+    ['npm@12.2.3', '^1.3.0'],
+    [undefined, '^1.3.0'],
+  ])('waits a day where %s does so by itself', (packageManager, expected) => {
+    const packages = { pkg: { '1.2.3': 400, '1.2.4': 30, '1.3.0': 0.5 } }
+    expect(upgradeOf(repository({ packageManager, packages }), 'pkg', '^1.2.3')).toBe(expected)
+  })
+
+  it('heeds patches in package.json only for a pnpm that reads them', () => {
+    const to = (packageManager?: string) => {
+      const patched = { patches: ['pkg@1.2.3'], patchesInManifest: true as const }
+      return upgradeOf(repository({ manager: 'pnpm', packageManager, ...patched }), 'pkg', '1.2.3')
+    }
+    expect([to(), to('pnpm@10.34.10')]).toEqual([null, null])
+    expect([to('pnpm@11.0.0'), to('pnpm@12.21.0')]).toEqual(['1.9.0', '1.9.0'])
+  })
 })
 
 describe('changesOf', () => {
@@ -85,6 +117,18 @@ describe('changesOf', () => {
     const files = (from?: string) => changesOf({ ...one, from }).map(({ file }) => file)
     expect(files()).toEqual(['packages/one/package.json', 'packages/two/package.json'])
     expect(files('packages/two')).toEqual(['packages/two/package.json'])
+  })
+
+  it('leaves a reference to a workspace member alone while its version fits', () => {
+    const files = (version: string, manager: UpgradeCase['manager'] = 'npm') => {
+      const one = repository({ manager })
+      one.manifests.push({ dir: 'packages/pkg', declares: [], is: { name: 'pkg', version } })
+      return changesOf(one).length
+    }
+    expect(files('1.3.0')).toBe(0)
+    expect(files('2.0.0')).toBe(2)
+    // Without `workspace:` pnpm takes the one from the registry.
+    expect(files('1.3.0', 'pnpm')).toBe(2)
   })
 
   it('writes a catalog entry once, when something other than a peer uses it', () => {
@@ -104,11 +148,10 @@ describe('changesOf', () => {
       )
     expect(one('peerDependencies')).toEqual([])
     expect(one('peerDependencies', 'dependencies', 'dependencies')).toEqual([
-      ...[{ file: 'pnpm-workspace.yaml', type: 'catalog', name: 'pkg' }].map((change) => ({
-        ...change,
-        from: '^1.2.3',
-        to: '^1.9.0',
-      })),
+      {
+        ...{ file: 'pnpm-workspace.yaml', type: 'catalog', catalog: 'default', name: 'pkg' },
+        ...{ from: '^1.2.3', to: '^1.9.0' },
+      },
     ])
   })
 })
@@ -125,8 +168,67 @@ describe('render', () => {
       const at = before.indexOf('^1.2.3', real)
       expect(after).toBe(`${before.slice(0, at)}^1.9.0${before.slice(at + 6)}`)
       // The decoys still have the old one.
-      expect(after.match(/\^1\.2\.3/g)?.length).toBe(5)
+      expect(after.match(/\^1\.2\.3/g)?.length).toBe(15)
     }
+  })
+})
+
+describe('render, for pnpm', () => {
+  const one = repository({
+    ...{ manager: 'pnpm', packageManager: 'pnpm@12.21.0', patches: ['pkg@1.2.3'] },
+    manifests: [
+      {
+        dir: '',
+        decoys: true,
+        declares: [{ type: 'dependencies', name: 'pkg', spec: 'catalog:' }],
+      },
+    ],
+    catalogs: [{ catalog: 'default', name: 'pkg', spec: '^1.2.3' }],
+  })
+
+  it('has overrides next to the catalog, and only the catalog changes', () => {
+    const [before, after] = [render(one), render(one, changesOf({ ...one, patches: [] }))]
+    expect(before['pnpm-workspace.yaml']).toContain('overrides:\n  "pkg": "catalog:"\n')
+    const changed = Object.keys(before).filter((file) => before[file] !== after[file])
+    expect(changed).toEqual(['pnpm-workspace.yaml'])
+    expect(after['pnpm-workspace.yaml']).toBe(
+      before['pnpm-workspace.yaml'].replace('"pkg": ^1.2.3', '"pkg": ^1.9.0')
+    )
+  })
+
+  it('leaves a catalog that nothing uses, next to one with the same range', () => {
+    const two = repository({
+      manager: 'pnpm',
+      manifests: [
+        { dir: '', declares: [{ type: 'dependencies', name: 'pkg', spec: 'catalog:used' }] },
+      ],
+      catalogs: ['unused', 'used'].map((catalog) => ({ catalog, name: 'pkg', spec: '^1.2.3' })),
+    })
+    const [before, after] = [render(two), render(two, changesOf(two))].map(
+      (files) => files['pnpm-workspace.yaml']
+    )
+    const at = before.lastIndexOf('"pkg": ^1.2.3') + '"pkg": '.length
+    expect(after).toBe(`${before.slice(0, at)}^1.9.0${before.slice(at + 6)}`)
+  })
+
+  it('keeps every named catalog under catalogs:, wherever the default one comes', () => {
+    const catalogs = ['legacy', 'default', 'other'].map((catalog) => ({
+      ...{ catalog, name: 'pkg', spec: '^1.2.3' },
+    }))
+    const text = render(repository({ manager: 'pnpm', catalogs }))['pnpm-workspace.yaml']
+    const heads = text.split('\n').filter((line) => /^ *\w+:( #.*)?$/.test(line))
+    expect(heads.map((line) => line.replace(/ #.*/, ''))).toEqual([
+      ...['packages:', 'catalog:', 'catalogs:', '  legacy:', '  other:'],
+    ])
+  })
+
+  it('puts the patches where the case says', () => {
+    const where = (patchesInManifest?: true) =>
+      Object.entries(render({ ...one, patchesInManifest }))
+        .filter(([, text]) => text.includes('patchedDependencies'))
+        .map(([file]) => file)
+    expect(where()).toEqual(['pnpm-workspace.yaml'])
+    expect(where(true)).toEqual(['package.json'])
   })
 })
 
@@ -141,6 +243,8 @@ describe('randomUpgrade', () => {
       ...['ignore', 'ignoreMajor', 'json', 'latest', 'one-line', 'only', 'patch', 'patches'],
       ...['peerDependencies', 'picker', 'prerelease', 'project of its own', 'saveExact', 'symlink'],
       ...['tabs', 'verify', 'failing install', 'workspace', 'below 1.0.0'],
+      ...['two versions', 'latest tag', 'built-in cooldown', 'patches pnpm ignores'],
+      ...['local package', 'commit in the version'],
     ]) {
       expect(seen).toContain(trait)
     }
@@ -161,6 +265,17 @@ describe('shrinkCase', () => {
     expect(traitsOf(small).filter((trait) => trait !== 'workspace')).toEqual(['bom', 'saveExact'])
     expect(small.manifests.flatMap(({ declares }) => declares)).toEqual([])
     expect(small.packages).toEqual({})
+  })
+
+  it('never tries npm with the version of another package manager', async () => {
+    const tried: UpgradeCase[] = []
+    await shrinkCase(
+      repository({ manager: 'pnpm', packageManager: 'pnpm@10.20.0' }),
+      async (candidate) => tried.push(candidate) > 0
+    )
+    const npm = tried.filter(({ manager }) => manager === 'npm')
+    expect(npm.length).toBeGreaterThan(0)
+    expect(npm.filter(({ packageManager }) => packageManager)).toEqual([])
   })
 })
 
@@ -224,8 +339,37 @@ describe('knownFailure', () => {
     expect(knownFailure('should-have-stayed', ['tabs'])).toBeUndefined()
   })
 
+  it('takes any wrong version for the known one when the whole file is one line', () => {
+    const symlink = KNOWN.find(({ traits }) => traits.includes('symlink'))
+    expect(knownFailure('wrong-version', ['one-line', 'symlink'])).toBe(symlink)
+    expect(knownFailure('install', ['one-line', 'symlink'])).toBeUndefined()
+  })
+
   it('has no entry that would explain too much', () => {
     expect(KNOWN.filter(({ traits }) => traits.length === 0)).toEqual([])
     for (const one of KNOWN) expect(knownFailure(one.check, one.traits)).toBe(one)
+  })
+})
+
+describe('exampleCases', () => {
+  it('upgrades something in nearly every one, so that a run with nothing to do stands out', () => {
+    const idle = exampleCases()
+      .filter(({ one }) => changesOf(one).length === 0)
+      .map(({ what }) => what)
+    for (const quiet of [
+      'peer',
+      'not on the registry',
+      'above the latest tag',
+      'pnpm that reads',
+    ]) {
+      expect(idle.filter((what) => what.includes(quiet)).length, quiet).toBe(2)
+    }
+    expect(idle.length).toBe(12)
+  })
+
+  it('goes through every way to upgrade', () => {
+    expect(new Set(exampleCases().map(({ one }) => one.how))).toEqual(
+      new Set(['apply', 'json', 'picker'])
+    )
   })
 })

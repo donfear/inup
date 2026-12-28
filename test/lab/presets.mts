@@ -63,6 +63,16 @@ export class Random {
 }
 
 /**
+ * Whether the hash of a commit is in the version, as in `19.3.0-canary-1620f7b9-20261111`. By
+ * semver's rules such builds are in the order of their hashes, which says nothing about their age.
+ */
+export const isUnordered = (version: string) =>
+  version
+    .replace(/^[^-]*-/, '')
+    .split(/[-.]/)
+    .some((part) => /^(?=.*\d)(?=.*[a-f])[\da-f]{6,}$/.test(part))
+
+/**
  * What the picker should offer for a declared version: the newest release the operator allows,
  * and the newest of all when that is newer still.
  */
@@ -73,7 +83,9 @@ export function targets(spec: string, versions: string[]): { range?: string; lat
   const channel = versions.filter(
     (version) =>
       semver.prerelease(version) === null ||
-      (parsed.prerelease.length > 0 && semver.parse(version)?.compareMain(parsed) === 0)
+      (parsed.prerelease.length > 0 &&
+        ![installed, version].some(isUnordered) &&
+        semver.parse(version)?.compareMain(parsed) === 0)
   )
   // A pin allows nothing newer by itself; inup offers what a caret would.
   const line = spec.startsWith('~') ? spec : `^${installed}`

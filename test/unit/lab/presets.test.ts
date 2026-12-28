@@ -1,6 +1,29 @@
 import { describe, expect, it } from 'vitest'
 import { parseKeys, randomSession } from '../../lab/fuzz.mts'
-import { buildPreset, targets } from '../../lab/presets.mts'
+import { buildPreset, isUnordered, targets } from '../../lab/presets.mts'
+
+describe('isUnordered', () => {
+  it.each([
+    ['19.3.0-canary-1620f7b9-20261111', true],
+    ['0.0.0-experimental-1620f7b9-20261111', true],
+    ['0.0.0-fec00a869', true],
+    ['1.0.0-beta.9-e89174b', true],
+    ['1.0.0-beta.20', false],
+    ['16.0.0-canary.12', false],
+    ['6.1.0-dev.20261201', false],
+    ['1.4.5-lts.1', false],
+    ['1.2.3', false],
+  ])('knows whether %s has the hash of a commit in it: %s', (version, expected) => {
+    expect(isUnordered(version)).toBe(expected)
+  })
+
+  it('never offers one such build for another, but the stable version', () => {
+    const canary = '19.3.0-canary-1620f7b9-20261111'
+    const versions = [canary, '19.3.0-canary-2363bc2b-20261105', '19.2.0']
+    expect(targets(canary, versions)).toEqual({ range: undefined, latest: undefined })
+    expect(targets(canary, [...versions, '19.3.0']).range).toBe('19.3.0')
+  })
+})
 
 describe('targets', () => {
   it.each([

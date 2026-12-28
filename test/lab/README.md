@@ -68,15 +68,18 @@ _fixed_ or _rejected_, or it _needs an answer_. A rejected one stays, so that it
 ## Upgrades
 
 `upgrades.mts` makes a repository from a seed: workspaces, catalogs, nested projects, symlinks, every
-kind of range, line endings, flags and config. It works out from the rules in `docs/guide` which files
-have to change and how, runs inup, and compares all of them, together with the installs, the exit code,
-the report and a second run. It uses semver and none of inup's code. When the guide changes, change
-`upgradeOf` and its table in `test/unit/lab/upgrades.test.ts` too.
+kind of range, overrides, `latest` tags, line endings, flags and config. It works out from the rules in
+`docs/guide` which files have to change and how, runs inup, and compares all of them, together with the
+installs, the exit code, the report and a second run. It uses semver and none of inup's code. When the
+guide changes, change `upgradeOf` and its table in `test/unit/lab/upgrades.test.ts` too.
 
 `known.mts` lists the bugs it finds that nobody has fixed yet: the rule, why it happens, and a small
 repository as an example. A failure that breaks the same rule on the same kind of repository is
 counted; everything else makes the run fail. The examples are upgraded every time, so whoever fixes a
 bug is told to delete its entry.
+
+`examples.mts` lists repositories that seeds rarely make and that inup gets right, such as a catalog
+for each major of react or a `latest` tag on a placeholder. Every run upgrades them as well.
 
 ## Using it yourself
 

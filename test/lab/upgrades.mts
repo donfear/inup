@@ -10,7 +10,7 @@ import { dirname, join, posix, relative } from 'node:path'
 import semver from 'semver'
 import { LabApp } from './app.mts'
 import { checkAnnounced, checkOutside, type Finding } from './checks.mts'
-import { type DependencyType, Random, targets } from './presets.mts'
+import { type DependencyType, isUnordered, Random, targets } from './presets.mts'
 import { saveScreenshot } from './screenshot.mts'
 import { within } from './terminal.mts'
 
@@ -38,6 +38,8 @@ export interface Manifest {
   declares: Declaration[]
   /** A project of its own, with this package manager's lockfile next to it. */
   own?: Manager
+  /** What the package is called and its version, when others may depend on it. */
+  is?: { name: string; version: string }
   /** Lies outside the repository. A symlink inside leads to it. */
   linked?: true
   /** The way the text is laid out. */
@@ -73,6 +75,12 @@ export interface UpgradeCase {
   only?: string[]
   /** Keys of pnpm's patchedDependencies. */
   patches?: string[]
+  /** They stand in the `pnpm` field of package.json, which pnpm 11 and newer ignore. */
+  patchesInManifest?: true
+  /** The `packageManager` field of the root, as in `pnpm@12.21.0`. */
+  packageManager?: string
+  /** Where the registry's `latest` tag is, for packages that have it below their newest version. */
+  latest?: Record<string, string>
   /** Packages whose upgrade makes the `verify` command fail. */
   breaks?: string[]
   installFails?: true
@@ -90,6 +98,21 @@ const catalogOf = (spec: string) => (spec === 'catalog:' ? 'default' : spec.slic
 const matches = (name: string, patterns: string[] = []) =>
   patterns.some((one) => (one.endsWith('/*') ? name.startsWith(one.slice(0, -1)) : name === one))
 
+/** Days a version has to be out before the package manager takes it, when nobody set anything. */
+function builtInCooldown({ packageManager }: UpgradeCase): number {
+  const [, name, version] = /^(\w+)@(.+)$/.exec(packageManager ?? '') ?? []
+  const since: Record<string, string> = { pnpm: '11.0.0', yarn: '4.15.0' }
+  return since[name] && semver.gte(version, since[name]) ? 1 : 0
+}
+
+/** Whether the patches stand where this version of pnpm doesn't look. */
+const patchesIgnored = ({ patchesInManifest, packageManager }: UpgradeCase) =>
+  patchesInManifest === true && /^pnpm@(1[1-9]|[2-9]\d)\./.test(packageManager ?? '')
+
+/** Whether pnpm has a patch for exactly this version, and would refuse to install without it. */
+const patched = (one: UpgradeCase, name: string, version: string) =>
+  one.manager === 'pnpm' && !patchesIgnored(one) && one.patches?.includes(`${name}@${version}`)
+
 /** What `spec` becomes, or null when it has to stay. The rules are those of docs/guide/ci.md. */
 export function upgradeOf(one: UpgradeCase, name: string, spec: string): string | null {
   const [, operator = '', installed] = /^((?:\^|~|>=|=)?v?)(\d.*)$/.exec(spec) ?? []
@@ -97,8 +120,13 @@ export function upgradeOf(one: UpgradeCase, name: string, spec: string): string 
   if (!semver.valid(installed)) return null
   if (matches(name, one.ignore) || (one.only && !matches(name, one.only))) return null
   let versions = Object.entries(one.packages[name] ?? {})
-    .filter(([, age]) => age >= (one.cooldownDays ?? 0))
+    .filter(([, age]) => age >= (one.cooldownDays ?? builtInCooldown(one)))
     .map(([version]) => version)
+  // The author says which version is meant for everybody. Whoever is past it doesn't go back.
+  const tag = one.latest?.[name]
+  if (tag && semver.lte(installed, tag)) {
+    versions = versions.filter((version) => semver.lte(version, tag))
+  }
   // What a caret would not allow is a major update, below 1.0.0 too.
   const breaks = (version: string) =>
     semver.gt(version, installed) &&
@@ -111,13 +139,15 @@ export function upgradeOf(one: UpgradeCase, name: string, spec: string): string 
   const { range, latest } = targets(operator.replace('v', '') + installed, versions)
   const to = one.target === 'latest' ? (latest ?? range) : range
   if (!to) return null
-  if (one.manager === 'pnpm' && one.patches?.includes(`${name}@${installed}`)) return null
+  if (patched(one, name, installed)) return null
   return one.saveExact ? to : operator + to
 }
 
 interface Change {
   file: string
   type: DependencyType | 'catalog'
+  /** Which one, when the type is `catalog`. */
+  catalog?: string
   name: string
   from: string
   to: string
@@ -128,13 +158,22 @@ export function changesOf(one: UpgradeCase): Change[] {
   const scanned = one.manifests.filter(
     (manifest) => !manifest.linked && (!one.from || manifest.dir === one.from)
   )
+  // npm, Yarn and Bun link a member whose version fits. pnpm does so only for `workspace:`.
+  const isLocal = ({ name, spec }: Declaration) =>
+    one.manager !== 'pnpm' &&
+    one.manifests.some(
+      (other) =>
+        isMember(other) && other.is?.name === name && semver.satisfies(other.is.version, spec)
+    )
   const changes: Change[] = []
   const add = (change: Omit<Change, 'to'>) => {
     const to = upgradeOf(one, change.name, change.from)
     if (to !== null && !one.breaks?.includes(change.name)) changes.push({ ...change, to })
   }
   for (const manifest of scanned) {
-    for (const { type, name, spec } of manifest.declares) {
+    for (const declaration of manifest.declares) {
+      const { type, name, spec } = declaration
+      if (!manifest.own && isLocal(declaration)) continue
       // A peer range says what the package supports. Raising it is a person's decision.
       if (type !== 'peerDependencies') add({ file: pathOf(manifest), type, name, from: spec })
     }
@@ -149,27 +188,35 @@ export function changesOf(one: UpgradeCase): Change[] {
           catalogOf(use.spec) === catalog
       )
     )
-    if (used) add({ file: 'pnpm-workspace.yaml', type: 'catalog', name, from: spec })
+    if (used) add({ file: 'pnpm-workspace.yaml', type: 'catalog', catalog, name, from: spec })
   }
   return changes
 }
 
+const patchesOf = ({ patches = [] }: UpgradeCase) =>
+  Object.fromEntries(patches.map((key) => [key, 'patches/one.patch']))
+
 /** The text of every file, with `changes` made. */
 export function render(one: UpgradeCase, changes: Change[] = []): Record<string, string> {
   const files: Record<string, string> = {}
-  const now = (file: string, type: Change['type'], name: string, from: string) =>
+  const now = (place: Omit<Change, 'to'>) =>
     changes.find(
       (change) =>
-        change.file === file && change.type === type && change.name === name && change.from === from
-    )?.to ?? from
+        change.file === place.file &&
+        change.type === place.type &&
+        change.catalog === place.catalog &&
+        change.name === place.name &&
+        change.from === place.from
+    )?.to ?? place.from
   const workspace = one.manifests.some(isMember) || one.catalogs.length > 0
 
   for (const manifest of one.manifests) {
     const file = pathOf(manifest)
     const was = Object.fromEntries(manifest.declares.map(({ name, spec }) => [name, spec]))
     const body: Record<string, unknown> = {
-      name: manifest.dir.replaceAll('/', '-') || 'root',
-      version: '1.0.0',
+      name: manifest.is?.name ?? (manifest.dir.replaceAll('/', '-') || 'root'),
+      version: manifest.is?.version ?? '1.0.0',
+      ...(manifest.dir === '' && one.packageManager && { packageManager: one.packageManager }),
       ...(manifest.dir === '' &&
         workspace &&
         one.manager !== 'pnpm' && { workspaces: ['packages/*'] }),
@@ -182,13 +229,38 @@ export function render(one: UpgradeCase, changes: Change[] = []): Record<string,
       const declared = manifest.declares.filter((declaration) => declaration.type === type)
       if (declared.length === 0) continue
       body[type] = Object.fromEntries(
-        declared.map(({ name, spec }) => [name, now(file, type, name, spec)])
+        declared.map(({ name, spec }) => [name, now({ file, type, name, from: spec })])
       )
     }
+    const pnpm: Record<string, unknown> = {}
     if (manifest.decoys) {
+      const every = (key: (name: string) => string) =>
+        Object.fromEntries(Object.entries(was).map(([name, spec]) => [key(name), spec]))
+      // Overrides that are about another place than the dependency itself.
+      const elsewhere = {
+        ...every((name) => `parent>${name}`),
+        ...every((name) => `${name}@^90`),
+        ...every((name) => `${name}@>=90.0.0 <90.1.2`),
+        removed: '-',
+        replaced: 'npm:other@1',
+      }
+      body['//'] = `why: ${JSON.stringify(was)}`
+      body.bundleDependencies = Object.keys(was)
       body.dependenciesMeta = was
-      body.pnpm = { packageExtensions: { other: { dependencies: was, devDependencies: was } } }
+      body.peerDependenciesMeta = Object.fromEntries(
+        Object.keys(was).map((name) => [name, { optional: true }])
+      )
+      body.overrides = {
+        ...elsewhere,
+        ...Object.fromEntries(Object.keys(was).map((name) => [name, `$${name}`])),
+        parent: { '.': '1.0.0', ...was },
+      }
+      body.resolutions = { ...every((name) => `a/${name}`), ...every((name) => `**/a/**/${name}`) }
+      pnpm.overrides = elsewhere
+      pnpm.packageExtensions = { other: { dependencies: was, devDependencies: was } }
     }
+    if (manifest.dir === '' && one.patchesInManifest) pnpm.patchedDependencies = patchesOf(one)
+    if (Object.keys(pnpm).length > 0) body.pnpm = pnpm
     const { layout } = manifest
     const indent = layout === 'tabs' ? '\t' : layout === 'one-line' ? undefined : 2
     let text = JSON.stringify(body, null, indent)
@@ -202,7 +274,10 @@ export function render(one: UpgradeCase, changes: Change[] = []): Record<string,
 
   if (workspace && one.manager === 'pnpm') {
     const lines = ['# Where the packages are', 'packages:', '  - packages/*', '']
-    for (const catalog of new Set(one.catalogs.map((entry) => entry.catalog))) {
+    // The default one first: the named ones have to stay together under `catalogs:`.
+    const names = new Set(one.catalogs.map((entry) => entry.catalog))
+    const isNamed = (catalog: string) => Number(catalog !== 'default')
+    for (const catalog of [...names].sort((a, b) => isNamed(a) - isNamed(b))) {
       const [head, indent] =
         catalog === 'default' ? ['catalog:', '  '] : [`  ${catalog}: # shared`, '    ']
       if (catalog !== 'default' && !lines.includes('catalogs:')) lines.push('catalogs:')
@@ -211,13 +286,21 @@ export function render(one: UpgradeCase, changes: Change[] = []): Record<string,
         (entry) => entry.catalog === catalog
       )) {
         const mark = quote || (spec.startsWith('>') ? "'" : '')
-        const version = now('pnpm-workspace.yaml', 'catalog', name, spec)
+        const place = { file: 'pnpm-workspace.yaml', type: 'catalog', catalog } as const
+        const version = now({ ...place, name, from: spec })
         lines.push(`${indent}"${name}": ${mark}${version}${mark} # ${spec} for now`)
       }
     }
-    if (one.patches) {
+    if (one.patches && !one.patchesInManifest) {
       lines.push('patchedDependencies:')
-      for (const key of one.patches) lines.push(`  "${key}": patches/one.patch`)
+      for (const [key, file] of Object.entries(patchesOf(one))) lines.push(`  "${key}": ${file}`)
+    }
+    if (one.manifests[0].decoys && one.catalogs.length > 0) {
+      lines.push('overrides:')
+      for (const { catalog, name, spec } of one.catalogs) {
+        if (catalog === 'default') lines.push(`  "${name}": "catalog:"`)
+        lines.push(`  "${catalog}>${name}": "${spec}"`)
+      }
     }
     files['pnpm-workspace.yaml'] = `${lines.join('\n')}\n`
   }
@@ -342,6 +425,7 @@ export async function runUpgrade(
   const packages = Object.entries(one.packages).map(([name, versions]) => ({
     name,
     releases: Object.entries(versions).map(([version, ageDays]) => ({ version, ageDays })),
+    ...(one.latest?.[name] && { tags: { latest: one.latest[name] } }),
   }))
   const app = await LabApp.prepare(
     { preset: 'upgrade', from: one.from, installExit: one.installFails ? 1 : 0, cli },
@@ -632,7 +716,86 @@ export function randomUpgrade(seed: number): UpgradeCase {
   }
   if (random.chance(0.12)) one.breaks = [random.pick(names)]
   else if (random.chance(0.08)) one.installFails = true
+  addRarities(one, names, random)
   return one
+}
+
+const VERSIONS_OF = {
+  npm: ['npm@11.6.0'],
+  pnpm: ['pnpm@10.20.0', 'pnpm@12.21.0'],
+  yarn: ['yarn@4.12.0', 'yarn@4.19.0'],
+  bun: ['bun@1.3.0'],
+}
+
+/** Puts into a finished repository what few have. */
+function addRarities(one: UpgradeCase, names: string[], random: Random): void {
+  const stable = (name: string) =>
+    Object.keys(one.packages[name]).filter((version) => !semver.prerelease(version))
+  const inside = one.manifests.filter(({ own, linked }) => !own && !linked)
+  const members = one.manifests.filter(isMember)
+  const declare = (manifest: Manifest, declaration: Declaration) => {
+    const taken = manifest.declares.some(
+      ({ name, type }) => name === declaration.name && type === declaration.type
+    )
+    if (!taken) manifest.declares.push(declaration)
+    return !taken
+  }
+  const name = random.pick(names)
+  const type = random.pick(['dependencies', 'devDependencies'] as const)
+  // A prerelease only when it is the version in use.
+  const anyOf = (of: string) => random.pick([...stable(of), Object.keys(one.packages[of])[0]])
+  const version = anyOf(name)
+
+  // The same package again, with another operator or another version.
+  if (random.chance(0.2)) {
+    declare(random.pick(inside), { type, name, spec: random.pick(OPERATORS) + version })
+  }
+  if (random.chance(0.08)) {
+    const spec = `npm:${name}@^${version}`
+    declare(random.pick(inside), { type, name: `${name}-before`, spec })
+  }
+  if (one.catalogs.length > 0 && random.chance(0.3)) {
+    const [{ name: shared }] = one.catalogs
+    const spec = `^${anyOf(shared)}`
+    if (declare(random.pick(members), { type, name: shared, spec: 'catalog:other' })) {
+      one.catalogs.push({ catalog: 'other', name: shared, spec })
+    }
+  }
+  if (one.catalogs.length > 0 && random.chance(0.15)) {
+    one.packages['local-lib'] = { '1.0.0': 400, '2.0.0': 400 }
+    one.catalogs.push({ catalog: 'default', name: 'local-lib', spec: 'link:../lib' })
+    declare(random.pick(members), { type, name: 'local-lib', spec: 'catalog:' })
+  }
+  if (random.chance(0.1) && stable(name).length > 1) {
+    one.latest = { [name]: random.pick(stable(name)) }
+  }
+  if (random.chance(0.2)) {
+    one.packageManager = random.pick(VERSIONS_OF[one.manager])
+    if (builtInCooldown(one) > 0 && !one.cooldownDays) {
+      const newest = Object.keys(one.packages[name]).slice(1).pop()
+      if (newest) one.packages[name][newest] = 0
+    }
+    if (one.patches && random.chance(0.5)) one.patchesInManifest = true
+  }
+  if (members.length > 0 && one.manager !== 'pnpm' && random.chance(0.06)) {
+    const [installed] = Object.keys(one.packages[name])
+    const local = members.find(({ declares }) => declares.every((use) => use.name !== name))
+    if (local) local.is = { name, version: installed }
+  }
+  // Not in a file on one line: there a wrong version can't be told from another one.
+  const readable = inside.filter(({ layout }) => layout !== 'one-line')
+  if (readable.length > 0 && random.chance(0.04)) {
+    one.packages['pkg-build'] = {
+      '3.0.0-canary-1620f7b9-20261111': 400,
+      '3.0.0-canary-2363bc2b-20261105': 400,
+      '2.9.0': 400,
+    }
+    declare(random.pick(readable), {
+      type,
+      name: 'pkg-build',
+      spec: '3.0.0-canary-1620f7b9-20261111',
+    })
+  }
 }
 
 /** Gives a package the plainest versions with the same updates: 1.0.0, 1.0.1, 1.1.0 and 2.0.0. */
@@ -689,6 +852,7 @@ export async function shrinkCase(
     await attempt((copy) => {
       for (const manifest of copy.manifests) if (manifest.own === copy.manager) manifest.own = 'npm'
       copy.manager = 'npm'
+      delete copy.packageManager
     })
     for (const [name, [installed]] of Object.entries(best.packages).map(
       ([key, versions]) => [key, Object.keys(versions)] as const
@@ -725,7 +889,8 @@ export async function shrinkCase(
     }
     const optional = [
       ...(['from', 'saveExact', 'cooldownDays', 'ignore', 'ignoreMajor', 'only'] as const),
-      ...(['patches', 'breaks', 'installFails'] as const),
+      ...(['patches', 'patchesInManifest', 'packageManager', 'latest'] as const),
+      ...(['breaks', 'installFails'] as const),
     ]
     for (const key of optional) await attempt((copy) => delete copy[key])
     await attempt((copy) => {
@@ -746,7 +911,8 @@ export async function shrinkCase(
 /** What is special about a case. Two failures with the same traits are most likely one bug. */
 export function traitsOf(one: UpgradeCase): string[] {
   const traits = new Set<string>()
-  for (const { own, linked, layout, decoys, declares, dir } of one.manifests) {
+  for (const { own, is, linked, layout, decoys, declares, dir } of one.manifests) {
+    if (is) traits.add('local package')
     if (own) traits.add('project of its own')
     if (own && own !== one.manager) traits.add('another package manager')
     if (linked) traits.add('symlink')
@@ -761,11 +927,19 @@ export function traitsOf(one: UpgradeCase): string[] {
       else if (plain[1] !== '^') traits.add(plain[1] === '~' ? 'tilde' : 'pin')
       if (/^[^\d]*0\./.test(spec)) traits.add('below 1.0.0')
       if (/\d-/.test(spec)) traits.add('prerelease')
+      if (/\d-/.test(spec) && isUnordered(spec)) traits.add('commit in the version')
     }
   }
+  const uses = [...one.manifests.flatMap(({ declares }) => declares), ...one.catalogs]
+  const versionOf = ({ spec }: { spec: string }) => /\d.*/.exec(spec)?.[0]
+  const versions = new Set(uses.filter(versionOf).map((use) => `${use.name} ${versionOf(use)}`))
+  const named = new Set(uses.filter(versionOf).map(({ name }) => name))
+  if (versions.size > named.size) traits.add('two versions')
   const options = ['from', 'saveExact', 'cooldownDays', 'ignore', 'ignoreMajor', 'only'] as const
   for (const key of options) if (one[key]) traits.add(key)
-  if (one.patches) traits.add('patches')
+  if (one.patches) traits.add(patchesIgnored(one) ? 'patches pnpm ignores' : 'patches')
+  if (one.latest) traits.add('latest tag')
+  if (builtInCooldown(one) > 0) traits.add('built-in cooldown')
   if (one.breaks) traits.add('verify')
   if (one.installFails) traits.add('failing install')
   if (one.how !== 'apply') traits.add(one.how)
