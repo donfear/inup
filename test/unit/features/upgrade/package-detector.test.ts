@@ -2299,8 +2299,13 @@ describe('PackageDetector release-age cooldown', () => {
     const [pkg] = await find(['early'])
     expect(pkg.heldByCooldown?.version).toBe(held)
     expect(pkg.heldUpgrades?.map(({ version }) => version) ?? []).toEqual(held ? [held] : [])
-    // Without ignoreMajor the breaking one is held back too, and said to be.
-    expect((await find([]))[0].heldByCooldown?.version).toBe('0.3.0')
+    // The breaking one is no hold: the config keeps it out as well.
+    expect(pkg.heldMajors?.at(-1)?.version).toBe('0.3.0')
+    expect(pkg.heldMajors?.map(({ version }) => version)).not.toContain(held)
+    // Without ignoreMajor it is held back too, and said to be.
+    const [plain] = await find([])
+    expect(plain.heldByCooldown?.version).toBe('0.3.0')
+    expect(plain.heldMajors).toEqual([])
   })
 
   it('exempts packages matching minimumReleaseAgeExclude', async () => {

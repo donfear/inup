@@ -37,10 +37,15 @@ export interface HeadlessCooldownHold extends CooldownHold {
 
 /**
  * What keeps a vulnerable package without an update from a fix: there is none, the config's
- * ignoreMajor, the release-age cooldown (see `vulnerability.heldFix`), or nobody knows, because the
- * registry could not be asked.
+ * ignoreMajor, the release-age cooldown (see `vulnerability.heldFix`), both at once (see
+ * `vulnerability.ignoredFix`), or nobody knows, because the registry could not be asked.
  */
-export type NoUpdateReason = 'noFix' | 'ignoreMajor' | 'heldByCooldown' | 'notChecked'
+export type NoUpdateReason =
+  | 'noFix'
+  | 'ignoreMajor'
+  | 'heldByCooldown'
+  | 'ignoreMajorAndCooldown'
+  | 'notChecked'
 
 /** A vulnerable package that is not in `outdated`, because there is nothing to upgrade to. */
 export interface HeadlessVulnerableWithoutUpdate {

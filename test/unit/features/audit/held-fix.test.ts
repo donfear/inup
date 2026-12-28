@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   cooldownNotice,
   describeCooldownNotices,
+  describeFix,
   fetchVulnerabilitiesPerVersion,
-  findHeldFix,
+  findHeldFixes,
+  fixBeyondConfig,
   KnownAdvisories,
 } from '../../../../src/features/audit'
 import { advisoryEndpoint } from '../../../helpers/advisory-endpoint'
@@ -26,8 +28,10 @@ const onHold = (...versions: string[]) => ({
   heldUpgrades: versions.map(held),
 })
 
-/** The held fix of a package declared as ^1.0.0, after the registry was asked about every version. */
-async function heldFix(pkg: Parameters<typeof findHeldFix>[0], ...affected: string[]) {
+type Subject = Parameters<typeof findHeldFixes>[0]
+
+/** The held fixes of a package declared as ^1.0.0, after the registry was asked about every version. */
+async function heldFixes(pkg: Subject, affected: string[], installed?: string) {
   const ranges = affected.map((range, i) => ({
     ghsa: `G${i}`,
     severity: 'high',
@@ -36,12 +40,17 @@ async function heldFix(pkg: Parameters<typeof findHeldFix>[0], ...affected: stri
   vi.stubGlobal('fetch', advisoryEndpoint({ vuln: ranges }).fetch)
   const declared = [{ name: 'vuln', version: '^1.0.0' }]
   const known = new KnownAdvisories(declared, await fetchVulnerabilitiesPerVersion(declared))
-  const versions = (pkg.heldUpgrades ?? []).map(({ version }) => version)
-  await known.ask([{ name: 'vuln', versions: [pkg.rangeVersion, pkg.latestVersion, ...versions] }])
-  return findHeldFix(pkg, known.of('vuln', '^1.0.0') ?? [], known)
+  const kept = [...(pkg.heldUpgrades ?? []), ...(pkg.heldMajors ?? [])].map((one) => one.version)
+  const now = [pkg.applied, installed].filter((version) => version !== undefined)
+  const versions = [pkg.rangeVersion, pkg.latestVersion, ...now, ...kept]
+  await known.ask([{ name: 'vuln', versions }])
+  const counted = ['^1.0.0', ...now].flatMap((version) => known.of('vuln', version) ?? [])
+  return findHeldFixes(pkg, [...new Set(counted)], known, installed)
 }
+const heldFix = async (pkg: Subject, ...affected: string[]) =>
+  (await heldFixes(pkg, affected)).heldFix
 
-describe('findHeldFix', () => {
+describe('findHeldFixes', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   it('is the lowest held version that clears the advisories', async () => {
@@ -91,7 +100,106 @@ describe('findHeldFix', () => {
   it('is no version that the registry was not asked about', () => {
     const advisory = { id: 1, title: 'A', severity: 'high' as const, url: 'u' }
     const open = [{ ...advisory, vulnerable_versions: '<1.0.1' }]
-    expect(findHeldFix(onHold('1.0.1'), open, new KnownAdvisories())).toBeUndefined()
+    expect(findHeldFixes(onHold('1.0.1'), open, new KnownAdvisories())).toEqual({})
+  })
+
+  it('says how many the version has itself that the package has not', async () => {
+    const affected = ['<1.0.1', '<1.0.1', '=1.0.1']
+    expect(await heldFix(onHold('1.0.1'), ...affected)).toMatchObject({ clears: 2, adds: 1 })
+    // One that the package has too is not its own.
+    const kept = await heldFix(onHold('1.0.1'), '<1.0.1', '<=1.0.1')
+    expect(kept).toMatchObject({ clears: 1 })
+    expect(kept).not.toHaveProperty('adds')
+  })
+
+  it('is not kept from being named by an upgrade with a vulnerability of its own', async () => {
+    const inRange = { ...onHold('1.0.2'), rangeVersion: '1.0.1', hasRangeUpdate: true }
+    expect(await heldFix(inRange, '<1.0.1', '=1.0.1')).toMatchObject({
+      version: '1.0.2',
+      clears: 1,
+    })
+    // As long as it is one that the held version doesn't have.
+    expect(await heldFix(inRange, '<1.0.1', '>=1.0.1')).toBeUndefined()
+  })
+
+  it('compares with what was written, and still counts what was there before it', async () => {
+    const applied = { ...onHold('1.0.2'), applied: '^1.0.1' }
+    const affected = ['<1.0.1', '<1.0.2']
+    expect(await heldFix(applied, ...affected)).toMatchObject({ version: '1.0.2', clears: 2 })
+    // One for one is no better, although it has fewer than the package had.
+    expect(await heldFix(applied, ...affected, '=1.0.2')).toBeUndefined()
+    expect(await heldFix(onHold('1.0.2'), ...affected, '=1.0.2')).toMatchObject({ clears: 2 })
+  })
+
+  it('compares with what is installed, and goes back to nothing older', async () => {
+    const found = await heldFixes(onHold('1.0.1', '1.0.3'), ['=1.0.0', '=1.0.2'], '1.0.2')
+    expect(found.heldFix).toMatchObject({ version: '1.0.3', clears: 2 })
+    expect((await heldFixes(onHold('1.0.1'), ['=1.0.2'], '1.0.2')).heldFix).toBeUndefined()
+  })
+
+  describe('with versions that ignoreMajor rules out as well', () => {
+    const major = held('2.0.0')
+    const ignoring = (pkg: Subject) => ({ ...pkg, majorIgnored: true, heldMajors: [major] })
+
+    it('names the one that fixes it apart from the held fix', async () => {
+      expect(await heldFixes(ignoring(onHold()), ['<2.0.0'])).toEqual({
+        ignoredFix: { ...major, clears: 1 },
+      })
+      expect(await heldFixes(ignoring(onHold()), ['<=2.0.0'])).toEqual({})
+    })
+
+    it('names it next to a held fix only when it fixes more', async () => {
+      const both = await heldFixes(ignoring(onHold('1.0.1')), ['<1.0.1', '<2.0.0'])
+      expect(both).toMatchObject({
+        heldFix: { version: '1.0.1', clears: 1 },
+        ignoredFix: { version: '2.0.0', clears: 2 },
+      })
+      expect(await heldFixes(ignoring(onHold('1.0.1')), ['<1.0.1'])).toEqual({
+        heldFix: { ...held('1.0.1'), clears: 1 },
+      })
+    })
+
+    it('leaves it out when an older version does the same, even one that only ignoreMajor keeps out', async () => {
+      const pkg = { ...ignoring(onHold()), latestVersion: '2.0.0', heldMajors: [held('3.0.0')] }
+      expect(await heldFixes(pkg, ['<2.0.0'])).toEqual({})
+      expect(await heldFixes(pkg, ['<3.0.0'])).toMatchObject({ ignoredFix: { version: '3.0.0' } })
+    })
+  })
+})
+
+describe('describeFix', () => {
+  it('is a fix only without any vulnerability left', () => {
+    expect(describeFix({ clears: 2 }, 2)).toBe('fixes it')
+    expect(describeFix({ clears: 1 }, 2)).toBe('fixes 1')
+    expect(describeFix({ clears: 2, adds: 1 }, 2)).toBe('fixes 2, has 1 of its own')
+  })
+})
+
+describe('fixBeyondConfig', () => {
+  const found = { count: 2, highestSeverity: 'high' as const }
+  const ignoredFix = { ...held('3.0.0'), clears: 2 }
+
+  it('names what keeps the version out', () => {
+    const ignored = { latestVersion: '2.0.0', majorIgnored: true }
+    const byConfig = 'fixed by 2.0.0, which ignoreMajor holds back'
+    expect(fixBeyondConfig(ignored, { ...found, fixedByLatest: true })).toBe(byConfig)
+    expect(fixBeyondConfig(ignored, { ...found, fixedByLatest: true, ignoredFix })).toBe(byConfig)
+    expect(fixBeyondConfig({ latestVersion: '2.0.0' }, { ...found, ignoredFix })).toBe(
+      'fixed by 3.0.0, which ignoreMajor and the cooldown hold back'
+    )
+  })
+
+  it('says how far one goes that has a vulnerability itself', () => {
+    const some = { ...ignoredFix, adds: 1 }
+    expect(fixBeyondConfig({ latestVersion: '2.0.0' }, { ...found, ignoredFix: some })).toBe(
+      '3.0.0, which ignoreMajor and the cooldown hold back, fixes 2, has 1 of its own'
+    )
+  })
+
+  it('is nothing when the config keeps no fix out', () => {
+    expect(fixBeyondConfig({ latestVersion: '2.0.0', majorIgnored: true }, found)).toBeUndefined()
+    const onOffer = { ...found, fixedByLatest: true }
+    expect(fixBeyondConfig({ latestVersion: '2.0.0' }, onOffer)).toBeUndefined()
   })
 })
 
@@ -190,6 +298,21 @@ describe('cooldownNotice', () => {
       '[vuln: 1 high → fixed by 2.0.0, which ignoreMajor holds back]'
     )
     expect(lines(capped)[1]).toContain('not fixed by 1.0.2')
+    const ignoredFix = { ...held('3.0.0'), clears: 1 }
+    expect(lines({ installedInCooldown }, { ignoredFix })[1]).toContain(
+      '[vuln: 1 high → fixed by 3.0.0, which ignoreMajor and the cooldown hold back]'
+    )
+  })
+
+  it('names the version that would do more than the held fix', () => {
+    const vulnerability = {
+      ...{ ...found, count: 2 },
+      heldFix: { ...held('1.0.1'), clears: 1 },
+      ignoredFix: { ...held('3.0.0'), clears: 2 },
+    }
+    expect(describeCooldownNotices(cooldownNotice(pkg, vulnerability), cooldown)[1]).toBe(
+      '  vuln  ^1.0.0 → 1.0.1  [vuln: 2 high, fixes 1; fixed by 3.0.0, which ignoreMajor and the cooldown hold back]  published 1h ago, 6d left'
+    )
   })
 
   it('leaves out a vulnerability that nothing can be done about', () => {

@@ -27,6 +27,7 @@ const advisory = {
   fixedByRange: false,
   fixedByLatest: false,
 }
+const other = { ...advisory, id: 2 }
 const hold = {
   version: '3.0.0',
   publishedAt: '2026-01-01T00:00:00.000Z',
@@ -39,7 +40,9 @@ const heldFix = {
   ...heldVersion,
   takeEarly: 'add "young@3.0.0" to minimumReleaseAgeExclude in pnpm-workspace.yaml',
   clears: 1,
+  adds: 1,
 }
+const { takeEarly: __, ...ignoredFix } = heldFix
 const entry = (overrides: Partial<HeadlessReportEntry> = {}): HeadlessReportEntry => ({
   name: 'zod',
   current: '^1.0.0',
@@ -60,7 +63,7 @@ const entry = (overrides: Partial<HeadlessReportEntry> = {}): HeadlessReportEntr
     fixedByLatest: false,
     advisories: [advisory],
   },
-  advisoriesByVersion: { '1.2.0': [advisory], '1.5.0': [advisory, { ...advisory, id: 2 }] },
+  advisoriesByVersion: { '1.2.0': [advisory], '1.5.0': [advisory, other] },
   ...overrides,
 })
 
@@ -93,7 +96,7 @@ const full = (): HeadlessReport =>
       entry({ name: 'fixable', vulnerability: undefined }),
     ],
     vulnerableWithoutUpdate: (
-      ['noFix', 'ignoreMajor', 'heldByCooldown', 'notChecked'] as const
+      ['noFix', 'ignoreMajor', 'heldByCooldown', 'ignoreMajorAndCooldown', 'notChecked'] as const
     ).map((reason) => ({
       name: `stuck-${reason}`,
       current: '^1.0.0',
@@ -103,13 +106,14 @@ const full = (): HeadlessReport =>
       latest: reason === 'ignoreMajor' ? '2.0.0' : '1.0.0',
       reason,
       installed: '1.0.0',
-      advisoriesByVersion: { '1.0.0': [advisory], '2.0.0': [] },
+      advisoriesByVersion: { '1.0.0': [advisory], '2.0.0': [], '3.0.0': [other] },
       heldByCooldown: hold,
       ...(reason === 'noFix' ? { installedInCooldown: hold } : {}),
       vulnerability: {
         ...(entry().vulnerability as HeadlessVulnerability),
         fixUnknown: true,
         ...(reason === 'heldByCooldown' ? { heldFix } : {}),
+        ...(reason === 'ignoreMajorAndCooldown' ? { ignoredFix } : {}),
       },
     })),
     unaudited: [

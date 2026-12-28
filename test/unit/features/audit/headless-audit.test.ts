@@ -207,6 +207,26 @@ describe('summarizeVulnerabilities', () => {
     })
   })
 
+  it('names a fix that ignoreMajor and the cooldown both hold back', async () => {
+    const capped: PackageInfo = {
+      ...{ ...axios, currentVersion: '^1.0.0', rangeVersion: '^1.0.0', latestVersion: '1.0.0' },
+      ...{ isOutdated: false, hasRangeUpdate: false, hasMajorUpdate: false },
+      heldMajors: [{ version: '2.0.0' }] as never,
+    }
+    const fixed = await summarize([capped], { axios: [hole('A', 'high', { 1: '<2.0.0' })] })
+    expect(fixed.get(capped)).toMatchObject({ ignoredFix: { version: '2.0.0', clears: 1 } })
+    expect(fixed.get(capped)).not.toHaveProperty('heldFix')
+  })
+
+  it('counts what the written version has too, when nothing says what is installed', async () => {
+    const written = { ...axios, currentVersion: '^1.0.0', applied: '^1.1.0' }
+    const holes = { axios: [hole('A', 'low', { 1: '1.0.0' }), hole('B', 'high', { 2: '1.1.0' })] }
+    expect((await summarize([written], holes)).get(written)).toMatchObject({
+      count: 2,
+      highestSeverity: 'high',
+    })
+  })
+
   it('has every declaration, each with what its own version has', async () => {
     const second = { ...axios, packageJsonPath: '/repo/b/package.json' }
     const upgraded = { ...axios, currentVersion: '^1.16.0' }

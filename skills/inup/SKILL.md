@@ -76,9 +76,9 @@ takes every breaking update in the repo at once: only do that when asked to.
   releases. Don't turn it off, and don't install that version another way.
 - **Held back by ignoreMajor** and **pinned pnpm patches** are the project's own decisions. Report
   them, and leave them.
-- **The fix is held back** means that a version fixes a known vulnerability, and the cooldown or
-  `ignoreMajor` keeps it out. Tell the user which version it is and what to change to get it, both of
-  which the report has. Whether to take it is their decision.
+- **The fix is held back** means that a version fixes a known vulnerability, and the cooldown,
+  `ignoreMajor` or both keep it out. Tell the user which version it is, what to change to get it, and
+  any vulnerability it has itself, all of which the report has. Whether to take it is their decision.
 - **No update fixes everything** means that a known vulnerability stays. Tell the user, with the
   advisory. Don't replace the package or override a version unless asked. When the line says that the
   declared version came out within the cooldown, it may be a bad release that got in. Say so first,

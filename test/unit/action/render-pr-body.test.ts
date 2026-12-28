@@ -637,6 +637,7 @@ describe('render-pr-body release-age cooldown section', () => {
         fresh('@acme/held', { heldByCooldown: newer }),
         fresh('@acme/lost', { heldByCooldown: newer, reason: 'notChecked' }),
         fresh('@acme/capped', { latest: '4.0.0', reason: 'ignoreMajor' }),
+        fresh('@acme/both', { vulnerability: { ...vulnerability, ignoredFix: heldFix } }),
         fresh('@acme/fixed', { vulnerability: { ...vulnerability, heldFix } }),
         fresh('@acme/settled', { installedInCooldown: undefined }),
       ],
@@ -657,8 +658,11 @@ describe('render-pr-body release-age cooldown section', () => {
     expect(body).toContain(
       line('@acme/capped', ' **4.0.0** fixes it, but `ignoreMajor` holds it back.')
     )
+    expect(body).toContain(
+      line('@acme/both', ' **4.0.0** fixes it, but `ignoreMajor` and the cooldown hold it back.')
+    )
     // Each in one place: a caution, the table of the others, or the one of held versions.
-    for (const name of ['bad', 'held', 'lost', 'capped', 'fixed', 'settled', 'calm']) {
+    for (const name of ['bad', 'held', 'lost', 'capped', 'both', 'fixed', 'settled', 'calm']) {
       expect(body.match(new RegExp(`\`@acme/${name}\``, 'g')), name).toHaveLength(1)
     }
     expect(body).toContain('| `@acme/settled` | ^3.10.0 |')
@@ -734,6 +738,23 @@ describe('render-pr-body release-age cooldown section', () => {
       )
     })
 
+    it('says that it has a vulnerability itself, and which version would do more', async () => {
+      const ignoredFix = { ...vulnerability.heldFix, version: '3.0.0' }
+      const found = { ...vulnerability, heldFix: { ...vulnerability.heldFix, adds: 2 }, ignoredFix }
+      const body = await renderPrBody({
+        schemaVersion: 2,
+        summary: { ...baseSummary, total: 1, heldByCooldown: 1 },
+        outdated: [],
+        heldByCooldown: [held({ vulnerability: found })],
+      })
+      expect(body).toContain(
+        ' — 1 advisory(ies), fixes 1, has 2 of its own, highest 🟣 critical, published 1h ago, 6d left.'
+      )
+      expect(body).toContain(
+        'in pnpm-workspace.yaml`. **3.0.0** fixes it, but `ignoreMajor` and the cooldown hold it back.\n'
+      )
+    })
+
     it('has it next to the upgrades that do not fix it', async () => {
       const upgrade = {
         name: '@acme/vuln',
@@ -756,6 +777,19 @@ describe('render-pr-body release-age cooldown section', () => {
       expect(body.indexOf('[!CAUTION]')).toBeLessThan(body.indexOf('### Updates'))
       expect(body).toContain(
         '🟠 fixed only by major (latest), 1.0.1 has a fix but is held by the cooldown'
+      )
+    })
+
+    it('says in the tables what each version that is kept out does', async () => {
+      const { vulnVerdict } = await import(actionModuleUrl)
+      const heldFix = { version: '1.0.1', clears: 1 }
+      const ignoredFix = { version: '3.0.0', clears: 2 }
+      const verdict = (more: object) => vulnVerdict({ count: 2, ...more })
+      expect(verdict({ heldFix, ignoredFix })).toBe(
+        '🔴 not fixed by any upgrade, 1.0.1 fixes 1 but is held by the cooldown, 3.0.0 has a fix but `ignoreMajor` and the cooldown hold it back'
+      )
+      expect(verdict({ fixUnknown: true, ignoredFix: { ...ignoredFix, adds: 1 } })).toBe(
+        '⚪ not checked whether an upgrade fixes it, 3.0.0 fixes 2, has 1 of its own but `ignoreMajor` and the cooldown hold it back'
       )
     })
   })
@@ -984,6 +1018,8 @@ describe('render-pr-body with vulnerabilities that no upgrade on offer fixes', (
   })
   const SECTION = '### 🔓 Known vulnerabilities without an upgrade'
 
+  const ignoredFix = { version: '3.0.0', clears: 1, ageMinutes: 60, eligibleInMinutes: 60 }
+
   it('names them, with what keeps the fix away, and is never "up to date"', async () => {
     const body = await renderPrBody(
       report([
@@ -992,19 +1028,24 @@ describe('render-pr-body with vulnerabilities that no upgrade on offer fixes', (
         open('capped', 'ignoreMajor', { latest: '2.0.0' }),
         open('worse', 'noFix', { latest: '2.0.0', heldByCooldown: { version: '1.0.1' } }),
         open('lost', 'notChecked'),
+        open('both', 'ignoreMajorAndCooldown', {}, { ignoredFix }),
+        open('some', 'ignoreMajorAndCooldown', {}, { ignoredFix: { ...ignoredFix, adds: 2 } }),
       ])
     )
     expect(body).not.toContain('up to date')
     expect(body).toContain(
-      '0 with known vulnerabilities). **4** more with a known vulnerability, but no upgrade.'
+      '0 with known vulnerabilities). **6** more with a known vulnerability, but no upgrade.'
     )
     expect(body).toContain(SECTION)
     const row = (name: string, why: string) =>
       `| \`${name}\` | ^1.0.0 | 1 advisory(ies), highest 🔴 high: [GHSA-aaaa-bbbb-cccc](https://github.com/advisories/GHSA-aaaa-bbbb-cccc) | ${why} |`
-    expect(body.split(row('request', 'no version fixes it'))).toHaveLength(2)
+    expect(body.split(row('request', 'no version on offer fixes it'))).toHaveLength(2)
     expect(body).toContain(row('capped', '2.0.0 fixes it, `ignoreMajor` holds it back'))
-    expect(body).toContain(row('worse', 'no version fixes it'))
+    expect(body).toContain(row('worse', 'no version on offer fixes it'))
     expect(body).toContain(row('lost', 'not checked whether a version fixes it'))
+    const keptOut = '`ignoreMajor` and the cooldown hold it back'
+    expect(body).toContain(row('both', `3.0.0 fixes it, ${keptOut}`))
+    expect(body).toContain(row('some', `3.0.0 fixes 1, has 2 of its own, ${keptOut}`))
   })
 
   it('links only to advisories, and shows nothing else the registry wrote', async () => {
@@ -1020,7 +1061,7 @@ describe('render-pr-body with vulnerabilities that no upgrade on offer fixes', (
     expect(body).not.toContain('evil.example')
 
     const without = await renderPrBody(report([open('request', 'noFix', {}, { advisories: [] })]))
-    expect(without).toContain('| 1 advisory(ies), highest 🔴 high | no version fixes it |')
+    expect(without).toContain('| 1 advisory(ies), highest 🔴 high | no version on offer fixes it |')
   })
 
   it('has them next to the upgrades', async () => {

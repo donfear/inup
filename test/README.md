@@ -30,6 +30,7 @@ test/
 │   ├── apply-config-invariant.test.ts
 │   ├── held-vulnerability.test.ts     # what a cooldown leaves open, options to exit code
 │   ├── vulnerable-versions.test.ts    # the built CLI against a local registry
+│   ├── held-back-fixes.test.ts        # the built CLI: every report about a fix that the cooldown holds back
 │   ├── vulnerable-in-cooldown.test.ts # the same CLI: each vulnerable package in one place, with its reason
 │   ├── private-registry-names.test.ts     # which registry may learn which package name
 │   └── private-registry-names-cli.test.ts # the same table with the built CLI
@@ -44,6 +45,7 @@ test/
 │   ├── selection-state-factory.ts     # makeSelectionState(overrides)
 │   ├── performance-snapshot-factory.ts # makeSnapshot(overrides)
 │   └── release-age-configs.mjs        # ways to write a cooldown, for integration and e2e tests
+├── lab/                     # The built CLI in a real terminal: see lab/README.md
 └── helpers/                 # Shared test infrastructure
     ├── setup.ts             # hoisted() wrapper around vi.hoisted
     ├── cli-project.ts       # createCliProject() — built CLI, registry and npm for one test file
@@ -95,7 +97,9 @@ wrong report. **`createCliProject(packages, advisories)`**
 and starts an npm registry on this machine. `reset(files)` sets up a project,
 `inup(args)` runs in it and returns stdout, stderr, the exit code and every advisory
 request, and `read(path)` shows what is on the disk afterwards. Its `npm` installs
-the lowest version each range allows, or refuses to. No request leaves the machine.
+the lowest version each range allows, or refuses to; an `npm-locked.json` with
+`{"name": "1.2.0"}` stands for a lockfile that keeps a version. No request leaves the
+machine.
 
 The advisory endpoint answers like npm's: only about the versions it was asked
 about, and with only the ranges they are in. A stub that always returns every
@@ -106,7 +110,9 @@ branches still need unit tests.
 
 ## Testing the interactive TUI
 
-The TUI is tested end-to-end in-process — no real TTY needed:
+Two ways, and a change to the picker usually needs both. [The lab](lab/README.md) (`pnpm lab`) runs
+the built CLI in a real terminal and checks what is on the screen. Unit tests pin down one cause at a
+time, in-process and without a TTY:
 
 - **`installFakeStdin()`** ([helpers/fake-stdin.ts](helpers/fake-stdin.ts))
   swaps `process.stdin` for a `PassThrough` with `isTTY = true` and a

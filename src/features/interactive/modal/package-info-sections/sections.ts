@@ -5,6 +5,7 @@ import { checkNodeEngineCompatibility } from '../../../../shared/engines'
 import { getVisualLength, truncatePlainText, wrapPlainText } from '../../../../shared/terminal'
 import type { PackageSelectionState } from '../../../../shared/types'
 import {
+  describeFix,
   getVulnerabilityLinkLabel,
   getVulnerabilitySeverityColor,
   selectRepresentativeAdvisory,
@@ -258,22 +259,26 @@ export function buildPackageInfoSections(
       vulnerabilityRows.push(chalk.gray(` ... and ${state.vulnerability.count - 1} more`))
     }
 
-    const { heldFix, heldFixUnknown } = state.vulnerability
+    const { count, heldFix, heldFixUnknown, ignoredFix } = state.vulnerability
+    const warnings: string[] = []
     if (heldFixUnknown === 'failed') {
-      const text = 'Could not check whether a version that the cooldown holds back fixes it.'
-      for (const line of wrapPlainText(text, warningContentWidth)) {
-        vulnerabilityRows.push(getThemeColor('warning')(line))
-      }
+      warnings.push('Could not check whether a version that the cooldown holds back fixes it.')
     }
     if (heldFix) {
-      const fixes =
-        heldFix.clears < state.vulnerability.count ? `fixes ${heldFix.clears}` : 'fixes it'
-      const text = `${heldFix.version} ${fixes}, but the cooldown holds it back. To take it now, ${heldFix.takeEarly}.`
-      for (const line of wrapPlainText(text, warningContentWidth)) {
-        vulnerabilityRows.push(getThemeColor('warning')(line))
-      }
-    } else if (state.heldOnly && !heldFixUnknown) {
-      vulnerabilityRows.push(getThemeColor('warning')('No version on offer or held back fixes it.'))
+      warnings.push(
+        `${heldFix.version} ${describeFix(heldFix, count)}, but the cooldown holds it back. To take it now, ${heldFix.takeEarly}.`
+      )
+    }
+    if (ignoredFix) {
+      warnings.push(
+        `${ignoredFix.version} ${describeFix(ignoredFix, count)}, but ignoreMajor and the cooldown hold it back.`
+      )
+    }
+    if (state.heldOnly && !heldFixUnknown && !heldFix && !ignoredFix) {
+      warnings.push('No version on offer or held back by the cooldown fixes it.')
+    }
+    for (const line of warnings.flatMap((text) => wrapPlainText(text, warningContentWidth))) {
+      vulnerabilityRows.push(getThemeColor('warning')(line))
     }
 
     sections.push({

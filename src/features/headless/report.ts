@@ -1,4 +1,4 @@
-import { countHeldPackages, packagesWithHolds } from '../../shared/cooldown'
+import { countHeldPackages, type Held, packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
 import type { CooldownHold, HeldVersion, PackageInfo } from '../../shared/types'
 import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
@@ -9,6 +9,8 @@ import {
   cooldownNotice,
   describeAdvisory,
   describeCooldownNotices,
+  describeFix,
+  fixBeyondConfig,
   type HeadlessVulnerability,
   type KnownAdvisories,
   type VersionAdvisory,
@@ -67,11 +69,18 @@ function withoutUpdate(
   return all.flatMap((pkg) => {
     const vulnerability = vulnerabilities.get(pkg)
     if (!vulnerability || pkg.isOutdated) return []
-    const { heldFix, fixedByLatest, fixUnknown } = vulnerability
-    const byConfig = pkg.majorIgnored && fixedByLatest
-    const byOther = byConfig ? 'ignoreMajor' : fixUnknown ? 'notChecked' : 'noFix'
-    return { pkg, vulnerability, reason: heldFix ? 'heldByCooldown' : byOther }
+    return { pkg, vulnerability, reason: reasonFor(pkg, vulnerability) }
   })
+}
+
+function reasonFor(
+  { majorIgnored }: PackageInfo,
+  { heldFix, ignoredFix, fixedByLatest, fixUnknown }: HeadlessVulnerability
+): NoUpdateReason {
+  if (heldFix) return 'heldByCooldown'
+  if (majorIgnored && fixedByLatest) return 'ignoreMajor'
+  if (ignoredFix) return 'ignoreMajorAndCooldown'
+  return fixUnknown ? 'notChecked' : 'noFix'
 }
 
 /**
@@ -223,14 +232,18 @@ function ageOf({ publishedAt, ageMinutes, eligibleInMinutes }: HeldVersion) {
 
 /** The versions an entry names besides the declared one. */
 function reportedVersions(
-  { hasRangeUpdate, rangeVersion, latestVersion, applied }: PackageInfo,
+  { hasRangeUpdate, rangeVersion, latestVersion, applied, heldMajors }: PackageInfo,
   installed: string | undefined,
   vulnerability: HeadlessVulnerability | undefined
 ): string[] {
   const range = hasRangeUpdate ? rangeVersion : undefined
   // The one that is written is a range: it stands for its lowest version, like the declared one.
   const written = applied === undefined ? undefined : toComparableVersion(applied)
-  const versions = [installed, range, latestVersion, written, vulnerability?.heldFix?.version]
+  const fixes = [vulnerability?.heldFix?.version, vulnerability?.ignoredFix?.version]
+  // Of a vulnerable package also the newest that nothing offers, so that nobody takes it for one
+  // without a newer version.
+  const newest = vulnerability && heldMajors?.at(-1)?.version
+  const versions = [installed, range, latestVersion, written, ...fixes, newest]
   return versions.filter((version) => typeof version === 'string')
 }
 
@@ -279,7 +292,7 @@ export function renderPlainReport(
         // With ignoreMajor in effect the actionable target is the in-range bump,
         // so the arrow points there instead of at the suppressed major.
         const displayTarget = pkg.majorIgnored ? pkg.rangeVersion : pkg.latestVersion
-        return `${pkg.name}  ${pkg.currentVersion} → ${displayTarget}  [${pkg.type}]${major}${vulnMarker(vulnerabilities.get(pkg))}${deprecated}`
+        return `${pkg.name}  ${pkg.currentVersion} → ${displayTarget}  [${pkg.type}]${major}${vulnMarker(pkg, vulnerabilities.get(pkg))}${deprecated}`
       })
     )
     const fileCount = new Set(outdated.map((pkg) => pkg.packageJsonPath)).size
@@ -296,7 +309,7 @@ export function renderPlainReport(
         name: pkg.name,
         hold: pkg.heldByCooldown,
         // An outdated package has its marker above.
-        unfixed: shown.has(pkg) ? undefined : vulnerabilities.get(pkg),
+        ...(shown.has(pkg) ? {} : unfixedBy(pkg, vulnerabilities.get(pkg))),
       })
     )
   if (notices.length > 0) blocks.push(notices)
@@ -332,7 +345,20 @@ export function renderNothingUpgraded(outdated: PackageInfo[], target: ApplyTarg
 interface HeldEntry {
   name: string
   hold: CooldownHold
-  unfixed?: HeadlessVulnerability // A known vulnerability no version fixes, held or not
+  unfixed?: HeadlessVulnerability // A known vulnerability that the hold doesn't fix
+  verdict?: string // What it says of that
+}
+
+function unfixedBy(
+  pkg: Held<PackageInfo>,
+  vulnerability: HeadlessVulnerability | undefined
+): Pick<HeldEntry, 'unfixed' | 'verdict'> {
+  if (!vulnerability) return {}
+  const { version } = pkg.heldByCooldown
+  const verdict = vulnerability.fixUnknown
+    ? `not checked whether ${version} fixes it`
+    : `not fixed by ${version}`
+  return { unfixed: vulnerability, verdict: fixBeyondConfig(pkg, vulnerability) ?? verdict }
 }
 
 /**
@@ -351,12 +377,9 @@ function heldLines(held: HeldEntry[]): string[] {
   }
 
   const lines = [`Held by release-age cooldown (${unique.size}):`]
-  for (const { name, hold, unfixed } of unique.values()) {
+  for (const { name, hold, unfixed, verdict } of unique.values()) {
     const extra = hold.count > 1 ? ` (+${hold.count - 1} more)` : ''
     const clears = hold.eligibleInMinutes > 0 ? `, ${formatAge(hold.eligibleInMinutes)} left` : ''
-    const verdict = unfixed?.fixUnknown
-      ? `not checked whether ${hold.version} fixes it`
-      : `not fixed by ${hold.version}`
     const vuln = unfixed ? `  [vuln: ${unfixed.count} ${unfixed.highestSeverity} → ${verdict}]` : ''
     lines.push(
       `  ${name}  ${hold.version}  published ${formatAge(hold.ageMinutes)} ago${clears}${extra}${vuln}`
@@ -368,13 +391,16 @@ function heldLines(held: HeldEntry[]): string[] {
 /** One line per package and range, however many files declare it. */
 function unfixedLines(unfixed: ReturnType<typeof withoutUpdate>): string[] {
   const lines = new Set(
-    unfixed.map(({ pkg, vulnerability: { count, highestSeverity }, reason }) => {
-      const why = {
-        noFix: pkg.majorIgnored ? `not fixed by ${pkg.latestVersion}` : 'no newer version',
-        notChecked: 'not checked whether an upgrade fixes it',
-        ignoreMajor: `fixed by ${pkg.latestVersion}, which ignoreMajor holds back`,
-        heldByCooldown: '',
-      }[reason]
+    unfixed.map(({ pkg, vulnerability, reason }) => {
+      const { count, highestSeverity } = vulnerability
+      const noFix = pkg.heldMajors?.length ? 'not fixed by any newer version' : 'no newer version'
+      const why =
+        fixBeyondConfig(pkg, vulnerability) ??
+        (reason === 'notChecked'
+          ? 'not checked whether an upgrade fixes it'
+          : pkg.majorIgnored
+            ? `not fixed by ${pkg.latestVersion}`
+            : noFix)
       return `  ${pkg.name}  ${pkg.currentVersion}  [vuln: ${count} ${highestSeverity} → ${why}]`
     })
   )
@@ -386,7 +412,7 @@ function unfixedLines(unfixed: ReturnType<typeof withoutUpdate>): string[] {
 }
 
 /** A compact `[vuln: N sev → verdict]` tag for the plain report; '' when there are none. */
-function vulnMarker(vulnerability: HeadlessVulnerability | undefined): string {
+function vulnMarker(pkg: PackageInfo, vulnerability: HeadlessVulnerability | undefined): string {
   if (!vulnerability) return ''
   const { count, highestSeverity, fixedByRange, fixedByLatest, fixUnknown, heldFix } = vulnerability
   // Prefer the cheaper fix: if the in-range bump already clears it, that's the safer action.
@@ -394,9 +420,13 @@ function vulnMarker(vulnerability: HeadlessVulnerability | undefined): string {
     ? 'fixed by range upgrade'
     : fixedByLatest
       ? 'fixed by latest only'
-      : fixUnknown
-        ? 'not checked whether an upgrade fixes it'
-        : 'not fixed by upgrade'
-  const held = heldFix ? `, fix ${heldFix.version} held by the cooldown` : ''
+      : (fixBeyondConfig(pkg, vulnerability) ??
+        (fixUnknown ? 'not checked whether an upgrade fixes it' : 'not fixed by upgrade'))
+  let held = ''
+  if (heldFix) {
+    const does = describeFix(heldFix, count)
+    const fix = does === 'fixes it' ? `fix ${heldFix.version}` : `${heldFix.version} ${does},`
+    held = `, ${fix} held by the cooldown`
+  }
   return `  [vuln: ${count} ${highestSeverity} → ${verdict}${held}]`
 }

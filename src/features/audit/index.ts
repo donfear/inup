@@ -4,7 +4,9 @@ export {
   type CooldownNotice,
   cooldownNotice,
   describeCooldownNotices,
-  findHeldFix,
+  describeFix,
+  findHeldFixes,
+  fixBeyondConfig,
 } from './held-fix'
 export { KnownAdvisories } from './known-advisories'
 export {

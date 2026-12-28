@@ -133,7 +133,7 @@ with `installedInCooldown`.
 | --- | --- | --- |
 | `name`, `current`, `type`, `packageJsonPath`, `catalog` | | As on `PackageEntry`. |
 | `latest` | `string` | The newest version published, or with a cooldown the newest one old enough, which can be older than `current`. `"unknown"` when the lookup failed. |
-| `reason` | `string` | What keeps the fix away. `noFix`: no version has it. `ignoreMajor`: `latest` has it, and [`ignoreMajor`](configuration.md#ignoremajor) holds that back. `heldByCooldown`: `vulnerability.heldFix` has it. `notChecked`: unknown, because the registry didn't answer. |
+| `reason` | `string` | What keeps the fix away. `noFix`: no version has it that inup would offer, with or without the cooldown and `ignoreMajor`. `ignoreMajor`: `latest` has it, and [`ignoreMajor`](configuration.md#ignoremajor) holds that back. `heldByCooldown`: `vulnerability.heldFix` has it. `ignoreMajorAndCooldown`: `vulnerability.ignoredFix` has it, and both hold it back. `notChecked`: unknown, because the registry didn't answer. |
 | `installed`, `advisoriesByVersion`, `heldByCooldown` | | As on `PackageEntry`. |
 | `installedInCooldown` | `object?` | Present when the declared version, the lowest `current` allows, is itself inside the cooldown: its `publishedAt`, `ageMinutes` and `eligibleInMinutes`, as on [`CooldownHold`](#cooldownhold). |
 | `vulnerability` | `Vulnerability` | The advisories. |
@@ -166,7 +166,7 @@ One entry per outdated package.
 | `catalog` | `string?` | Present only for pnpm catalog entries: the catalog name (`default` or a named catalog). |
 | `hasMajorUpdate` | `boolean` | `true` when `latest` is newer than `range` — an update the in-range target doesn't reach: a new major, below `1.0.0` a new `0.y` (or `0.0.z`), or, for `~x.y.z` only, a new minor, which isn't breaking. |
 | `installed` | `string?` | Only for vulnerable packages: the version in `node_modules` for this manifest when the run ended, so after `--apply` the one it installed. For a catalog entry, the version that every scanned `package.json` using it has. Absent when that can't be told: it isn't installed, not everywhere the same, or Yarn Plug'n'Play is used. A copy in a directory above counts only up to the project's own root, the workspace's or else the manifest's directory, and only when `current` (or `applied`) allows it. |
-| `advisoriesByVersion` | `object?` | Only for vulnerable packages: the known advisories of `installed`, `range`, `latest`, what `--apply` wrote and the held fix, by version number. An empty list means that the registry was asked and knows of none. A version that is missing was not checked. The entries are like [`Advisory`](#advisory), without `fixedByRange` and `fixedByLatest`. |
+| `advisoriesByVersion` | `object?` | Only for vulnerable packages: the known advisories of `installed`, `range`, `latest`, what `--apply` wrote, `heldFix`, `ignoredFix` and the newest version that `ignoreMajor` and the cooldown both hold back, by version number. An empty list means that the registry was asked and knows of none. A version that is missing was not checked. The entries are like [`Advisory`](#advisory), without `fixedByRange` and `fixedByLatest`. |
 | `majorIgnored` | `true?` | Present only when [`ignoreMajor`](configuration.md#ignoremajor) suppresses a newer major. `hasMajorUpdate` is then `false`, and `--apply` stays in range even with `--target latest`. |
 | `deprecated` | `string?` | npm deprecation message for `latest`, if the package is deprecated. |
 | `enginesNode` | `string?` | Declared `engines.node` range for `latest`, if any. |
@@ -253,18 +253,21 @@ Advisories affecting the **declared** version (the lowest one `current` allows, 
 | `fixedByLatest` | `boolean` | The same for `latest`. |
 | `fixUnknown` | `true?` | Present when the registry did not answer about every newer version. A `false` in the two above may then mean unknown. |
 | `heldFix` | `HeldFix?` | Present when the release-age cooldown holds back a version that fixes what no upgrade on offer does. A newer major that has the fix too doesn't count, so this can be present along with `fixedByLatest`. |
+| `ignoredFix` | `IgnoredFix?` | The same for the versions that [`ignoreMajor`](configuration.md#ignoremajor) rules out **and** the cooldown holds back. Present when one fixes what neither an upgrade on offer nor `heldFix` does. Waiting doesn't bring it, so it is not in `summary.heldFixes` and doesn't make `--check` exit `1`. |
 | `advisories` | `Advisory[]` | The individual advisories. |
 
-### `HeldFix`
+### `HeldFix` and `IgnoredFix`
 
-The held version with the fewest advisories, and of several such the lowest.
+The version with the fewest advisories, and of several such the lowest. It can have some itself: it is
+free of them when `clears` equals the `count` of the vulnerability and there is no `adds`.
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `version` | `string` | The version with the fix. Not necessarily the newest one held. |
 | `publishedAt`, `ageMinutes`, `eligibleInMinutes` | | As on [`CooldownHold`](#cooldownhold), for this version. |
-| `clears` | `number` | How many advisories fewer it has than the package now. Less than `count` when it still has some. |
-| `takeEarly` | `string` | What to do to get it now, for example `add "undici@7.10.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`. Names two lists when the package manager has a cooldown of its own that holds the version too. For people and agents: the wording may change. |
+| `clears` | `number` | How many of the `count` advisories it doesn't have. |
+| `adds` | `number?` | How many it has that are not among them. Absent when there are none. |
+| `takeEarly` | `string` | `HeldFix` only. What to do to get it now, for example `add "undici@7.10.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`. Names two lists when the package manager has a cooldown of its own that holds the version too. For people and agents: the wording may change. |
 
 ### `Advisory`
 

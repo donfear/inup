@@ -499,9 +499,10 @@
             "noFix",
             "ignoreMajor",
             "heldByCooldown",
+            "ignoreMajorAndCooldown",
             "notChecked"
           ],
-          "description": "Why there is no update that fixes it. noFix: no newer version does. ignoreMajor: `latest` fixes it, and the config file's ignoreMajor holds it back. heldByCooldown: `vulnerability.heldFix` does, and the release-age cooldown holds it back. notChecked: the registry did not answer."
+          "description": "Why there is no update that fixes it. noFix: no version does that inup would offer, with or without the cooldown and ignoreMajor. ignoreMajor: `latest` fixes it, and the config file's ignoreMajor holds it back. heldByCooldown: `vulnerability.heldFix` does, and the release-age cooldown holds it back. ignoreMajorAndCooldown: `vulnerability.ignoredFix` does, and both hold it back. notChecked: the registry did not answer."
         },
         "installed": {
           "type": "string",
@@ -693,7 +694,53 @@
             "clears": {
               "type": "integer",
               "minimum": 1,
-              "description": "How many advisories fewer it has than the package now."
+              "description": "How many of the `count` advisories it doesn't have. It is free of known advisories when that is all of them and there is no `adds`."
+            },
+            "adds": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "How many advisories it has that are not among these. Absent when there are none."
+            }
+          }
+        },
+        "ignoredFix": {
+          "type": "object",
+          "description": "The same for the versions that the config file's ignoreMajor rules out and the release-age cooldown holds back as well. Present when one fixes what neither an upgrade on offer nor `heldFix` does. Not counted in `summary.heldFixes`.",
+          "required": [
+            "version",
+            "publishedAt",
+            "ageMinutes",
+            "eligibleInMinutes",
+            "clears"
+          ],
+          "properties": {
+            "version": {
+              "type": "string",
+              "description": "The version with the fix. Not necessarily the newest one held back."
+            },
+            "publishedAt": {
+              "type": "string",
+              "description": "When it was published (ISO 8601)."
+            },
+            "ageMinutes": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How old it was when the scan ran."
+            },
+            "eligibleInMinutes": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Minutes until it clears the cooldown, as of the scan."
+            },
+            "clears": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "How many of the `count` advisories it doesn't have. It is free of known advisories when that is all of them and there is no `adds`."
+            },
+            "adds": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "How many advisories it has that are not among these. Absent when there are none."
             }
           }
         },
@@ -754,7 +801,7 @@
     },
     "advisoriesByVersion": {
       "type": "object",
-      "description": "The known advisories of the installed version, `range`, `latest`, the written one and the held fix, by version. An empty list means that the registry was asked and knows of none; a version that is missing was not checked. Only for vulnerable packages, and not for those whose advisory request failed.",
+      "description": "The known advisories of the installed version, `range`, `latest`, the written one, the held-back fixes and the newest version that ignoreMajor and the cooldown both hold back, by version. An empty list means that the registry was asked and knows of none; a version that is missing was not checked. Only for vulnerable packages, and not for those whose advisory request failed.",
       "additionalProperties": {
         "type": "array",
         "items": {

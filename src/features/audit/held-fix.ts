@@ -1,15 +1,16 @@
-import * as semver from 'semver'
 import { formatAge } from '../../shared/duration'
 import type {
+  FixedAdvisories,
   HeldFix,
   HeldUpgrade,
   HeldVersion,
+  IgnoredFix,
   PackageInfo,
   VulnerabilitySeverity,
   VulnerabilitySummary,
 } from '../../shared/types'
 import type { KnownAdvisories } from './known-advisories'
-import { isUpgrade, upgradeClears } from './upgrade-clears'
+import { isUpgrade } from './upgrade-clears'
 import type { VulnerabilityInfo } from './vulnerability-checker'
 
 /** What is on offer for a package, and what the release-age cooldown holds back. */
@@ -20,51 +21,93 @@ interface Upgrades {
   latestVersion: string
   hasRangeUpdate: boolean
   hasMajorUpdate: boolean
+  majorIgnored?: boolean
   heldUpgrades?: HeldUpgrade[]
+  heldMajors?: HeldVersion[]
   applied?: string
 }
 
 /**
- * The held version that fixes what nothing on offer fixes, nor the upgrade that was just written:
- * of those with the fewest advisories the lowest, which changes the least. `open` are the advisories
- * to fix. One that clears only some of them still counts, or a critical hole with a fix would go
- * unmentioned because of a lesser one without. Versions that `known` has nothing about are left out,
- * and so are those older than the `installed` one.
+ * The held versions that fix what nothing on offer fixes: `heldFix` only has to wait, `ignoredFix`
+ * is one that ignoreMajor rules out as well. Each is the lowest of those with the fewest advisories,
+ * which changes the least. One that has some itself still counts when they are fewer than the package
+ * has now, or a critical hole with a fix would go unmentioned because of a lesser one without.
+ *
+ * "Now" is what was just written, if anything was, and what is `installed`. `counted` are the
+ * advisories the report counts, which after an upgrade has those from before it too. Versions that
+ * `known` has nothing about are left out, and so are those older than the `installed` one.
  */
-export function findHeldFix(
+export function findHeldFixes(
   pkg: Upgrades,
-  open: VulnerabilityInfo[],
+  counted: VulnerabilityInfo[],
   known: KnownAdvisories,
   installed?: string
-): HeldFix | undefined {
-  const current = pkg.applied ?? pkg.currentVersion
-  const clears = (version: string, { vulnerable_versions: affected }: VulnerabilityInfo) =>
-    known.of(pkg.name, version) !== undefined &&
-    upgradeClears(pkg.currentVersion, version, affected, installed)
+): { heldFix?: HeldFix; ignoredFix?: IgnoredFix } {
+  const declared = pkg.applied ?? pkg.currentVersion
+  const of = (version: string) => known.of(pkg.name, version)
+  const now = new Set(of(declared) ?? counted)
+  for (const advisory of (installed && of(installed)) || []) now.add(advisory)
 
-  let best: HeldFix | undefined
-  for (const held of pkg.heldUpgrades ?? []) {
-    const left = known.of(pkg.name, held.version)
-    if (!left || !isUpgrade(current, held.version, installed)) continue
-    const fixesMore = open.some((advisory) => {
-      if (!clears(held.version, advisory)) return false
-      if (pkg.applied && clears(pkg.applied, advisory)) return false
-      if (pkg.hasRangeUpdate && clears(pkg.rangeVersion, advisory)) return false
-      // A newer major that has the fix too is no reason to hide one in the declared range.
-      const latestComesFirst = pkg.hasMajorUpdate && semver.lt(pkg.latestVersion, held.version)
-      return !(latestComesFirst && clears(pkg.latestVersion, advisory))
-    })
-    // It may have a hole of its own.
-    const cleared = open.length - left.length
-    if (fixesMore && cleared > (best?.clears ?? 0)) best = { ...held, clears: cleared }
+  const find = <T extends HeldVersion>(held: T[] = [], others: string[]) => {
+    let best: (T & FixedAdvisories) | undefined
+    let fewest = now.size
+    for (const candidate of held) {
+      const { version } = candidate
+      const left = of(version)
+      if (!left || left.length >= fewest || !isUpgrade(declared, version, installed)) continue
+      // An upgrade that leaves nothing open that this one fixes, old advisory or new, is the better
+      // one. Unless it is newer: that is no reason to hide a fix that changes less.
+      const isNoBetter = others.some(
+        (other) =>
+          isUpgrade(declared, other, installed) &&
+          !isUpgrade(version, other) &&
+          of(other)?.every((advisory) => left.includes(advisory))
+      )
+      if (isNoBetter) continue
+      const clears = counted.filter((advisory) => !left.includes(advisory)).length
+      const adds = left.filter((advisory) => !counted.includes(advisory)).length
+      best = { ...candidate, clears, ...(adds > 0 ? { adds } : {}) }
+      fewest = left.length
+    }
+    return best
   }
-  return best
+
+  const { rangeVersion, latestVersion } = pkg
+  const offers = pkg.hasRangeUpdate ? [rangeVersion] : []
+  const heldFix = find(pkg.heldUpgrades, pkg.hasMajorUpdate ? [...offers, latestVersion] : offers)
+  const nearer = [...offers, latestVersion, ...(heldFix ? [heldFix.version] : [])]
+  const ignoredFix = find(pkg.heldMajors, nearer)
+  return { ...(heldFix ? { heldFix } : {}), ...(ignoredFix ? { ignoredFix } : {}) }
+}
+
+/**
+ * What a held version does about the `count` advisories of a package. It "fixes it" only when it has
+ * no known advisory at all.
+ */
+export function describeFix({ clears, adds }: FixedAdvisories, count: number): string {
+  if (clears === count && !adds) return 'fixes it'
+  return `fixes ${clears}${adds ? `, has ${adds} of its own` : ''}`
+}
+
+/** The fix that the config keeps out, with or without the cooldown; undefined when there is none. */
+export function fixBeyondConfig(
+  { latestVersion, majorIgnored }: Pick<PackageInfo, 'latestVersion' | 'majorIgnored'>,
+  { count, fixedByLatest, ignoredFix }: Vulnerability
+): string | undefined {
+  if (majorIgnored && fixedByLatest) {
+    return `fixed by ${latestVersion}, which ignoreMajor holds back`
+  }
+  if (!ignoredFix) return undefined
+  const version = `${ignoredFix.version}, which ignoreMajor and the cooldown hold back`
+  const does = describeFix(ignoredFix, count)
+  return does === 'fixes it' ? `fixed by ${version}` : `${version}, ${does}`
 }
 
 /**
  * A known vulnerability that leaves something to do which no upgrade does: take the version with the
  * fix early, or go back from one that the cooldown would not have let in. `verdict` says what is
- * known of the versions newer than that one, if there are any.
+ * known of the versions newer than that one, if there are any, and `beyond` which version does more
+ * than the held fix, if the config keeps one out.
  */
 export type CooldownNotice = {
   name: string
@@ -72,7 +115,7 @@ export type CooldownNotice = {
   count: number // Known advisories
   highestSeverity: VulnerabilitySeverity
 } & (
-  | { heldFix: HeldFix; heldVersions: number }
+  | { heldFix: HeldFix; heldVersions: number; beyond?: string }
   | { heldFix?: undefined; installed: HeldVersion; verdict?: string }
 )
 
@@ -87,7 +130,7 @@ type Subject = Pick<
 >
 type Vulnerability = Pick<
   VulnerabilitySummary,
-  'count' | 'highestSeverity' | 'heldFix' | 'heldFixUnknown'
+  'count' | 'highestSeverity' | 'heldFix' | 'heldFixUnknown' | 'ignoredFix'
 > & { fixedByLatest?: boolean; fixUnknown?: true }
 
 /** The notice about `vulnerability`; none when an upgrade, or nobody yet, has to fix it. */
@@ -95,19 +138,18 @@ export function cooldownNotice(pkg: Subject, vulnerability: Vulnerability): Cool
   const { name, currentVersion: current, installedInCooldown: installed, heldByCooldown } = pkg
   const { count, highestSeverity, heldFix } = vulnerability
   const notice = { name, current, count, highestSeverity }
-  if (heldFix) return [{ ...notice, heldFix, heldVersions: heldByCooldown?.count ?? 1 }]
+  if (heldFix) {
+    const beyond = vulnerability.ignoredFix && fixBeyondConfig(pkg, vulnerability)
+    return [{ ...notice, heldFix, heldVersions: heldByCooldown?.count ?? 1, beyond }]
+  }
   return installed ? [{ ...notice, installed, verdict: verdictOnNewer(pkg, vulnerability) }] : []
 }
 
-function verdictOnNewer(
-  { latestVersion, majorIgnored, heldByCooldown }: Subject,
-  { fixedByLatest, fixUnknown, heldFixUnknown }: Vulnerability
-): string | undefined {
-  if (majorIgnored && fixedByLatest)
-    return `fixed by ${latestVersion}, which ignoreMajor holds back`
-  if (!heldByCooldown) return undefined
-  const { version } = heldByCooldown
-  return fixUnknown || heldFixUnknown
+function verdictOnNewer(pkg: Subject, vulnerability: Vulnerability): string | undefined {
+  const beyond = fixBeyondConfig(pkg, vulnerability)
+  if (beyond || !pkg.heldByCooldown) return beyond
+  const { version } = pkg.heldByCooldown
+  return vulnerability.fixUnknown || vulnerability.heldFixUnknown
     ? `not checked whether ${version}, which is held back, fixes it`
     : `not fixed by ${version}, which is held back`
 }
@@ -130,13 +172,13 @@ export function describeCooldownNotices(
   const unfixed = [...unique.values()].filter((notice) => notice.heldFix === undefined)
   const lines: string[] = []
   if (held.length > 0) lines.push(`${packages(held)} whose fix ${cooldown} holds back:`)
-  for (const { name, current, count, highestSeverity, heldFix, heldVersions } of held) {
-    const fixes = heldFix.clears < count ? `, fixes ${heldFix.clears}` : ''
+  for (const { name, current, count, highestSeverity, heldFix, heldVersions, beyond } of held) {
+    const does = describeFix(heldFix, count)
     const left =
       heldFix.eligibleInMinutes > 0 ? `, ${formatAge(heldFix.eligibleInMinutes)} left` : ''
     const more = heldVersions > 1 ? ` (+${heldVersions - 1} more held)` : ''
     lines.push(
-      `  ${name}  ${current} → ${heldFix.version}  [vuln: ${count} ${highestSeverity}${fixes}]  published ${formatAge(heldFix.ageMinutes)} ago${left}${more}`,
+      `  ${name}  ${current} → ${heldFix.version}  [vuln: ${count} ${highestSeverity}${does === 'fixes it' ? '' : `, ${does}`}${beyond ? `; ${beyond}` : ''}]  published ${formatAge(heldFix.ageMinutes)} ago${left}${more}`,
       `    To take it now, ${heldFix.takeEarly}.`
     )
   }

@@ -119,6 +119,7 @@ describe('report-schema.json', () => {
             allVersions: ['1.6.0', '1.5.0'],
             publishTimes: { '1.6.0': fresh, '1.5.0': old },
           },
+          barred: versions({ publishTimes: { '2.0.0': fresh, '1.5.0': old, '1.0.0': old } }),
           broken: {
             latestVersion: '1.5.0',
             allVersions: ['1.5.0', '1.4.0'],
@@ -142,6 +143,8 @@ describe('report-schema.json', () => {
         // Fixed by the version the cooldown holds back, and by none on offer.
         young: [hole(2, '<1.6.0')],
         stuck: [hole(3, '<9.0.0')],
+        // Two fixed by the major that the config and the cooldown both keep out, which has another.
+        barred: [hole(6, '<2.0.0'), hole(7, '<2.0.0'), hole(8, '2.0.0')],
         // The installed version is the bad release.
         broken: [hole(5, '1.5.0')],
         dark: [hole(4, '<1.5.0')],
@@ -215,7 +218,7 @@ describe('report-schema.json', () => {
       'packages:\n  - packages/*\ncatalog:\n  shared: ^1.0.0\n  missing: ^1.0.0\n  stuck: ^1.5.0\npatchedDependencies:\n  patched@1.0.0: patches/patched.patch\n'
     )
     write('inup.config.jsonc', {
-      ignoreMajor: ['capped'],
+      ignoreMajor: ['capped', 'barred'],
       minimumReleaseAge: 10080,
       ignore: ['skipped'],
     })
@@ -232,6 +235,7 @@ describe('report-schema.json', () => {
         missing: 'catalog:',
         stuck: 'catalog:',
         broken: '^1.5.0',
+        barred: '^1.5.0',
         skipped: '^1.0.0',
         '@down/sdk': '^1.0.0',
       },
@@ -285,6 +289,7 @@ describe('report-schema.json', () => {
       missing: 'catalog:',
       stuck: 'catalog:',
       broken: '^1.5.0',
+      barred: '^1.5.0',
       skipped: '^1.0.0',
       '@down/sdk': '^1.5.0',
     })

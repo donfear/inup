@@ -386,6 +386,18 @@ describe('applyReleaseAgeCooldown', () => {
     expect(run(below1, { ...tilde, neverOffered: () => true }).held).toBeUndefined()
   })
 
+  it('lists such releases apart from the held ones, the lowest first', () => {
+    const data = freshBackport()
+    data.allVersions = ['3.0.0', ...data.allVersions]
+    data.publishTimes = { '3.0.0': minutesAgo(1), '2.0.0': minutesAgo(9), '1.0.2': minutesAgo(5) }
+    const neverOffered = (version: string) => semver.gte(version, '2.0.0')
+    expect(run(data, { neverOffered }).heldMajors).toEqual([
+      { version: '2.0.0', publishedAt: minutesAgo(9), ageMinutes: 9, eligibleInMinutes: 51 },
+      { version: '3.0.0', publishedAt: minutesAgo(1), ageMinutes: 1, eligibleInMinutes: 59 },
+    ])
+    expect(run(data).heldMajors).toEqual([])
+  })
+
   it('still reports a hold that is newer than everything on offer', () => {
     const data = parsed({
       latestVersion: '10.0.0',

@@ -466,6 +466,45 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       expect(section(noFix(due), title)?.[0]).toMatch(/held back by the release-age cooldown$/)
     })
 
+    it('names the version that ignoreMajor and the cooldown both hold back', () => {
+      const age = { publishedAt: '2026-01-01T00:00:00.000Z', ageMinutes: 60 }
+      const major = { version: '3.0.0', ...age, eligibleInMinutes: 90 }
+      const minor = { version: '1.0.1', ...age, eligibleInMinutes: 90 }
+      const capped = (more: Partial<PackageInfo> = {}) =>
+        upToDate('capped', { heldMajors: [major], ...more })
+      const report = (pkg: PackageInfo, ...ranges: string[]) =>
+        render(
+          [],
+          {},
+          {
+            all: [pkg],
+            holes: new Map([[pkg, ranges.map((range, i) => advisory(i + 1, range))]]),
+          }
+        )
+      const held = (text: string) => section(text, 'Vulnerable: the fix is held back')?.[0]
+      const both = 'but ignoreMajor in the config and the release-age cooldown hold it back'
+
+      expect(held(report(capped(), '<3.0.0'))).toBe(
+        `- capped ^1.0.0: high, 1 advisory; 3.0.0 fixes it, ${both} (1h left)`
+      )
+      // It has one of its own.
+      expect(held(report(capped(), '<3.0.0', '<3.0.0', '>=3.0.0'))).toMatch(
+        /; 3\.0\.0 has a known vulnerability too: high, .+; 3\.0\.0 fixes 2 of them, but ignoreMajor/
+      )
+      // One that only has to wait does less.
+      const waiting = {
+        heldByCooldown: { ...minor, count: 1 },
+        heldUpgrades: [{ ...minor, takeEarly: 'exempt it' }],
+      }
+      expect(held(report(capped(waiting), '<1.0.1', '<3.0.0'))).toBe(
+        `- capped ^1.0.0: high, 2 advisories; 3.0.0 fixes it, ${both} (1h left); 1.0.1 fixes 1 of them, but the release-age cooldown holds it back (1h left). To take it now: \`exempt it\``
+      )
+      // No version does.
+      expect(section(report(capped(), '>=0'), 'Vulnerable: no update fixes everything')?.[0]).toBe(
+        '- capped ^1.0.0: high, 1 advisory; no newer version fixes it'
+      )
+    })
+
     it('says that the vulnerable version is so new that it may be a bad release', () => {
       const age = { publishedAt: '2026-01-01T00:00:00.000Z', ageMinutes: 120 }
       const hold = { version: '1.0.1', ...age, eligibleInMinutes: 60 }

@@ -23,10 +23,24 @@ export function readInput(argv = process.argv, stdin = 0) {
 export function vulnVerdict(vuln) {
   if (!vuln) return ''
   if (vuln.fixedByRange) return `🟢 fixed by in-range bump`
-  const held = vuln.heldFix ? `, ${vuln.heldFix.version} has a fix but is held by the cooldown` : ''
+  const { heldFix, ignoredFix, count } = vuln
+  const has = (fix) => {
+    const does = fixDoes(fix, count)
+    return `, ${fix.version} ${does === 'fixes it' ? 'has a fix' : does}`
+  }
+  const held = heldFix ? `${has(heldFix)} but is held by the cooldown` : ''
+  const ignored = ignoredFix
+    ? `${has(ignoredFix)} but \`ignoreMajor\` and the cooldown hold it back`
+    : ''
   if (vuln.fixedByLatest) return `🟠 fixed only by major (latest)${held}`
-  if (vuln.fixUnknown) return `⚪ not checked whether an upgrade fixes it${held}`
-  return `🔴 not fixed by any upgrade${held}`
+  if (vuln.fixUnknown) return `⚪ not checked whether an upgrade fixes it${held}${ignored}`
+  return `🔴 not fixed by any upgrade${held}${ignored}`
+}
+
+/** What a held version does about the `count` advisories of a package. */
+function fixDoes({ clears, adds }, count) {
+  if (clears === count && !adds) return 'fixes it'
+  return `fixes ${clears}${adds ? `, has ${adds} of its own` : ''}`
 }
 
 /** What a table says about a package's security. A dash means that no vulnerability is known. */
@@ -133,13 +147,14 @@ export function heldFixSection(report) {
   )
   for (const { name, current, vulnerability, count: versions } of seen.values()) {
     const { count, highestSeverity, heldFix } = vulnerability
-    const fixes = heldFix.clears < count ? `, fixes ${heldFix.clears}` : ''
+    const does = fixDoes(heldFix, count)
+    const fixes = does === 'fixes it' ? '' : `, ${does}`
     const left =
       heldFix.eligibleInMinutes > 0 ? `, ${formatAge(heldFix.eligibleInMinutes)} left` : ''
     const more = versions > 1 ? ` (+${versions - 1} more held)` : ''
     // The hint has `@scope/name` in it, which GitHub would take for a mention outside of code.
     lines.push(
-      `> - \`${name}\` \`${current}\` → **${heldFix.version}** — ${count} advisory(ies)${fixes}, highest ${severityBadge(highestSeverity)}, published ${formatAge(heldFix.ageMinutes)} ago${left}${more}. To take it now: \`${heldFix.takeEarly}\`.`
+      `> - \`${name}\` \`${current}\` → **${heldFix.version}** — ${count} advisory(ies)${fixes}, highest ${severityBadge(highestSeverity)}, published ${formatAge(heldFix.ageMinutes)} ago${left}${more}. To take it now: \`${heldFix.takeEarly}\`.${ignoredFixNote(vulnerability)}`
     )
   }
   lines.push('')
@@ -149,9 +164,16 @@ export function heldFixSection(report) {
 /** A vulnerable version that is itself inside the cooldown, and that nothing fixes. */
 const isFreshVulnerable = (e) => Boolean(e.installedInCooldown && !e.vulnerability.heldFix)
 
+/** Which version that `ignoreMajor` and the cooldown both keep out would do more, if one does. */
+function ignoredFixNote({ ignoredFix, count }) {
+  if (!ignoredFix) return ''
+  return ` **${ignoredFix.version}** ${fixDoes(ignoredFix, count)}, but \`ignoreMajor\` and the cooldown hold it back.`
+}
+
 /** What is known of the versions that the config or the cooldown keeps out. */
-function verdictOnNewer({ reason, latest, heldByCooldown: held }) {
+function verdictOnNewer({ reason, latest, heldByCooldown: held, vulnerability }) {
   if (reason === 'ignoreMajor') return ` **${latest}** fixes it, but \`ignoreMajor\` holds it back.`
+  if (vulnerability.ignoredFix) return ignoredFixNote(vulnerability)
   if (!held) return ''
   return reason === 'notChecked'
     ? ` Whether **${held.version}**, which is held back, fixes it was not checked.`
@@ -258,6 +280,8 @@ export function unfixedSection(report) {
   if (open.length === 0) return []
   const why = {
     ignoreMajor: (e) => `${escapeCell(e.latest)} fixes it, \`ignoreMajor\` holds it back`,
+    ignoreMajorAndCooldown: ({ vulnerability: { ignoredFix, count } }) =>
+      `${escapeCell(ignoredFix.version)} ${fixDoes(ignoredFix, count)}, \`ignoreMajor\` and the cooldown hold it back`,
     notChecked: () => 'not checked whether a version fixes it',
   }
   return [
@@ -266,7 +290,7 @@ export function unfixedSection(report) {
     '| Package | Current | Vulnerability | Why |',
     '|---|---|---|---|',
     ...open.map((e) => {
-      const reason = why[e.reason]?.(e) ?? 'no version fixes it'
+      const reason = why[e.reason]?.(e) ?? 'no version on offer fixes it'
       return `| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${advisoriesFound(e)} | ${reason} |`
     }),
     '',

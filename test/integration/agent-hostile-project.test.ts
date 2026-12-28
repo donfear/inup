@@ -36,6 +36,11 @@ const REGISTRY: Record<string, { latest: object; advisories?: object[] }> = {
   '$(touch pwned)': { latest: {}, advisories: [{ title: 'A hole' }] },
   'a`touch pwned`': { latest: {}, advisories: [{ title: 'A hole' }] },
   'a&touch pwned&': { latest: {}, advisories: [{ title: 'A hole' }] },
+  // Nothing a shell would run, but to inup they mean every package there is.
+  '*': { latest: {}, advisories: [{ title: 'A hole' }] },
+  '@safe/*': { latest: {}, advisories: [{ title: 'A hole' }] },
+  // Nor would a shell mind this one, which npm accepts for no package.
+  'two/parts': { latest: {}, advisories: [{ title: 'A hole' }] },
   '@safe/one': { latest: {}, advisories: [{ title: 'A hole' }] },
   mild: { latest: {}, advisories: [{ title: 'A hole' }] },
   zod: { latest: {} },
@@ -153,9 +158,10 @@ describe('the built CLI in a hostile repository', () => {
     // Not `holes`: nobody can read which versions one of its advisories is about.
     expect(commands).toContain('"@safe/one" mild --apply --agent')
     expect(commands.length).toBeGreaterThan(3)
-    expect(report).toContain(
-      'Left out of these commands, because a shell could run or misread them: '
-    )
+    const leftOut = /^- Left out of these commands, because .+?: (.+)$/m.exec(report)?.[1]
+    for (const name of ['`$(touch pwned)`', '`*`', '`@safe/*`', 'two/parts']) {
+      expect(leftOut?.split(/, |\. /)).toContain(name)
+    }
 
     // Stands in for inup and prints what the shell made of the command.
     write('argv.js', 'console.log(JSON.stringify(process.argv.slice(2)))')
