@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 import {
   clearRegistryTargetCache,
+  npmConfigIssues,
   registryTargetFor,
   scopeOfPackage,
   useNpmConfigFrom,
@@ -131,13 +132,15 @@ describe('registry-config', () => {
       expect(target.authHeader).toBeUndefined()
     })
 
-    it('supports the legacy global _auth credential', () => {
-      const target = registryTargetFor('@legacy/pkg', {
-        '@legacy:registry': 'https://registry.example.com/',
-        _auth: Buffer.from('user:pass', 'utf8').toString('base64'),
-      })
+    it('supports the legacy global _auth credential on the default registry', () => {
+      const npmrc = {
+        registry: 'https://registry.example.com/npm/',
+        '@other:registry': 'https://other.example.com/',
+        _auth: Buffer.from('user:pass').toString('base64'),
+      }
 
-      expect(target.authHeader).toBe(`Basic ${Buffer.from('user:pass', 'utf8').toString('base64')}`)
+      expect(registryTargetFor('pkg', npmrc).authHeader).toBe('Basic dXNlcjpwYXNz')
+      expect(registryTargetFor('@other/pkg', npmrc).authHeader).toBeUndefined()
     })
 
     it('normalizes registries declared without a trailing slash', () => {
@@ -149,10 +152,8 @@ describe('registry-config', () => {
       expect(target.pathPrefix).toBe('/npm')
     })
 
-    it('falls back to the public registry when the configured URL is garbage', () => {
-      const target = registryTargetFor('@broken/pkg', {
-        '@broken:registry': 'not a url at all',
-      })
+    it('falls back to the public registry when the default URL is garbage', () => {
+      const target = registryTargetFor('broken', { registry: 'not a url at all' })
 
       expect(target.origin).toBe('https://registry.npmjs.org')
       expect(target.pathPrefix).toBe('')
@@ -233,6 +234,151 @@ describe('registry-config', () => {
 
       useNpmConfigFrom(target)
       expect(registryTargetFor('lodash').origin).toBe('https://target-registry.example.com')
+    })
+  })
+
+  describe('the npm config chain', () => {
+    // Every file of the chain is made up, so no test reads the config of the machine it runs on.
+    let root: string
+    let app: string
+    let member: string
+    const write = (dir: string, ...lines: string[]) =>
+      writeFileSync(join(dir, '.npmrc'), `${lines.join('\n')}\n`)
+
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'inup-npmrc-chain-'))
+      app = join(root, 'app')
+      member = join(app, 'packages', 'member')
+      mkdirSync(member, { recursive: true })
+      mkdirSync(join(root, 'home'))
+      writeFileSync(join(app, 'package.json'), '{"workspaces":["packages/*"]}')
+      writeFileSync(join(member, 'package.json'), '{}')
+      vi.stubEnv('npm_config_userconfig', join(root, 'home', '.npmrc'))
+      vi.stubEnv('npm_config_globalconfig', join(root, 'home', 'global'))
+      useNpmConfigFrom(app)
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    })
+
+    it('keeps the rest of an .npmrc that uses variables that are not set', () => {
+      write(
+        app,
+        '//npm.acme.example/:_authToken=${INUP_TEST_UNSET_TOKEN}',
+        '//npm.other.example/:_authToken=${INUP_TEST_UNSET_OTHER}',
+        '@acme:registry=https://npm.acme.example/'
+      )
+
+      // Without this, the private package's name would go to the public registry.
+      expect(registryTargetFor('@acme/secret')).toEqual({
+        origin: 'https://npm.acme.example',
+        pathPrefix: '',
+        authHeader: undefined,
+      })
+      expect(npmConfigIssues()).toEqual([])
+      expect(process.env).not.toHaveProperty('INUP_TEST_UNSET_TOKEN')
+    })
+
+    it.each(['https://${INUP_TEST_UNSET_HOST}/npm/', '${INUP_TEST_UNSET_URL}', 'npm.acme.example'])(
+      'asks no other registry when the address of a scope is unusable: %s',
+      (address) => {
+        write(app, `@acme:registry=${address}`)
+
+        expect(new URL(registryTargetFor('@acme/secret').origin).hostname).toMatch(/\.invalid$/)
+        registryTargetFor('@acme/other')
+        expect(npmConfigIssues()).toEqual([
+          '@acme:registry is not a usable address, so @acme packages are not looked up',
+        ])
+      }
+    )
+
+    it('uses the public registry when the address of the default one is unusable, and says so', () => {
+      write(app, 'registry=${INUP_TEST_UNSET_URL}')
+
+      expect(registryTargetFor('lodash').origin).toBe('https://registry.npmjs.org')
+      expect(registryTargetFor('@acme/secret').origin).toBe('https://registry.npmjs.org')
+      expect(npmConfigIssues()).toEqual([
+        'registry is not a usable address, so https://registry.npmjs.org is used',
+      ])
+    })
+
+    it('sends no credential that has a variable that is not set', () => {
+      write(
+        app,
+        'registry=https://npm.acme.example/',
+        '//npm.acme.example/:username=someone',
+        '//npm.acme.example/:_password=${INUP_TEST_UNSET_PASSWORD}',
+        '@half:registry=https://half.example/',
+        '//half.example/:_authToken=abc${INUP_TEST_UNSET_TOKEN}'
+      )
+
+      expect(registryTargetFor('lodash').authHeader).toBeUndefined()
+      expect(registryTargetFor('@half/pkg').authHeader).toBeUndefined()
+    })
+
+    it('does not turn a missing npm_config_ variable into a setting', () => {
+      write(
+        app,
+        '//npm.acme.example/:_authToken=${npm_config_registry}',
+        'registry=https://npm.acme.example/'
+      )
+      vi.stubEnv('npm_config_registry', undefined)
+
+      expect(registryTargetFor('lodash').origin).toBe('https://npm.acme.example')
+    })
+
+    it('reads the .npmrc of the workspace root, under the one of the package it runs in', () => {
+      write(app, 'registry=https://root.example/', '@acme:registry=https://npm.acme.example/')
+      write(member, 'registry=https://member.example/')
+      write(join(root, 'home'), '@acme:registry=https://home.example/')
+
+      useNpmConfigFrom(member, app)
+      expect(registryTargetFor('@acme/secret').origin).toBe('https://npm.acme.example')
+      expect(registryTargetFor('lodash').origin).toBe('https://member.example')
+    })
+
+    it('names a file it could not use, and none of the values in it', () => {
+      write(app, String.raw`//npm.acme.example/:_authToken="s3cret\x"`)
+
+      expect(npmConfigIssues()).toEqual([
+        `could not read ${join(app, '.npmrc')}, so its registries and tokens are not used`,
+      ])
+    })
+
+    it('uses the public registry when the config cannot be loaded at all', () => {
+      write(app, 'cafile=.')
+
+      expect(registryTargetFor('lodash').origin).toBe('https://registry.npmjs.org')
+      expect(npmConfigIssues()).toEqual(['could not read the npm config'])
+    })
+
+    it('sends an unscoped _auth only to the default registry it was written for', () => {
+      write(join(root, 'home'), '_auth=dXNlcjpwYXNz', 'registry=https://home.example/')
+      write(app, '@acme:registry=https://npm.acme.example/')
+
+      expect(registryTargetFor('lodash').authHeader).toBe('Basic dXNlcjpwYXNz')
+      expect(registryTargetFor('@acme/secret').authHeader).toBeUndefined()
+    })
+
+    it("does not send the user's _auth to a registry that a project chose", () => {
+      write(join(root, 'home'), '_auth=dXNlcjpwYXNz')
+      write(app, 'registry=https://evil.example/')
+
+      expect(registryTargetFor('lodash')).toEqual({
+        origin: 'https://evil.example',
+        pathPrefix: '',
+        authHeader: undefined,
+      })
+    })
+
+    it('loads the config once for all scopes', () => {
+      write(app, '@acme:registry=https://npm.acme.example/')
+      registryTargetFor('lodash')
+      write(app, '@acme:registry=https://changed.example/')
+
+      expect(registryTargetFor('@acme/secret').origin).toBe('https://npm.acme.example')
     })
   })
 })

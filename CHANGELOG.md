@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- Names of private packages no longer reach the public registry when an `.npmrc` uses a variable that isn't set. One such variable, often `${NPM_TOKEN}` on a developer's machine, made inup ignore the whole file, its `@scope:registry` lines included, and look those packages up on registry.npmjs.org. Now only the value with the variable is skipped.
+- Started in a package of a workspace, inup reads the `.npmrc` in the workspace root too. Before, it missed the registries set there and asked the public one.
+- An `_auth` without a registry is sent only to the default registry of the file it is in. Before, every registry without credentials of its own received it.
+- A `@scope:registry` that is not a usable address makes the lookups of that scope fail with a warning, instead of sending its package names to the public registry. An `.npmrc` that can't be read or parsed is named in a warning too.
+
 ## [1.9.1] - 2026-11-14
 
 ### Added

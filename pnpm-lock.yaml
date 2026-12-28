@@ -175,6 +175,9 @@ importers:
 
   .:
     dependencies:
+      '@pnpm/npm-conf':
+        specifier: ^3.0.3
+        version: 3.0.3
       chalk:
         specifier: ^6.0.1
         version: 6.0.1

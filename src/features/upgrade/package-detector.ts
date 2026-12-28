@@ -12,6 +12,7 @@ import {
   readPackageJson,
 } from '../../shared/fs'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
+import { PackageManagerDetector } from '../../shared/package-manager'
 import { comparePackageNames } from '../../shared/package-names'
 import { isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
 import { PnpmPatches } from '../../shared/pnpm-patches'
@@ -20,7 +21,7 @@ import {
   type RegistryAccessDenial,
   startPackageVersionFetch,
 } from '../../shared/registry/npm-registry'
-import { useNpmConfigFrom } from '../../shared/registry/registry-config'
+import { npmConfigIssues, useNpmConfigFrom } from '../../shared/registry/registry-config'
 import type {
   CooldownHold,
   DependencyEntry,
@@ -100,8 +101,14 @@ export class PackageDetector {
   constructor(options?: UpgradeOptions) {
     this.cwd = options?.cwd || process.cwd()
     // Registry lookups for this run (fetches, the audit, changelogs, the native core download)
-    // read the scanned project's .npmrc, as npm would when run from there.
-    useNpmConfigFrom(this.cwd)
+    // read the scanned project's .npmrc, and its workspace root's, as npm would when run from there.
+    useNpmConfigFrom(
+      this.cwd,
+      PackageManagerDetector.findWorkspaceRoot(
+        this.cwd,
+        PackageManagerDetector.detectQuietly(this.cwd)
+      )
+    )
     this.excludePatterns = options?.excludePatterns || []
     this.scanDirs = options?.scanDirs || []
     this.ignorePackages = options?.ignorePackages || []
@@ -236,6 +243,9 @@ export class PackageDetector {
     )
     performanceTracker.recordPhaseDuration('registryFetch', Date.now() - tFetch)
     this.warnRefusedRegistries(denials, onEvent)
+    for (const issue of npmConfigIssues()) {
+      onEvent({ type: 'warning', payload: { message: `Warning: npm config: ${issue}` } })
+    }
 
     const finalPackages = prepared.uniquePackages.flatMap(
       (packageName) => packageLookup.get(packageName) ?? []

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -317,6 +317,28 @@ describe('PackageManagerDetector', () => {
       } finally {
         cwd.mockRestore()
         error.mockRestore()
+      }
+    })
+  })
+
+  describe('detectQuietly', () => {
+    it('answers like detect, without its warnings', () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        // Nothing to go by: stops at the .git, so the machine's own files can't answer.
+        mkdirSync(join(testDir, '.git'))
+        expect(PackageManagerDetector.detectQuietly(testDir)).toBe('npm')
+
+        writeFileSync(join(testDir, 'yarn.lock'), '')
+        writeFileSync(join(testDir, 'package-lock.json'), '')
+        utimesSync(join(testDir, 'package-lock.json'), 1, 1)
+        expect(PackageManagerDetector.detectQuietly(testDir)).toBe('yarn')
+        expect(errorSpy).not.toHaveBeenCalled()
+
+        expect(PackageManagerDetector.detect(testDir).name).toBe('yarn')
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        errorSpy.mockRestore()
       }
     })
   })
