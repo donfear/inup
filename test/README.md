@@ -28,15 +28,20 @@ test/
 │   ├── package-managers.test.ts
 │   ├── services.test.ts
 │   └── apply-config-invariant.test.ts
+├── e2e/                     # Real npm, pnpm, Yarn and Bun, on a build (`pnpm build` first)
+│   ├── package-managers.mjs # upgrades and installs from the public registry
+│   └── release-age.mjs      # a cooldown means the same to inup and to them
 ├── fixtures/                # Test fixtures and factories
 │   ├── test-package/        # Sample package for integration detection tests
 │   ├── package-info-factory.ts        # makePackageInfo(overrides)
 │   ├── selection-state-factory.ts     # makeSelectionState(overrides)
-│   └── performance-snapshot-factory.ts # makeSnapshot(overrides)
+│   ├── performance-snapshot-factory.ts # makeSnapshot(overrides)
+│   └── release-age-configs.mjs        # ways to write a cooldown, for integration and e2e tests
 └── helpers/                 # Shared test infrastructure
     ├── setup.ts             # hoisted() wrapper around vi.hoisted
     ├── screen.ts            # screenOf(output) — what a terminal shows after it
     ├── fake-stdin.ts        # installFakeStdin() — raw-mode TTY stand-in
+    ├── local-registry.mjs   # startRegistry() — made-up packages with publish times and advisories
     └── terminal-capture.ts  # captureStdout()/captureStderr() with geometry
 ```
 
