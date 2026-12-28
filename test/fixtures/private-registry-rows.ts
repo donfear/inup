@@ -9,11 +9,11 @@ import type { RecordedRequest } from '../helpers/registry-recorder'
  * The project declares `@acme/secret` and `tools`; each row names all registries that hear of either
  * one, from a lookup or from the security audit. What the rows about package managers expect is what
  * npm 10 and 12, pnpm 9 to 12, Bun 1.1 to 1.5 and Yarn 1 to 4 did with the same files. Where they send
- * a name to a registry without knowing that it is the right one, inup asks nobody and says why. Two
- * things are not from them: Yarn 2 and newer read no `.npmrc` at all, and pnpm 11 and newer no
- * `npm_config_registry`. inup goes by those where the package manager would ask the public registry. In
- * a project that its workspace does not list, `pnpm install` of version 9 and 10 does nothing, so
- * there it is what `pnpm add` and `pnpm update` did.
+ * a name to a registry without knowing that it is the right one, inup asks nobody and says why. Three
+ * things are not from them: Yarn 2 and newer read no `.npmrc` at all, pnpm 11 and newer no
+ * `npm_config_registry`, and Bun no global `npmrc`. inup goes by those where the package manager would
+ * ask the public registry. In a project that its workspace does not list, `pnpm install` of version 9
+ * and 10 does nothing, so there it is what `pnpm add` and `pnpm update` did.
  */
 
 const COMPANY = 'https://npm.company.example/'

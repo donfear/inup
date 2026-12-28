@@ -34,12 +34,14 @@ Yes. inup asks the registry that your package manager would ask, for each scope 
 | pnpm | `registries` and `registry` in `pnpm-workspace.yaml`, then `.npmrc` | `npm_config_registry` |
 | Yarn 2 and newer | `.yarnrc.yml` in the project, in all folders above it and in your home directory | `YARN_NPM_REGISTRY_SERVER` |
 | Yarn 1 | `.npmrc`, then `.yarnrc` | `npm_config_registry`, `YARN_REGISTRY` |
-| Bun 1.4 and newer | `bunfig.toml`, then `.bunfig.toml` in `$XDG_CONFIG_HOME` or your home directory, then `.npmrc` | `BUN_CONFIG_REGISTRY`, `npm_config_registry` |
+| Bun 1.4 and newer | `bunfig.toml`, then `.bunfig.toml`, then `.npmrc` | `BUN_CONFIG_REGISTRY`, `npm_config_registry` |
 | Bun before 1.4 | `.npmrc`, then `bunfig.toml` and `.bunfig.toml` | the same |
 
-A registry for the scope of a package beats a default one, wherever the two are set. A variable beats the default registry of the files.
+A registry for the scope of a package beats a default one, also when that is in a file that comes first. There is one exception: with `registries` in `pnpm-workspace.yaml`, pnpm 10 forgets all registries in `.npmrc` files. A variable beats the default registry of the files.
 
-inup also uses two things that the package manager ignores: every `.npmrc` with Yarn 2 and newer, and `npm_config_registry` with pnpm 11 and newer. They count only where nothing else names a registry for the package, because its name would go to the public one otherwise.
+With Bun, your own `.bunfig.toml` and `.npmrc` are the ones in `$XDG_CONFIG_HOME` if that is set. Bun 1.4 and newer go back to the `.npmrc` in your home directory if there is none, and 1.4.4 and newer first look for the one that `npm_config_userconfig` names.
+
+inup also uses three things that the package manager ignores: every `.npmrc` with Yarn 2 and newer, `npm_config_registry` with pnpm 11 and newer, and with Bun the global `npmrc` and an `.npmrc` in your home directory that it passes over. They count only where nothing else names a registry for the package, because its name would go to the public one otherwise.
 
 Variables in the files are filled in where the package manager does that: `${NAME}` in `.npmrc` and `.yarnrc.yml`, `"$NAME"` in `bunfig.toml`.
 
@@ -49,7 +51,9 @@ inup reads the version of the package manager from `packageManager` in package.j
 
 ### Which credentials are sent where?
 
-A token is only ever sent to the registry it is written for: `//host/path/:_authToken` in an `.npmrc` (or `username`/`_password`, or the older `_auth`), `npmAuthToken` or `npmAuthIdent` beside `npmRegistryServer` in a `.yarnrc.yml` or below its address in `npmRegistries`, and `token` or `username` and `password` beside `url` in a `bunfig.toml`. `YARN_NPM_AUTH_TOKEN` and `BUN_CONFIG_TOKEN` go to the default registry.
+A token is only ever sent to the registry it is written for: `//host/path/:_authToken` in an `.npmrc` (or `username`/`_password`, or the older `_auth`), `npmAuthToken` or `npmAuthIdent` beside `npmRegistryServer` in a `.yarnrc.yml` or below its address in `npmRegistries`, and `token` or `username` and `password` beside `url` in a `bunfig.toml`. `YARN_NPM_AUTH_TOKEN` for Yarn, and `BUN_CONFIG_TOKEN` or `NPM_CONFIG_TOKEN` for Bun, go to the default registry, whichever file names that, as they do in Yarn and Bun.
+
+An `_auth` that stands alone in an `.npmrc` has no address. It goes to the default registry that its own file names, or another file of yours that comes after it, and to registry.npmjs.org if none does. It never goes to a registry that only the project or a variable names. If yours is for such a registry, write it with the address: `//npm.example.com/:_auth=…`.
 
 inup is stricter than Yarn with a token that stands alone, as `yarn npm login --scope acme` writes it into your own `.yarnrc.yml`. Yarn sends it to whatever registry the project names for that scope. inup doesn't, so that a project can't collect your tokens. If the registry refuses access for that reason, write the token for its address:
 
@@ -61,7 +65,7 @@ npmRegistries:
 
 ### Who learns the names of my private packages?
 
-A package is looked up, and checked for security advisories, only on the registry that your config names for it. If it names one that inup can't use, for example `@acme:registry=${ACME_REGISTRY}` while that variable isn't set, or if one of the files can't be read, inup doesn't look those packages up. A warning names the file and the reason. It never tries the public registry instead.
+A package is looked up, and checked for security advisories, only on the registry that your config names for it. If it names one that inup can't use, for example `@acme:registry=${ACME_REGISTRY}` while that variable isn't set, or if one of the files can't be read or has a list where the address belongs, inup doesn't look those packages up. A warning names the file and the reason. It never tries the public registry instead.
 
 If nothing names a registry for a package, it is looked up on registry.npmjs.org. So the name of a private package can still get there in these cases:
 
