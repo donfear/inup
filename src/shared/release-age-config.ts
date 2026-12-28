@@ -156,7 +156,7 @@ export function readPackageManagerReleaseAge(
   pm: PackageManager,
   startDir: string | null
 ): PackageManagerReleaseAge | null {
-  return readReleaseAge(READERS[pm], startDir, { warn: printWarning })
+  return readReleaseAge(READERS[pm], startDir && installDir(startDir), { warn: printWarning })
 }
 
 /** The first version of Yarn that holds back what is younger than a day unless told otherwise. */

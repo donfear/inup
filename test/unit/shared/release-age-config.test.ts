@@ -446,6 +446,33 @@ describe('readPackageManagerReleaseAge', () => {
     expect(read('npm')).toMatchObject({ minutes: 10080, source: '~/.npmrc' })
     expect(warn).toHaveBeenCalledTimes(1)
   })
+
+  describe('in a member of a workspace', () => {
+    // inup installs at the root, where no package manager looks at a member's file. npm and Bun
+    // ignore it in the member as well.
+    it.each([
+      ['npm', '.npmrc', 'min-release-age=2\n', 'min-release-age=0\n'],
+      ['yarn', '.yarnrc.yml', 'npmMinimalAgeGate: 2d\n', 'npmMinimalAgeGate: 0\n'],
+      [
+        'bun',
+        'bunfig.toml',
+        '[install]\nminimumReleaseAge = "2d"\n',
+        '[install]\nminimumReleaseAge = 0\n',
+      ],
+    ] as const)("reads the root's %s config, not the member's", (pm, file, two, zero) => {
+      write('repo/package.json', '{ "workspaces": ["packages/*"] }')
+      write(`repo/${file}`, two)
+      write(`repo/packages/a/${file}`, zero)
+      expect(read(pm, 'repo/packages/a')).toMatchObject({ minutes: 2880, source: file })
+    })
+
+    it("reads the project's own file when the workspace file above can't be read", () => {
+      write('repo/package.json', '{ "workspaces": [')
+      write('repo/packages/a/.npmrc', 'min-release-age=2\n')
+      expect(read('npm', 'repo/packages/a')).toMatchObject({ minutes: 2880 })
+      expect(warn).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('readInstallReleaseAge', () => {
