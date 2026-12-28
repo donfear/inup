@@ -11,7 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - `--apply --json` says what it wrote: each upgraded entry has the new specifier in `applied`, and `summary.applied` counts them. Before, only a second run could tell.
 - The `--json` report lists every `package.json` it couldn't read, with the reason, in `unreadable`.
-- `inup --agent` prints a report made for AI agents: one line per package however many files declare it, vulnerable ones first, with the commands to run next. In a monorepo with 1,400 outdated entries it is 50 times shorter than `--json`. With `--apply` it says what was written and what is left.
+- `inup --agent` prints a report made for AI agents: one line per package however many files declare it, vulnerable ones first, with the commands to run next. In a monorepo with 1,400 outdated entries it is 50 times shorter than `--json`. With `--apply` it says what was written and what is left. Text written by packages is quoted, so it can't pass for the report's own, and the suggested commands leave out names that a shell could run.
 - Each `--json` entry has the version in `node_modules` in `installed`. A vulnerable range often has a safe version installed, and `--agent` says so.
 - A skill that teaches coding agents to update dependencies with inup: `npx skills add donfear/inup`, or `/plugin install inup --marketplace donfear/inup` in Claude Code. ([guide](docs/guide/agents.md))
 - `inup vite react --agent --changelog` (or `--json`) adds the release notes of every version between the one you declare and the latest, breaking releases first.
@@ -24,7 +24,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - `ignoreMajor` holds back a new `0.y` (or `0.0.z`) for exact versions, `>=` and `~0.0.z` too, not only for `^`.
-
+- An update is called major only when it breaks something by its version number. `~1.2.3` to 1.9.0, which is outside of the range but breaks nothing, is now "outside its range".
+- With `--verify`, an upgrade that can't be installed is reported as that, with `installFailed: true` in the `--json` report and a list of its own in the GitHub Action's pull request. It used to be blamed on the verify command, which never ran with it.
+- A package that asks for a Node.js version in words, not as a version range, no longer has those words shown as a requirement.
 - Release notes are found when a changelog heads 9.0.0 with `## 9.0`, as lru-cache does.
 - The picker opens the right page for packages whose repository is an SSH or `git://` address. It used to open `https://github.com/ssh://git@github.com/…`.
 - Release notes of a package in a monorepo come from its own releases and its own changelog. The picker could show the notes another package in the repo published under the same version number.
@@ -40,7 +42,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - The picker draws each update at once. Closing the timings box (`!`) could leave a garbled header, boxes had patches in the wrong background color, and the last column of the list could go missing in xterm and Terminal.app.
 - Emoji in descriptions and release notes no longer push the border out or scroll the screen in terminals that show them wider, such as the one in VS Code.
 - In a narrow terminal the picker's status line gives up its key hint before the number of selected packages, failed lookups or the audit result.
-- Text from security advisories can't send escape codes to your terminal, and package text can't switch the direction in which a line is shown.
+- Text from security advisories can't send escape codes to your terminal or hide a comment from you, and package text can't switch the direction in which a line is shown.
 - Upgrading a dependency changes only its version in `package.json`. inup used to write the whole file out again, which put `"workspaces": ["packages/*"]` on three lines, moved keys that look like numbers to the front, and turned `1.0` into `1`.
 - A dependency removed from `package.json` while inup runs is reported as skipped. inup used to add it back.
 - Upgrading a pnpm catalog entry changes only that version in `pnpm-workspace.yaml`. inup used to write the whole file out again, so one upgrade could re-indent every line, re-wrap long lists and turn CRLF line endings into LF.

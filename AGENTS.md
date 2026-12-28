@@ -45,7 +45,8 @@ A feature is used through its `index.ts`, and only by the features listed in
 - **Exit codes**: 0 done, 1 updates exist (`--check`), 2 error.
 - **Text from the registry or GitHub is untrusted.** Strip control characters before printing it
   (`stripControlCharacters`), and what a person would not see before giving it to an agent
-  (`visibleText`).
+  (`visibleText`). The `--agent` report prints nothing that didn't go through `quoted`, and no name in
+  a command that `shellArgument` refuses.
 - **Published contracts**: `config-schema.json`, `report-schema.json` and the skill in
   `skills/inup`. Change them together with the code and `docs/guide`: tests compare them.
 - **Tests first**, and see them fail. Besides unit tests, cover a feature through `runCli` in
