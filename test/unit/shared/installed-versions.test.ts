@@ -16,6 +16,7 @@ describe('InstalledVersions', () => {
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'inup-installed-'))
+    writeFileSync(join(root, 'package.json'), '{"workspaces":["packages/*"]}')
   })
   afterEach(() => rmSync(root, { recursive: true, force: true }))
 
@@ -48,6 +49,20 @@ describe('InstalledVersions', () => {
     install('node_modules/next', { version: '5.0.0-beta.2' })
     expect(find('next', 'packages/a/package.json', '>=4.0.0')).toBe('5.0.0-beta.2')
     expect(find('next', 'packages/a/package.json', '^4.0.0')).toBeUndefined()
+  })
+
+  it('takes no copy from outside of the project', () => {
+    install('node_modules/zod', { version: '3.0.0' })
+    // Two folders below somebody's node_modules, neither of which was ever installed.
+    writeFileSync(join(root, 'package.json'), '{"name":"downloads"}')
+    expect(find('zod', 'one/package.json')).toBeUndefined()
+    expect(find('zod', 'one/two/package.json')).toBeUndefined()
+
+    mkdirSync(join(root, 'one/packages/a'), { recursive: true })
+    writeFileSync(join(root, 'one/pnpm-workspace.yaml'), 'packages: [packages/*]\n')
+    expect(find('zod', 'one/packages/a/package.json')).toBeUndefined()
+    install('one/node_modules/zod', { version: '3.1.0' })
+    expect(find('zod', 'one/packages/a/package.json')).toBe('3.1.0')
   })
 
   it('has one version for several manifests only when each of them has it', () => {
