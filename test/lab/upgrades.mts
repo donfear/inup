@@ -6,7 +6,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, posix, relative } from 'node:path'
 import semver from 'semver'
 import { LabApp } from './app.mts'
 import type { Finding } from './checks.mts'
@@ -84,7 +84,7 @@ const SECTIONS: DependencyType[] = [
   'optionalDependencies',
 ]
 const isMember = ({ dir }: Manifest) => dir.startsWith('packages/')
-const pathOf = ({ dir }: Manifest) => join(dir, 'package.json')
+const pathOf = ({ dir }: Manifest) => posix.join(dir, 'package.json')
 const catalogOf = (spec: string) => (spec === 'catalog:' ? 'default' : spec.slice(8))
 const matches = (name: string, patterns: string[] = []) =>
   patterns.some((one) => (one.endsWith('/*') ? name.startsWith(one.slice(0, -1)) : name === one))
@@ -192,7 +192,7 @@ export function render(one: UpgradeCase, changes: Change[] = []): Record<string,
     if (layout === 'crlf') text = text.replaceAll('\n', '\r\n')
     if (layout === 'bom') text = `\ufeff${text}`
     files[file] = text
-    if (manifest.own) files[join(manifest.dir, MANAGERS[manifest.own].lock)] = 'lockfile\n'
+    if (manifest.own) files[posix.join(manifest.dir, MANAGERS[manifest.own].lock)] = 'lockfile\n'
   }
   files[MANAGERS[one.manager].lock] = 'lockfile\n'
 
@@ -348,7 +348,7 @@ export async function runUpgrade(
     for (const { dir, linked } of one.manifests) {
       if (!linked) continue
       mkdirSync(join(outside, dir), { recursive: true })
-      writeFileSync(join(outside, dir, 'package.json'), files[join(dir, 'package.json')])
+      writeFileSync(join(outside, dir, 'package.json'), files[posix.join(dir, 'package.json')])
       symlinkSync(join(outside, dir), join(app.directory, dir))
     }
     const all = () => ({

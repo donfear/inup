@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { publish } from '../../lab/evidence.mts'
 
-describe('publish', () => {
+// The lab does not run on Windows, where the address of this remote would be a path with backslashes.
+describe.skipIf(process.platform === 'win32')('publish', () => {
   let root: string
   const git = (directory: string, ...args: string[]) =>
     execFileSync('git', args, { cwd: join(root, directory), encoding: 'utf8' }).trim()
