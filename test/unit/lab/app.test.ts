@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -90,15 +90,6 @@ describe.skipIf(why)(`the lab${why && `, skipped: ${why}`}`, () => {
     expect(() => process.kill(Number(pid), 0)).toThrow('ESRCH')
   })
 
-  it.each([
-    [['fuzz', '--seeds', 'abc'], '--seeds takes a whole number from 1 up, not "abc"'],
-    [['upgrades', '--jobs', '0'], '--jobs takes a whole number from 1 up, not "0"'],
-  ])('refuses %j instead of running nothing', (args, message) => {
-    const { status, stderr } = spawnSync(process.execPath, [LAB, ...args], { encoding: 'utf8' })
-    expect(stderr.trim()).toBe(message)
-    expect(status).toBe(2)
-  })
-
   it('closes everything that is open at once, and starts nothing after that', async () => {
     const apps = await Promise.all([1, 2].map(() => LabApp.prepare({ preset: 'current' })))
     await closeAll()
@@ -107,9 +98,20 @@ describe.skipIf(why)(`the lab${why && `, skipped: ${why}`}`, () => {
   })
 })
 
-it.skipIf(process.platform === 'win32')('says at once that it needs python3', () => {
-  const options = { encoding: 'utf8', env: { PATH: '/nowhere' } } as const
-  const { status, stderr } = spawnSync(process.execPath, [LAB, 'keys'], options)
-  expect(stderr.trim()).toBe('the lab needs python3 in the PATH, 3.9 or newer')
-  expect(status).toBe(2)
+it.skipIf(process.platform === 'win32')('refuses at once what can not work', async () => {
+  const refused = (args: string[], PATH = process.env.PATH) =>
+    new Promise((resolve) => {
+      execFile(process.execPath, [LAB, ...args], { env: { PATH } }, (error, _, stderr) =>
+        resolve([error?.code, stderr.trim()])
+      )
+    })
+  const [python, seeds, jobs] = await Promise.all([
+    refused(['keys'], '/nowhere'),
+    refused(['fuzz', '--seeds', 'abc']),
+    refused(['upgrades', '--jobs', '0']),
+  ])
+  expect(python).toEqual([2, 'the lab needs python3 in the PATH, 3.9 or newer'])
+  if (why) return // Then that is all it ever says.
+  expect(seeds).toEqual([2, '--seeds takes a whole number from 1 up, not "abc"'])
+  expect(jobs).toEqual([2, '--jobs takes a whole number from 1 up, not "0"'])
 })

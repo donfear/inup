@@ -9,6 +9,9 @@ import { LabTerminal, noTerminal } from '../../lab/terminal.mts'
 import { drawFrame, type Frame, mirror, SOCKET_NAME } from '../../lab/watch.mts'
 
 const LAB = fileURLToPath(new URL('../../lab/cli.mts', import.meta.url))
+// `pnpm lab watch` without the rest of the lab, which takes four times as long to start.
+const WATCH = `import(${JSON.stringify(new URL('../../lab/watch.mts', import.meta.url).href)}).then(
+  ({ watch }) => watch(0))`
 
 const plain = { fg: null, bg: null, bold: false, dim: false, inverse: false }
 const frame = (over: Partial<Frame> = {}): Frame => ({
@@ -104,7 +107,7 @@ describe.skipIf(why)(`pnpm lab watch${why && `, skipped: ${why}`}`, () => {
     return terminal
   }
 
-  const viewer = (...flags: string[]) => start([LAB, 'watch', ...flags], 60, 12)
+  const viewer = (...args: string[]) => start(args.length > 0 ? args : ['-e', WATCH], 60, 12)
 
   /** A program that shows its name and the keys it gets, mirrored to the viewer. */
   function program(name: string): LabTerminal {
@@ -164,7 +167,7 @@ describe.skipIf(why)(`pnpm lab watch${why && `, skipped: ${why}`}`, () => {
   })
 
   it('slows the keys down to the pace of a person, and back when it is closed', async () => {
-    const window = viewer('--pace', '400')
+    const window = viewer(LAB, 'watch', '--pace', '400')
     await shows(window, 'waiting for')
     const app = program('one')
     await shows(window, 'I am one')
@@ -192,7 +195,7 @@ describe.skipIf(why)(`pnpm lab watch${why && `, skipped: ${why}`}`, () => {
     await shows(killed, 'waiting for')
     await killed.close()
     await shows(viewer(), 'waiting for')
-    const third = viewer()
+    const third = viewer(LAB, 'watch')
     expect(await third.exited).toMatchObject({ exitCode: 2 })
     expect(third.transcript()).toContain('already open')
   })
