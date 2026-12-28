@@ -98,6 +98,15 @@ describe('InstalledVersions', () => {
     }
   })
 
+  it('takes no copy from above a project that a workspace beside it lists by a link', () => {
+    install('node_modules/zod', { version: '3.0.0' })
+    install('shared/a', { name: 'a' })
+    install('site', { workspaces: ['libs/*'] })
+    mkdirSync(join(root, 'site/libs'))
+    symlinkSync(join(root, 'shared/a'), join(root, 'site/libs/a'), 'junction')
+    expect(find('zod', 'shared/a/package.json')).toBeUndefined()
+  })
+
   it('goes up to the outermost of the workspaces that have the project', () => {
     writeFileSync(join(root, 'package.json'), '{"workspaces":["packages/**"]}')
     writeFileSync(join(root, 'package-lock.json'), '{}')

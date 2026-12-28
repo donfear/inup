@@ -651,20 +651,27 @@ describe('InstallPlaces', () => {
   })
 
   it('has the reason when a project is installed nowhere, not when it is only in some places', () => {
-    write('package.json', members('packages/*', '!packages/old'))
-    write('yarn.lock', YARN_1)
-    write('packages/old/yarn.lock', YARN_1)
-    write('packages/old/package.json')
+    write('package.json', members('packages/*'))
+    write('yarn.lock', YARN_4)
     write('templates/a/package.json')
-    write('site/yarn.lock', YARN_4)
-    write('site/package.json')
-    write('site/tools/x/package.json')
-    write('site/tools/x/node_modules/left/package.json')
+    // A workspace that Yarn refuses to install, and another one with a link to its member.
+    write('tools/x/package.json', members('apps/*'))
+    write('tools/x/node_modules/left/package.json')
+    for (const name of ['a', 'b']) write(`tools/x/apps/${name}/package.json`)
+    write('site/pnpm-workspace.yaml', yaml('libs/*'))
+    write('site/pnpm-lock.yaml')
+    link('tools/x/apps/b', 'site/libs/b')
 
-    const why = (project: string) => places().whyNotInstalled(join(root, project))
-    expect(why('packages/old')).toBeUndefined()
+    const asked = places()
+    const why = (project: string) => asked.whyNotInstalled(join(root, project))
+    expect(why('packages/a')).toBeUndefined()
     expect(why('templates/a')).toBe(NEVER)
-    expect(why('site/tools/x')).toBe('refusedByYarn')
+    expect(why('tools/x/apps/a')).toBe('refusedByYarn')
+    expect(asked.of(join(root, 'tools/x/apps/b'))).toMatchObject([
+      { skipped: 'refusedByYarn' },
+      { dir: join(root, 'site') },
+    ])
+    expect(why('tools/x/apps/b')).toBeUndefined()
   })
 
   describe('a project that Yarn takes for a part of the one above it', () => {
