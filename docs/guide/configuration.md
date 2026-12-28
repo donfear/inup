@@ -121,7 +121,7 @@ Available for macOS, Linux (glibc and musl) and Windows, on x64 and arm64. Where
 
 ### `verify`
 
-A command your upgrades must keep passing, usually your tests. After you upgrade, in the picker or with `--apply`, inup runs it in the directory inup runs in. If it fails, inup puts back every file the upgrade wrote (`package.json`, `pnpm-workspace.yaml` and the lockfile), installs again, and retries one package at a time, keeping each upgrade the command passes with and reverting the rest. A package declared in several workspaces is kept or reverted everywhere at once.
+A command your upgrades must keep passing, usually your tests. After you upgrade, in the picker or with `--apply`, inup runs it in the directory inup runs in. If it fails, inup puts back every file the upgrade wrote (`package.json`, `pnpm-workspace.yaml` and the lockfiles), installs again, and retries one package at a time, keeping each upgrade the command passes with and reverting the rest. A package declared in several workspaces is kept or reverted everywhere at once.
 
 ```json
 {

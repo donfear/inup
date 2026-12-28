@@ -30,6 +30,7 @@ Registries set outside `.npmrc` (`.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.t
 
 - The `.npmrc` of a workspace member no longer counts when inup is started there, because npm, Bun and pnpm 11 and newer ignore it as well. A warning says so when it names a registry or a token: move those lines to the `.npmrc` in the workspace root. With pnpm 10 and older and with Yarn 1, which do read it, it still counts.
 - When versions of your package manager would ask different registries for a package, and inup can't tell which version you use, it doesn't look that package up. That can happen with pnpm and Yarn, in a workspace member with an `.npmrc` of its own and, with pnpm, in a project that lies in a workspace without being listed there. A warning names the files: write `"packageManager": "pnpm@12.21.0"`, or whichever you use, into package.json.
+- A project that lies in the folder of a workspace without being listed as a member, such as `examples/demo`, is installed in its own folder, with `--apply` and in the picker. Before, inup changed its `package.json` but installed only the workspace, so its lockfile stayed out of date. If it has no lockfile yet, the install creates one: `exclude` such folders in the config file if you don't want that.
 
 ### Fixed
 
@@ -56,6 +57,13 @@ Registries set outside `.npmrc` (`.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.t
 - A catalog entry removed from `pnpm-workspace.yaml` while inup runs is reported as skipped and no longer counted as upgraded.
 - A registry that stops in the middle of an answer no longer leaves inup loading forever. After 30 seconds without a byte the package is asked for again, and the security audit gives up after 10 seconds without an answer, or 30 when an answer has begun.
 - A registry that asks to be left alone for an hour no longer keeps inup waiting that long. It waits for up to two minutes; when the registry asks for more, the package is reported as failed at once.
+- Each project is installed with its own package manager: the one that `packageManager` in its package.json names, else the one its lockfile belongs to. Before, `npm install` ran in a Yarn, pnpm or Bun project below an npm one, left its lockfile out of date and added a `package-lock.json`. `--package-manager` still decides for all.
+- With pnpm 9 and 10, a project that the workspace around it doesn't list is installed, with `--ignore-workspace`. These versions take `pnpm install` there for an install of the workspace. The patches of the workspace no longer hold a package back in such a project either.
+- With Yarn 2 and newer, a project that no workspace lists and that has no `yarn.lock` can't be installed. inup says so and what to do, and installs the rest.
+- inup no longer follows links out of the folder it scans. Before, `--apply` upgraded and installed the linked project, such as a checkout next to yours. A line on stderr names those links. Links that stay inside still work, and a linked `package.json` counts once.
+- When `--verify` puts an upgrade back, it puts back the lockfile of every project, whichever package manager it belongs to. A `bun.lockb` came back damaged before, and a lockfile that the upgrade had created stayed.
+- A repository with a `pnpm-workspace.yaml` and no lockfile is installed with pnpm, not npm. `npm-shrinkwrap.json` counts as a lockfile of npm.
+- Started in a workspace member with a lockfile left in it, inup uses the package manager of the workspace and installs at its root.
 
 ## [1.9.1] - 2026-11-14
 

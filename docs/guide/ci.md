@@ -40,7 +40,13 @@ With `--verify "npm test"`, or [`verify`](configuration.md#verify) in the config
 
 It honors [the config file](configuration.md) exactly as the report does — a package the config excludes is never written. With `--apply --json`, the install output goes to stderr so stdout stays pure JSON.
 
-The install runs once in each project that changed: in its workspace root, or in the project's own directory when it isn't part of a workspace. If an install fails or the package manager isn't installed, `--apply` exits `2` and names each directory with the command to run there. The version bumps stay written.
+The install runs once in each project that changed, with [that project's package manager](faq.md#how-does-inup-know-which-package-manager-to-use):
+
+- A member of a workspace is installed at the workspace root. A lockfile left in the member's own folder changes nothing.
+- A project that no workspace lists is installed in its own folder, also when it lies inside a workspace, such as `examples/demo`. If it has no lockfile yet, the install creates one. To leave such projects alone, add them to [`exclude`](configuration.md#exclude).
+- Yarn 2 and newer refuse to install a project inside another one unless it has a `yarn.lock` of its own. inup writes the new versions, skips the install and says so.
+
+If an install fails or the package manager isn't installed, `--apply` exits `2` and names each directory with the command to run there. The version bumps stay written.
 
 ## pnpm catalogs work in every mode
 
