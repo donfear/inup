@@ -12,7 +12,6 @@ import {
   readPackageJson,
 } from '../../shared/fs'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
-import { PackageManagerDetector } from '../../shared/package-manager'
 import { comparePackageNames } from '../../shared/package-names'
 import { isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
 import { PnpmPatches } from '../../shared/pnpm-patches'
@@ -101,14 +100,8 @@ export class PackageDetector {
   constructor(options?: UpgradeOptions) {
     this.cwd = options?.cwd || process.cwd()
     // Registry lookups for this run (fetches, the audit, changelogs, the native core download)
-    // read the scanned project's .npmrc, and its workspace root's, as npm would when run from there.
-    useNpmConfigFrom(
-      this.cwd,
-      PackageManagerDetector.findWorkspaceRoot(
-        this.cwd,
-        PackageManagerDetector.detectQuietly(this.cwd)
-      )
-    )
+    // read the npm config of the scanned project, as its package manager would when run from there.
+    useNpmConfigFrom(this.cwd, options?.packageManager)
     this.excludePatterns = options?.excludePatterns || []
     this.scanDirs = options?.scanDirs || []
     this.ignorePackages = options?.ignorePackages || []

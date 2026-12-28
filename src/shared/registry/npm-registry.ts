@@ -398,6 +398,8 @@ async function fetchPackageFromRegistry(
   // Scoped packages may live on a different registry (with credentials) than
   // unscoped ones — resolved from the npm config chain, memoized per scope.
   const target = registryTargetFor(packageName)
+  // Nobody knows where this package lives, so nobody is asked. npmConfigIssues() says why.
+  if (!target) return { latestVersion: 'unknown', allVersions: [] }
   const path = encodeRegistryPath(packageName, target.pathPrefix)
   const outcome = await fetchFromRegistryWithRetries(
     target,

@@ -26,7 +26,19 @@ It auto-detects from your lockfile (`package-lock.json`, `yarn.lock`, `pnpm-lock
 
 ## Do private registries and `.npmrc` work?
 
-Yes. inup resolves registries and credentials with npm's own model, reading the `.npmrc` of the project it scans (the `--dir` one when given), of the workspace it belongs to, and your user and global ones: scoped registries (`@scope:registry=…`) and credentials (`_authToken`, `username`/`_password`, legacy `_auth`), with `${ENV_VAR}` values expanded. A token is only ever sent to the registry its config binds it to, and an `_auth` without a registry only to the default registry of the file it is in. A value with a variable that isn't set is skipped. Security advisories are checked on the registry that serves each package too, so a private package's name never goes to the public registry. No extra setup — if npm can install it, inup can read it.
+Yes. inup reads the `.npmrc` files that your package manager reads: the one of the project it scans (the `--dir` one when given), your own, and the global one. It understands scoped registries (`@scope:registry=…`) and credentials (`_authToken`, `username`/`_password`, legacy `_auth`), with `${ENV_VAR}` values filled in. A token is only ever sent to the registry its config binds it to, and an `_auth` without a registry only to the default registry of the file it is in.
+
+In a package of a workspace, the `.npmrc` in the workspace root counts, and not the package's own, as in npm, Bun and pnpm 11 and newer. pnpm 10 and older and Yarn 1 read the package's own as well, so there it counts, too.
+
+### Who learns the names of my private packages?
+
+A package is looked up, and checked for security advisories, only on the registry that your `.npmrc` files name for it. If they name one that inup can't use, for example `@acme:registry=${ACME_REGISTRY}` while that variable isn't set, or if one of the files can't be read, inup doesn't look those packages up. A warning names the file and the reason. It never tries the public registry instead.
+
+If no `.npmrc` names a registry for a package, it is looked up on registry.npmjs.org. So the name of a private package can still get there in these cases:
+
+- **Its registry is set somewhere else**: in `.yarnrc.yml` (the only file that Yarn 2 and newer look at), `.yarnrc`, `pnpm-workspace.yaml`, pnpm's own global config, a `pnpm_config_…` variable or `bunfig.toml`. inup doesn't read registries from those. Add a line `@acme:registry=https://…` to the `.npmrc` of the project or your own.
+- **Its registry is set in the `.npmrc` of a separate project below the folder where you start inup.** Only the config of the folder you start in counts. Start inup in that project, or name it with `--dir`.
+- **It is a package of the workspace itself that others depend on by version**, such as `"@acme/ui": "^1.0.0"`. inup looks that up like any other. Write `workspace:^1.0.0` where your package manager knows it, or set a registry for the scope.
 
 If a registry refuses access (401 or 403), inup prints one warning naming that registry and how many packages it refused, so an expired or missing token doesn't look like packages that don't exist. The warning goes to stderr, so `--json` output stays clean, and it never includes the token.
 

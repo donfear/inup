@@ -12,6 +12,49 @@ export function stripBom(text: string): string {
   return text.startsWith(BOM) ? text.slice(1) : text
 }
 
+/** A config file that is there and can't be used. `reason` never quotes the file: it may hold a token. */
+export class UnreadableFileError extends Error {
+  constructor(
+    readonly file: string,
+    readonly reason: string
+  ) {
+    super(`could not read ${file} (${reason})`)
+  }
+}
+
+/**
+ * The text of a config file that need not exist, or null when there is none. A folder of that name
+ * is none, too: npm, pnpm and Bun pass over it. Throws only `UnreadableFileError`.
+ */
+export function readOptionalText(file: string): string | null {
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (error) {
+    const code = String((error as NodeJS.ErrnoException).code)
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(code)) return null
+    throw new UnreadableFileError(file, code)
+  }
+  // UTF-16, which PowerShell's `>` writes, reads as text without a single setting in it.
+  if (text.includes('\0')) throw new UnreadableFileError(file, 'it is not UTF-8 text')
+  return stripBom(text)
+}
+
+/** `readOptionalText`, parsed. `format` names what the file should have been in the error. */
+export function readOptionalFile<T>(
+  file: string,
+  format: string,
+  parse: (text: string) => unknown
+): T | null {
+  const text = readOptionalText(file)
+  if (text === null) return null
+  try {
+    return parse(text) as T | null
+  } catch {
+    throw new UnreadableFileError(file, `it is not valid ${format}`)
+  }
+}
+
 export function readPackageJson(path: string): PackageJson {
   try {
     const content = readFileSync(path, 'utf-8')

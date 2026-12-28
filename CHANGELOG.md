@@ -9,10 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
-- Names of private packages no longer reach the public registry when an `.npmrc` uses a variable that isn't set. One such variable, often `${NPM_TOKEN}` on a developer's machine, made inup ignore the whole file, its `@scope:registry` lines included, and look those packages up on registry.npmjs.org. Now only the value with the variable is skipped.
-- Started in a package of a workspace, inup reads the `.npmrc` in the workspace root too. Before, it missed the registries set there and asked the public one.
+- One bad line in an `.npmrc` no longer sends the names of private packages to the public registry. A variable that isn't set (often `${NPM_TOKEN}` on a developer's machine), a `tokenHelper` with a variable, a token with broken quotes or a `cafile` that is a folder made inup ignore the whole file, its `@scope:registry` lines included, and look those packages up on registry.npmjs.org. So did a line like `cache=${CI_PROJECT_DIR}/.npm` when inup was started with `npm run` or `npx`. Now the rest of the file counts.
+- When your npm config names a registry that inup can't use, the packages it is for are not looked up, and a warning names the file and the reason. That is an address with a variable that isn't set, one that is empty, or one that is no web address, for `registry` as well as for `@scope:registry`. The same goes for a config file that can't be read. Before, inup asked the public registry.
+- Started in a package of a workspace, inup uses the `.npmrc` in the workspace root. Before, it missed the registries set there and asked the public one. As in npm, pnpm and Bun, that goes only for packages that the workspace lists as its members, not for every project in its folder.
 - An `_auth` without a registry is sent only to the default registry of the file it is in. Before, every registry without credentials of its own received it.
-- A `@scope:registry` that is not a usable address makes the lookups of that scope fail with a warning, instead of sending its package names to the public registry. An `.npmrc` that can't be read or parsed is named in a warning too.
+
+Registries set outside `.npmrc` (`.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.toml`) are still not read. [The guide](docs/guide/faq.md#do-private-registries-and-npmrc-work) says when a private name can still reach the public registry, and what to do about it.
+
+### Changed
+
+- The `.npmrc` of a workspace member no longer counts when inup is started there, because npm, Bun and pnpm 11 and newer ignore it as well. A warning says so when it names a registry or a token: move those lines to the `.npmrc` in the workspace root. With pnpm 10 and older and with Yarn 1, which do read it, it still counts. If the two files disagree and inup can't tell the version, it doesn't look the packages up until `packageManager` in package.json names it.
 
 ## [1.9.1] - 2026-11-14
 
