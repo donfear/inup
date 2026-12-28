@@ -150,7 +150,7 @@ Supply-chain cooldown, in **minutes** (matching pnpm's setting of the same name)
 | npm | `.npmrc` | `min-release-age` (days), `min-release-age-exclude` |
 | Bun | `bunfig.toml` | `[install]` `minimumReleaseAge` (seconds, or a duration such as `"3d"`), `minimumReleaseAgeExcludes` |
 
-inup reads the files up to the repository root, nearest first, then the one in your home directory (Yarn, npm and Bun), and only the one in your home directory with `-g`. The cooldown and the exclusions can be in different files, as they can for the package manager: each comes from the nearest file that has it, and Yarn adds up the exclusions of all files. A variable such as `${AGE}` or `${AGE:-1d}` in the value is filled in where the package manager does that. Scripted runs print where the cooldown came from, and the `--json` report has it in `cooldown.source`. To turn it off for inup alone, set this field to `0`.
+inup reads the files up to the repository root, nearest first, then the one in your home directory (Yarn, npm and Bun), and only the one in your home directory with `-g`. In a package of a workspace it starts at the workspace root: the install runs there, and npm and Bun ignore the package's own file anyway. The cooldown and the exclusions can be in different files, as they can for the package manager: each comes from the nearest file that has it, and Yarn adds up the exclusions of all files. A variable such as `${AGE}` or `${AGE:-1d}` in the value is filled in where the package manager does that. Scripted runs print where the cooldown came from, and the `--json` report has it in `cooldown.source`. To turn it off for inup alone, set this field to `0`.
 
 An exclusion never means more to inup than to the package manager, or inup would offer a version your install refuses. npm takes names and patterns but no versions, and Bun takes names and exact versions but no patterns, so inup skips the others there. A pattern that starts with a wildcard (`*-config`), or has one in the scope alone (`@my*`), is skipped for npm and Yarn, where `*` stops at the slash of a scoped name.
 
@@ -159,9 +159,14 @@ These are not read. If your cooldown is set in one of them, set this field too:
 - a default built into the package manager, such as the one day of newer pnpm and Yarn versions
 - environment variables such as `npm_config_min_release_age`, and Yarn's per-scope gates
 - pnpm's global `config.yaml`, and `minimum-release-age` in an `.npmrc` (pnpm 10)
+- npm's `before`, a date instead of an age
 - Bun's `$XDG_CONFIG_HOME/.bunfig.toml`, and the settings written as an inline table (`install = { … }`)
 
 **A security fix can be too young as well.** When the installed version has a known vulnerability and the version that fixes it is still held back, inup doesn't install the fix, but it doesn't call the project up to date either. The report, stderr with `--apply` and `--json`, the picker and the GitHub Action's PR body all name the version, how long it has to wait, and the line to add if you don't want to: `"name@version"` in `minimumReleaseAgeExclude`, or in the package manager's own list when the cooldown comes from there. `--check` exits `1` until the fix is in.
+
+If you set a cooldown here or with the flag and your package manager has one too, that one still holds the install. The line then names both lists, unless the version is old enough or already exempt for the package manager. This counts the day that Yarn 4.15.0 and newer have built in, where `packageManager` in `package.json` says the version of Yarn.
+
+**The installed version can be the fresh one.** When it came out within the cooldown, has a known vulnerability, and nothing newer fixes it, inup says so as well, and `--check` exits `1`: it may be a bad release that an older version is safe from. inup never calls an older version a fix, and doesn't go back to one by itself. This goes by the lowest version your range allows. A newer one that only `node_modules` has is named by `inup --agent`, not by the other reports.
 
 Unlike other tools' cooldowns, inup does not skip silently: a withheld version shows a `[HELD]` badge in the picker, appears in the `heldByCooldown` array of the `--json` report, and gets its own table in the GitHub Action's PR body.
 
@@ -174,7 +179,7 @@ Registries that don't expose publish times are unaffected — the policy acts on
 Packages exempt from `minimumReleaseAge` — typically your own first-party packages, which you want immediately. Same pattern syntax as `ignore`, and two more forms:
 
 - `"webpack@5.102.1"` or `"webpack@4.47.0 || 5.102.1"` exempts only those versions, for example a security fix you have checked and don't want to wait for. A range (`"webpack@^5.0.0"`) reaches a prerelease only if it names one.
-- `"!@myco/legacy"` takes a package back out of a pattern such as `"@myco/*"`.
+- `"!@myco/legacy"` takes a package back out of a pattern such as `"@myco/*"`. Write this here only, not in the list of your package manager: npm and Bun do nothing with it, pnpm refuses it for a scoped name, and in pnpm and Yarn a `"!name"` on its own exempts every *other* package.
 
 ## Environment variables
 

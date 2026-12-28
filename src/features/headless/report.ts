@@ -1,14 +1,15 @@
 import { countHeldPackages, packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
-import type { CooldownHold, PackageInfo } from '../../shared/types'
+import type { CooldownHold, HeldVersion, PackageInfo } from '../../shared/types'
 import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
 import {
   type AuditFailure,
   auditKey,
+  type CooldownNotice,
+  cooldownNotice,
   describeAdvisory,
-  describeHeldFixes,
+  describeCooldownNotices,
   type HeadlessVulnerability,
-  type HeldFixNotice,
   type KnownAdvisories,
   type VersionAdvisory,
 } from '../audit'
@@ -53,13 +54,9 @@ export interface HeadlessRunFindings {
   installed?: ReadonlyMap<PackageInfo, string | undefined>
 }
 
-/** The vulnerable packages whose fix the cooldown holds back. */
-export function heldFixNotices(vulnerabilities: VulnerabilityMap): HeldFixNotice[] {
-  const notices: HeldFixNotice[] = []
-  for (const [{ name, currentVersion }, { count, highestSeverity, heldFix }] of vulnerabilities) {
-    if (heldFix) notices.push({ name, current: currentVersion, count, highestSeverity, heldFix })
-  }
-  return notices
+/** The vulnerable packages that no upgrade fixes, but the user can do something about. */
+export function cooldownNotices(vulnerabilities: VulnerabilityMap): CooldownNotice[] {
+  return [...vulnerabilities].flatMap(([pkg, vulnerability]) => cooldownNotice(pkg, vulnerability))
 }
 
 /** The vulnerable packages with nothing to upgrade to, and what keeps the fix away. */
@@ -156,7 +153,11 @@ export function buildHeadlessReport(
       vulnerable: unknown ? null : vulnerabilities.size,
       heldFixes: unknown
         ? null
-        : new Set(heldFixNotices(vulnerabilities).map((notice) => notice.name)).size,
+        : new Set(
+            cooldownNotices(vulnerabilities)
+              .filter((notice) => notice.heldFix)
+              .map((notice) => notice.name)
+          ).size,
       // Unique names, like `failed`: packages whose advisory request failed.
       auditFailed: new Set(unaudited.map((pkg) => pkg.name)).size,
       // Unique packages, NOT array length: this is a risk count, and one package
@@ -198,6 +199,7 @@ export function buildHeadlessReport(
         reason,
         ...versions(pkg),
         ...(pkg.heldByCooldown ? { heldByCooldown: pkg.heldByCooldown } : {}),
+        ...(pkg.installedInCooldown ? { installedInCooldown: ageOf(pkg.installedInCooldown) } : {}),
         vulnerability,
       })
     ),
@@ -212,6 +214,11 @@ export function buildHeadlessReport(
     ...(cooldown ? { cooldown } : {}),
     ...(changelogs ? { changelogs } : {}),
   }
+}
+
+/** Without the version, which `current` has already. */
+function ageOf({ publishedAt, ageMinutes, eligibleInMinutes }: HeldVersion) {
+  return { publishedAt, ageMinutes, eligibleInMinutes }
 }
 
 /** The versions an entry names besides the declared one. */
@@ -235,17 +242,21 @@ export function renderPlainReport(
   { cooldown, auditFailures = [], unreadable = [], ignored = [] }: HeadlessRunFindings = {}
 ): string {
   const failed = failedLookupNames(all).length
-  const heldFixes = cooldown ? describeHeldFixes(heldFixNotices(vulnerabilities), cooldown) : []
+  const notices = cooldown
+    ? describeCooldownNotices(cooldownNotices(vulnerabilities), cooldown)
+    : []
   const blocks: string[][] = []
-  // A fix the cooldown holds back has a block of its own, and a held version that is none a marker.
-  const open = withoutUpdate(all, vulnerabilities).filter(
-    ({ vulnerability }) => !vulnerability.heldFix
-  )
+  const hasNotice = (pkg: PackageInfo) => {
+    const vulnerability = vulnerabilities.get(pkg)
+    return vulnerability !== undefined && cooldownNotice(pkg, vulnerability).length > 0
+  }
+  // Those with a notice are named there, and a held version that is no fix has a marker.
+  const open = withoutUpdate(all, vulnerabilities).filter(({ pkg }) => !hasNotice(pkg))
   const unfixed = open.filter(({ pkg }) => !pkg.heldByCooldown)
 
   if (outdated.length === 0) {
-    // "Up to date" would be a lie while the cooldown is holding a fix back, and cannot be known at
-    // all for a package whose registry lookup failed, or in a file that can't be read.
+    // "Up to date" would be a lie while there is a vulnerability to do something about, and cannot
+    // be known at all for a package whose registry lookup failed, or in a file that can't be read.
     const unknown = [
       ...(failed > 0 ? [`${failed} package(s) could not be checked`] : []),
       ...(unreadable.length > 0
@@ -254,7 +265,7 @@ export function renderPlainReport(
     ]
     if (unknown.length > 0) blocks.push([`No updates found, but ${unknown.join(' and ')}.`])
     else if (open.length > 0) blocks.push(['No updates found.'])
-    else if (heldFixes.length === 0) {
+    else if (notices.length === 0) {
       blocks.push(['All dependencies are up to date — no upgrades needed.'])
     }
   } else {
@@ -278,17 +289,17 @@ export function renderPlainReport(
   }
 
   const shown = new Set(outdated)
-  const held = packagesWithHolds(all).map((pkg): HeldEntry => {
-    const vulnerability = vulnerabilities.get(pkg)
-    // An outdated package has its marker above, and a fix that waits is in the block about it.
-    const elsewhere = shown.has(pkg) || vulnerability?.heldFix
-    return {
-      name: pkg.name,
-      hold: pkg.heldByCooldown,
-      unfixed: elsewhere ? undefined : vulnerability,
-    }
-  })
-  if (heldFixes.length > 0) blocks.push(heldFixes)
+  const held = packagesWithHolds(all)
+    .filter((pkg) => !hasNotice(pkg))
+    .map(
+      (pkg): HeldEntry => ({
+        name: pkg.name,
+        hold: pkg.heldByCooldown,
+        // An outdated package has its marker above.
+        unfixed: shown.has(pkg) ? undefined : vulnerabilities.get(pkg),
+      })
+    )
+  if (notices.length > 0) blocks.push(notices)
   if (unfixed.length > 0) blocks.push(unfixedLines(unfixed))
   if (held.length > 0) blocks.push(heldLines(held))
   const unaudited = new Set(auditFailures.flatMap(({ packages }) => packages.map((p) => p.name)))
@@ -325,7 +336,8 @@ interface HeldEntry {
 }
 
 /**
- * The cooldown recap: what was withheld, so a held version is never silently missing.
+ * The cooldown recap: what was withheld, so a held version is never silently missing. Packages with
+ * a notice are not in it: the notice names the version.
  *
  * Collapsed to one line per (package, held version). A workspace repo carries one entry per
  * location, and the hold is a property of the published package, not of where it is depended

@@ -1,7 +1,7 @@
 import { auditVersionFor } from './audit-version'
 import { type AuditFailure, type AuditPackageInput, auditKey } from './per-version-audit'
 import { worstFirst } from './severity'
-import { upgradeClears } from './upgrade-clears'
+import { isAffected } from './upgrade-clears'
 import {
   fetchVulnerabilities,
   type PackageVulnerabilities,
@@ -57,7 +57,7 @@ export class KnownAdvisories {
     const concrete = auditVersionFor(version)
     if (!known || !concrete || !known.versions.has(concrete)) return undefined
     return [...known.advisories.values()]
-      .filter((advisory) => !upgradeClears(concrete, advisory.vulnerable_versions))
+      .filter((advisory) => isAffected(concrete, advisory.vulnerable_versions))
       .sort(worstFirst)
   }
 

@@ -190,6 +190,7 @@ describe('FilterManager cooldown-held rows', () => {
       name,
       type: 'dependencies',
       heldOnly,
+      ...(heldOnly && { heldByCooldown: { version: '1.0.1' } }),
     }) as never
 
   it('hides held-only rows by default and reveals them on toggle', () => {

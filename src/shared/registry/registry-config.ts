@@ -1,8 +1,13 @@
 import { resolve } from 'node:path'
-import getAuthToken from 'registry-auth-token'
 import { NPM_REGISTRY_URL } from '../config'
 import type { PackageManager } from '../types'
-import { type NpmConfigSources, type NpmrcSource, npmrcSource, readNpmConfig } from './npmrc'
+import {
+  type NpmConfigSources,
+  type NpmrcOrder,
+  type NpmrcSource,
+  npmrcSource,
+  readNpmConfig,
+} from './npmrc'
 
 /**
  * Where to fetch a package's metadata from, resolved from the npm config of the project: the
@@ -71,7 +76,9 @@ function loadConfig(): NpmConfig {
 }
 
 function withIssues(sources: NpmConfigSources): NpmConfig {
-  const unreadable = sources.orders.flat().filter((source) => source.unreadable)
+  const unreadable = sources.orders
+    .flatMap((order) => order.sources)
+    .filter((source) => source.unreadable)
   const issues = new Set(unreadable.map(unreadableIssue))
   if (sources.ignored) {
     issues.add(`${sources.ignored} is ignored: in a workspace, only the .npmrc of the root counts`)
@@ -94,8 +101,8 @@ export function registryTargetFor(
 ): RegistryTarget | null {
   const scope = scopeOfPackage(packageName)
   if (npmrc) {
-    const orders = [[npmrcSource('the given settings', npmrc)]]
-    return resolveTarget(scope, withIssues({ packageManager: 'npm', orders }))
+    const sources = [npmrcSource('the given settings', npmrc)]
+    return resolveTarget(scope, withIssues({ orders: [{ sources }] }))
   }
   const cached = targetByScope.get(scope ?? '')
   if (cached !== undefined) return cached
@@ -104,7 +111,7 @@ export function registryTargetFor(
   return target
 }
 
-/** What a source order says about a scope: an address, or why there is none. */
+/** What one order of the sources says about a scope: an address, or why there is none. */
 type Registry =
   | { url: URL; key: string; source?: string; issue?: undefined }
   | { url?: undefined; issue: string }
@@ -119,9 +126,9 @@ const unreadableIssue = ({ name, unreadable }: NpmrcSource): string =>
 
 const unsetVariable = (name: string): string => `uses \${${name}}, which is not set`
 
-function registryIn(order: NpmrcSource[], scope: string | undefined): Registry {
+function registryIn(sources: NpmrcSource[], scope: string | undefined): Registry {
   for (const key of scope ? [`${scope}:registry`, 'registry'] : ['registry']) {
-    for (const source of order) {
+    for (const source of sources) {
       if (source.unreadable) return { issue: unreadableIssue(source) }
       const setting = source.settings.get(key)
       if (setting) {
@@ -156,22 +163,39 @@ function directoryUrl(address: string): URL {
 }
 
 /** The registry of a scope that all possible orders of the config agree on. */
-function agreedRegistry(scope: string | undefined, npmConfig: NpmConfig): Registry {
-  const [first, second] = npmConfig.orders.map((order) => registryIn(order, scope))
-  if (!first.url || !second) return first
-  if (!second.url || first.url.href === second.url.href) return second
-  const files = [first.source, second.source].filter(Boolean)
-  const which = files.length > 1 ? `which of ${files.join(' and ')}` : `whether ${files[0]}`
-  const key = [first.key, second.key].find((candidate) => candidate !== 'registry') ?? 'registry'
-  return {
-    issue: `${which} names the registry depends on the version of ${npmConfig.packageManager}, so ${packagesOf(key)} are not looked up. "packageManager" in package.json can say which version it is`,
+function agreedRegistry(scope: string | undefined, { orders }: NpmConfig): Registry {
+  const first = registryIn(orders[0].sources, scope)
+  if (!first.url) return first
+  for (const { sources, dependsOn, remedy } of orders.slice(1)) {
+    const other = registryIn(sources, scope)
+    if (!other.url) return other
+    if (other.url.href === first.url.href) continue
+    const files = [first.source, other.source].filter(Boolean)
+    const which = files.length > 1 ? `which of ${files.join(' and ')}` : `whether ${files[0]}`
+    const key = [first.key, other.key].find((candidate) => candidate !== 'registry') ?? 'registry'
+    const issue = `${which} names the registry depends on ${dependsOn}, so ${packagesOf(key)} are not looked up`
+    return { issue: remedy ? `${issue}. ${remedy}` : issue }
   }
+  return first
+}
+
+/**
+ * registry-auth-token brings @pnpm/npm-conf, which sets HOME to the user's folder as the system knows
+ * it, as soon as it is loaded. On Windows a HOME that the user chose can be another folder. npm looks
+ * for the .npmrc there, and so does every program that inup starts, so HOME stays as it was.
+ */
+function loadAuthToken(): typeof import('registry-auth-token') {
+  const { HOME } = process.env
+  const getAuthToken = require('registry-auth-token')
+  if (HOME === undefined) delete process.env.HOME
+  else process.env.HOME = HOME
+  return getAuthToken
 }
 
 /** The settings that registry-auth-token looks for credentials in. */
-function credentialsFor(registry: URL, orders: NpmrcSource[][]): NpmrcOverride {
+function credentialsFor(registry: URL, orders: NpmrcOrder[]): NpmrcOverride {
   const npmrc: NpmrcOverride = {}
-  for (const source of orders.flat().reverse()) {
+  for (const source of orders.flatMap((order) => order.sources).reverse()) {
     for (const [key, { value, missing }] of source.settings) {
       if (!key.startsWith('//')) continue
       // Half a credential is none: an anonymous request may still work.
@@ -183,10 +207,11 @@ function credentialsFor(registry: URL, orders: NpmrcSource[][]): NpmrcOverride {
   // An unscoped `_auth` belongs to the default registry as the file that has it knows it, not to
   // one that a more specific file chose. registry-auth-token would offer it to every registry it has
   // nothing better for, which hands the credential to whoever runs them.
-  const owner = orders[0].findIndex((source) => source.settings.has('_auth'))
+  const [{ sources }] = orders
+  const owner = sources.findIndex((source) => source.settings.has('_auth'))
   if (owner >= 0) {
-    const auth = orders[0][owner].settings.get('_auth')
-    const ownRegistry = registryIn(orders[0].slice(owner), undefined)
+    const auth = sources[owner].settings.get('_auth')
+    const ownRegistry = registryIn(sources.slice(owner), undefined)
     if (auth && !auth.missing && ownRegistry.url?.href === registry.href) npmrc._auth = auth.value
   }
   return npmrc
@@ -201,7 +226,7 @@ function resolveTarget(scope: string | undefined, npmConfig: NpmConfig): Registr
 
   let authHeader: string | undefined
   const npmrc = credentialsFor(url, npmConfig.orders)
-  const auth = getAuthToken(url.href, { recursive: true, npmrc })
+  const auth = loadAuthToken()(url.href, { recursive: true, npmrc })
   // registry-auth-token stringifies an unset ${ENV_VAR} reference into the
   // literal "undefined". Sending `Bearer undefined` guarantees a 401 where an
   // anonymous request might succeed, so treat it as no credentials.

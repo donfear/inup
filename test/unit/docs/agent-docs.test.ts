@@ -125,6 +125,35 @@ describe('the inup skill', () => {
     expect(skill.replace(/\n/g, ' ')).toContain('the installed 1.4.0 is not affected')
   })
 
+  it('says what to do about a vulnerable version from within the cooldown, as the report does', () => {
+    const fresh = {
+      version: '1.0.0',
+      publishedAt: '',
+      ageMinutes: 1,
+      eligibleInMinutes: 1,
+      count: 1,
+    }
+    const pkg = makePackageInfo({
+      isOutdated: false,
+      hasRangeUpdate: false,
+      hasMajorUpdate: false,
+      latestVersion: '1.0.0',
+      installedInCooldown: fresh,
+    })
+    const known = knownFor([pkg], new Map([[pkg, [makeAdvisory(1, '*')]]]))
+    const report = renderAgentReport(
+      buildHeadlessReport([pkg], [], summarizeVulnerabilities([pkg], known), {
+        known,
+        installed: new Map([[pkg, undefined]]),
+        cooldown: { minimumReleaseAge: 60, source: 'x', publishTimesAvailable: true },
+      }),
+      { root: '/repo', only: [], global: false, apply: false }
+    )
+    const words = 'version came out within the cooldown'
+    expect(report).toContain(words)
+    expect(skill.replace(/\s+/g, ' ')).toContain(words)
+  })
+
   it('is what the Claude Code marketplace file installs', () => {
     const { plugins } = JSON.parse(read('.claude-plugin/marketplace.json'))
     expect(plugins).toHaveLength(1)

@@ -5,15 +5,10 @@ import { isPackageName } from '../../shared/package-names'
 import { shellArgument } from '../../shared/shell-argument'
 import { longestBacktickRun } from '../../shared/untrusted-text'
 import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
-import { upgradeClears, type VersionAdvisory, worstFirst } from '../audit'
+import { isAffected, type VersionAdvisory, worstFirst } from '../audit'
 import type { ReleaseHistory } from '../changelog'
 import { quoted } from './quoted-report'
-import type {
-  HeadlessReport,
-  HeadlessReportEntry,
-  HeadlessVulnerableWithoutUpdate,
-  NoUpdateReason,
-} from './types'
+import type { HeadlessReport, HeadlessReportEntry, HeadlessVulnerableWithoutUpdate } from './types'
 
 /** How the run was started, for the parts of the report that say what to do next. */
 export interface AgentReportContext {
@@ -61,7 +56,8 @@ interface Row {
 }
 
 /** A package with an update, or one with a known vulnerability and none. */
-type Entry = HeadlessReportEntry & { reason?: NoUpdateReason }
+type Entry = HeadlessReportEntry &
+  Partial<Pick<HeadlessVulnerableWithoutUpdate, 'reason' | 'installedInCooldown'>>
 
 /** What a vulnerable package needs, in the order of the report. */
 const OUTLOOKS = {
@@ -150,8 +146,10 @@ function toRows(entries: Entry[]): Row[] {
     const peer = entry.type === 'peerDependencies'
     const breaks = beyond !== undefined && isBreakingUpgrade(declared, beyond)
     const holes = [declaredIsVulnerable, ...advisories.map(({ id }) => id)]
-    const held = [entry.reason, entry.vulnerability?.heldFix?.version]
-    const key = [entry.name, peer, compatible, beyond, breaks, ...holes, ...held].join()
+    const { reason, vulnerability, heldByCooldown, installedInCooldown } = entry
+    const held = [reason, vulnerability?.heldFix?.version, reason && heldByCooldown?.version]
+    const fresh = installedInCooldown?.publishedAt
+    const key = [entry.name, peer, compatible, beyond, breaks, ...holes, ...held, fresh].join()
     let row = rows.get(key)
     if (!row) {
       const { name } = entry
@@ -182,8 +180,8 @@ function openAdvisories(
   const written = applied === undefined ? undefined : known.get(toComparableVersion(applied) ?? '')
   const onDeclared =
     written ??
-    (vulnerability?.advisories ?? []).filter(
-      ({ vulnerableVersions }) => !upgradeClears(applied ?? current, vulnerableVersions)
+    (vulnerability?.advisories ?? []).filter(({ vulnerableVersions }) =>
+      isAffected(applied ?? current, vulnerableVersions)
     )
   const onInstalled = (installed && known.get(installed)) || []
   const more = onInstalled.filter(({ id }) => !onDeclared.some((advisory) => advisory.id === id))
@@ -293,20 +291,35 @@ function installedNote({ installed, known, declaredIsVulnerable }: Row): string 
   return isClear ? `, but the installed ${versions.join(', ')} is not affected` : ''
 }
 
-/** Why there is no update for a vulnerable package, as far as it isn't ignoreMajor. */
+/** Why there is no update for a vulnerable package, as far as it isn't ignoreMajor, and what is left. */
 function noFixFacts({ declared, advisories, entry }: Row): string[] {
-  const { heldFix } = entry.vulnerability ?? {}
-  if (heldFix) {
-    const { version, clears, eligibleInMinutes, takeEarly } = heldFix
+  const { reason, vulnerability, heldByCooldown, installedInCooldown } = entry
+  const left = (minutes: number) => (minutes > 0 ? ` (${formatAge(minutes)} left)` : '')
+  if (vulnerability?.heldFix) {
+    const { version, clears, eligibleInMinutes, takeEarly } = vulnerability.heldFix
     const all = advisories.length
-    const left = eligibleInMinutes > 0 ? ` (${formatAge(eligibleInMinutes)} left)` : ''
     return [
-      `${version} fixes ${clears < all ? `${clears} of them` : 'it'}, but the release-age cooldown holds it back${left}. To take it now: ${takeEarly}`,
+      `${version} fixes ${clears < all ? `${clears} of them` : 'it'}, but the release-age cooldown holds it back${left(eligibleInMinutes)}. To take it now: ${takeEarly}`,
     ]
   }
+  const facts = []
   const isNewest = [...declared].every((version) => !newer(entry.latest, version))
-  const isKnown = entry.reason !== 'notChecked' && !entry.heldByCooldown
-  return isNewest && isKnown ? ['there is no newer version'] : []
+  // One with an update has its held version in the section about the cooldown.
+  if (heldByCooldown && reason) {
+    const { version, eligibleInMinutes } = heldByCooldown
+    const verdict = reason === 'notChecked' ? 'was not checked' : 'does not fix it'
+    facts.push(
+      `${version} ${verdict} and is held back by the release-age cooldown${left(eligibleInMinutes)}`
+    )
+  } else if (isNewest && !heldByCooldown && reason !== 'notChecked') {
+    facts.push('there is no newer version')
+  }
+  if (installedInCooldown) {
+    facts.push(
+      `the declared version came out ${formatAge(installedInCooldown.ageMinutes)} ago, within the release-age cooldown, so it may be a bad release: consider an older one until there is a fix`
+    )
+  }
+  return facts
 }
 
 function vulnerabilityFact(advisories: VersionAdvisory[], detailed: boolean): string {
@@ -486,6 +499,11 @@ function nextSteps(
       '- Where no update fixes a vulnerability, read the advisory: it may not apply to how the package is used here. Replacing the package is for the user to decide.'
     )
   }
+  if (own.some(({ entry }) => entry.installedInCooldown && !entry.vulnerability?.heldFix)) {
+    steps.push(
+      '- Where a vulnerable version came out within the cooldown, tell the user first. inup never goes back to an older version, so whether to do that is for them to decide.'
+    )
+  }
   if (steps.some((step) => step.startsWith('- `inup'))) {
     const unsafe = new Set([
       ...args.leftOut,
@@ -536,17 +554,26 @@ function upgradedLines(entries: HeadlessReportEntry[]): string[] {
   })
 }
 
-function cooldownLines({ cooldown, heldByCooldown }: HeadlessReport): [string, string[]] {
+function cooldownLines({
+  cooldown,
+  heldByCooldown,
+  vulnerableWithoutUpdate,
+}: HeadlessReport): [string, string[]] {
   if (!cooldown) return ['', []]
   const title = `Too new: held back by the release-age cooldown (${formatAge(cooldown.minimumReleaseAge)}, from ${cooldown.source})`
   if (!cooldown.publishTimesAvailable) {
     return [title, ['The registry returned no publish times, so nothing was held back.']]
   }
+  // The line about a vulnerable package without an update names its held version already.
+  const key = ({ name, current }: { name: string; current: string }) => `${name}\n${current}`
+  const named = new Set(vulnerableWithoutUpdate.map(key))
   const held = new Map(
-    heldByCooldown.map(({ name, version, eligibleInMinutes }) => [
-      `${name} ${version}`,
-      `- ${name} ${version}: ${eligibleInMinutes > 0 ? `${formatAge(eligibleInMinutes)} left` : 'ready on the next run'}`,
-    ])
+    heldByCooldown
+      .filter((entry) => !named.has(key(entry)))
+      .map(({ name, version, eligibleInMinutes }) => [
+        `${name} ${version}`,
+        `- ${name} ${version}: ${eligibleInMinutes > 0 ? `${formatAge(eligibleInMinutes)} left` : 'ready on the next run'}`,
+      ])
   )
   return [title, [...held.values()]]
 }

@@ -388,18 +388,43 @@ describe('vulnerabilities behind the cooldown', () => {
     })
   })
 
-  it('puts the held fix under the recap, and leaves held packages out of its count', () => {
+  it('puts the held fix under the recap, and names each held package in one block', () => {
     const outdated = makePackageInfo({ name: 'stale' })
     const held = onHold()
-    const text = renderPlainReport([outdated], new Map([[held, fixIsHeld]]), [outdated, held], {
-      cooldown,
-    })
+    const other = onHold({ name: 'other' })
+    const all = [outdated, held, other]
+    const text = renderPlainReport([outdated], new Map([[held, fixIsHeld]]), all, { cooldown })
 
     expect(text.split('\n\n')).toEqual([
       expect.stringMatching(/^stale /),
       '1 package(s) outdated across 1 file(s).',
       expect.stringMatching(/^1 package\(s\) have a known vulnerability .* exempt it\.$/s),
-      expect.stringMatching(/^Held by release-age cooldown \(1\):/),
+      expect.stringMatching(/^Held by release-age cooldown \(1\):\n {2}other .*$/),
+    ])
+  })
+
+  it('names a vulnerable version that is fresh itself in one block, and in one JSON list', () => {
+    const { version: _, ...age } = {
+      version: '1.0.0',
+      publishedAt: '2026-01-01T00:00:00.000Z',
+      ageMinutes: 60,
+      eligibleInMinutes: 60,
+    }
+    const fresh = onHold({ installedInCooldown: { version: '1.0.0', ...age } })
+    const found = new Map([[fresh, vulnerability()]])
+    const report = buildHeadlessReport([fresh], [], found, { cooldown })
+    expect(report.vulnerableWithoutUpdate).toMatchObject([
+      { name: fresh.name, reason: 'noFix', installedInCooldown: age },
+    ])
+    expect(report.vulnerableWithoutUpdate[0].installedInCooldown).toEqual(age)
+    // Without a vulnerability it is only new, and in no list.
+    expect(buildHeadlessReport([fresh], [], new Map()).vulnerableWithoutUpdate).toEqual([])
+
+    const text = renderPlainReport([], found, [fresh], { cooldown })
+    expect(text.split('\n')).toEqual([
+      expect.stringContaining('no upgrade on offer fixes, in a version that is itself inside'),
+      `  ${fresh.name}  ^1.0.0  [vuln: 2 high → not fixed by 1.0.1, which is held back]  published 1h ago`,
+      'Consider an older version until there is a fix.',
     ])
   })
 

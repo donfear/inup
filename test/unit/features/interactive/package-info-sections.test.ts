@@ -300,7 +300,7 @@ describe('buildPackageInfoSections (info tab)', () => {
     expect(fixText(3)).toContain('1.0.1 fixes 1, but the cooldown')
   })
 
-  it('says when it could not check whether a held version fixes the vulnerability', () => {
+  describe('with a vulnerability that no version is known to fix', () => {
     const vulnerability = {
       count: 1,
       highestSeverity: 'critical' as const,
@@ -308,14 +308,29 @@ describe('buildPackageInfoSections (info tab)', () => {
         { id: 1, title: 'Hole', severity: 'critical' as const, url: 'https://a.example' },
       ],
     }
-    const text = (heldFixUnknown?: true) => {
-      const state = makeSelectionState({ vulnerability: { ...vulnerability, heldFixUnknown } })
+    const text = (heldOnly: boolean, heldFixUnknown?: 'checking' | 'failed') => {
+      const state = makeSelectionState({
+        heldOnly,
+        vulnerability: { ...vulnerability, heldFixUnknown },
+      })
       return plain(buildPackageInfoSections(state, MODAL_WIDTH, 'info')).replace(/\s+/g, ' ')
     }
-    expect(text(true)).toContain(
-      'Could not check whether a version that the cooldown holds back fixes it.'
-    )
-    expect(text()).not.toContain('Could not check')
+
+    it('says so when neither an upgrade nor a held version does', () => {
+      expect(text(true)).toContain('No version on offer or held back fixes it.')
+      // Whether an upgrade on offer does is not known here.
+      expect(text(false)).not.toContain('fixes it')
+    })
+
+    it('says when it could not check the held versions, and nothing while it checks', () => {
+      for (const heldOnly of [true, false]) {
+        expect(text(heldOnly, 'failed')).toContain(
+          'Could not check whether a version that the cooldown holds back fixes it.'
+        )
+        expect(text(heldOnly, 'failed')).not.toContain('No version on offer')
+        expect(text(heldOnly, 'checking')).not.toContain('fixes it')
+      }
+    })
   })
 
   it('omits the cooldown line entirely when nothing was held', () => {

@@ -80,7 +80,9 @@ takes every breaking update in the repo at once: only do that when asked to.
   `ignoreMajor` keeps it out. Tell the user which version it is and what to change to get it, both of
   which the report has. Whether to take it is their decision.
 - **No update fixes everything** means that a known vulnerability stays. Tell the user, with the
-  advisory. Don't replace the package or override a version unless asked.
+  advisory. Don't replace the package or override a version unless asked. When the line says that the
+  declared version came out within the cooldown, it may be a bad release that got in. Say so first,
+  and propose an older version until there is a fix: inup never goes back to one by itself.
 - **Peer ranges** say what a library supports. inup never writes them. Neither should you, unless
   asked. One exception: a pnpm catalog entry that is a peer range in one package and a regular
   dependency in another is upgraded, and a warning on stderr names the packages whose peer range moved.
@@ -102,6 +104,7 @@ package manager's own audit (`npm audit`, `pnpm audit`).
 a big monorepo, so filter it instead of reading it. Its JSON Schema:
 https://cdn.jsdelivr.net/npm/inup@1/report-schema.json
 
-`npx inup@latest --check` is for CI: it exits with 1 when updates exist or the cooldown holds back a
-security fix. A vulnerability that nothing fixes doesn't fail it. For every command, 2 means it failed:
-the reason is on stderr.
+`npx inup@latest --check` is for CI: it exits with 1 when updates exist, the cooldown holds back a
+security fix, or a vulnerable version without a fix came out within the cooldown. Any other
+vulnerability that nothing fixes doesn't fail it. For every command, 2 means it failed: the reason is
+on stderr.

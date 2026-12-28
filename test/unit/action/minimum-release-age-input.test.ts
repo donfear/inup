@@ -102,6 +102,24 @@ describe.skipIf(!bashAvailable)('action.yml run step', () => {
     expect(held.status, held.stderr).toBe(0)
     expect(held.output).toContain('outdated=0\nvulnerable=2\n')
     expect(held.stdout).toContain('::warning title=inup: security fix held back::1 package(s)')
+    expect(held.stdout).not.toContain('no fix')
+  })
+
+  it('annotates the run for a fresh vulnerable version without a fix', () => {
+    const installedInCooldown = { ageMinutes: 60 }
+    const report = {
+      summary: { outdated: 0, vulnerable: 4, heldFixes: 1 },
+      vulnerableWithoutUpdate: [
+        { name: 'open', installedInCooldown, vulnerability: {} },
+        { name: 'open', installedInCooldown, vulnerability: {} }, // In another workspace
+        { name: 'fixed', installedInCooldown, vulnerability: { heldFix: { version: '1.0.1' } } },
+        { name: 'settled', vulnerability: {} },
+      ],
+    }
+    const { stdout, output } = runStep(JSON.stringify(report))
+    expect(output).toContain('outdated=0\nvulnerable=4\n')
+    expect(stdout).toContain('::warning title=inup: security fix held back::1 package(s)')
+    expect(stdout).toContain('::warning title=inup: vulnerable version, no fix::1 package(s)')
   })
 
   it.each([

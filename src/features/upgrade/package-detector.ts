@@ -2,7 +2,12 @@ import { dirname, relative } from 'node:path'
 import * as semver from 'semver'
 import { isPackageIgnored } from '../../shared/config'
 import { configManager } from '../../shared/config/user-config'
-import { applyReleaseAgeCooldown, releaseAgeExemption, takeEarlyHint } from '../../shared/cooldown'
+import {
+  applyReleaseAgeCooldown,
+  type CooldownDecision,
+  releaseAgeExemption,
+  takeEarlyHint,
+} from '../../shared/cooldown'
 import { debugLog } from '../../shared/debug-logger'
 import {
   collectDependenciesAsync,
@@ -22,7 +27,6 @@ import {
 } from '../../shared/registry/npm-registry'
 import { npmConfigIssues, useNpmConfigFrom } from '../../shared/registry/registry-config'
 import type {
-  CooldownHold,
   DependencyEntry,
   HeldUpgrade,
   NetworkProfile,
@@ -108,6 +112,7 @@ export class PackageDetector {
   private minimumReleaseAgeExclude: string[]
   private minimumReleaseAgeSource: string
   private minimumReleaseAgeExcludeSetting: ReleaseAgeExcludeSetting
+  private installReleaseAge: UpgradeOptions['installReleaseAge']
 
   /** Pinned parallelism (flag / the config file); undefined lets the controller adapt. */
   private readonly concurrency?: number
@@ -143,6 +148,7 @@ export class PackageDetector {
       file: 'the inup config file',
       takesVersions: true,
     }
+    this.installReleaseAge = options?.installReleaseAge
     this.packageJsonPath = findPackageJson(this.cwd)
     if (this.packageJsonPath) {
       this.packageJson = readPackageJson(this.packageJsonPath)
@@ -558,6 +564,7 @@ export class PackageDetector {
           data: gated,
           held,
           heldUpgrades,
+          installed: installedInCooldown,
         } = this.applyReleaseAgePolicy(dep, packageData, installed)
         const gatedStable = gated.allVersions
         const gatedPrereleases = gated.prereleaseVersions
@@ -633,6 +640,7 @@ export class PackageDetector {
           enginesNode: gated.enginesNode,
           heldByCooldown: held,
           heldUpgrades,
+          installedInCooldown: isOutdated ? undefined : installedInCooldown,
         }
         resolvedBySpecifier.set(dep.version, info)
         return info
@@ -668,34 +676,38 @@ export class PackageDetector {
     dep: DependencyEntry,
     packageData: PackageVersionData,
     installed: semver.SemVer
-  ): { data: PackageVersionData; held?: CooldownHold; heldUpgrades?: HeldUpgrade[] } {
+  ): Pick<CooldownDecision, 'data' | 'held' | 'installed'> & { heldUpgrades?: HeldUpgrade[] } {
     if (this.minimumReleaseAge <= 0) return { data: packageData }
     const exemption = releaseAgeExemption(dep.name, this.minimumReleaseAgeExclude)
     if (exemption === 'all') return { data: packageData }
 
-    const { data, held, heldUpgrades, withheldTotal } = applyReleaseAgeCooldown(packageData, {
+    const { withheldTotal, ...decision } = applyReleaseAgeCooldown(packageData, {
       minimumReleaseAgeMinutes: this.minimumReleaseAge,
       installed,
       specifier: dep.version,
       exemptRanges: exemption,
       neverOffered: (version) => this.isIgnoredMajor(dep.name, installed, version),
     })
-    if (withheldTotal === 0) return { data }
+    if (withheldTotal === 0) return { data: decision.data }
 
     // One line per (package, specifier), because `resolvePackageGroup` evaluates the policy
     // once per distinct specifier and re-stamps the rest: a monorepo declaring the same
     // dependency in five manifests describes one gate, not five.
     debugLog.info(
       'PackageDetector',
-      `release-age gate: ${withheldTotal} version(s) of ${dep.name} younger than ${this.minimumReleaseAge}min withheld (effective latest: ${data.latestVersion})`
+      `release-age gate: ${withheldTotal} version(s) of ${dep.name} younger than ${this.minimumReleaseAge}min withheld (effective latest: ${decision.data.latestVersion})`
     )
 
     return {
-      data,
-      held,
-      heldUpgrades: heldUpgrades?.map((upgrade) => ({
+      ...decision,
+      heldUpgrades: decision.heldUpgrades?.map((upgrade) => ({
         ...upgrade,
-        takeEarly: takeEarlyHint(dep.name, upgrade.version, this.minimumReleaseAgeExcludeSetting),
+        takeEarly: takeEarlyHint(
+          dep.name,
+          upgrade,
+          this.minimumReleaseAgeExcludeSetting,
+          this.installReleaseAge
+        ),
       })),
     }
   }

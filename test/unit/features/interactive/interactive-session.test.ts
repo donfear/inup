@@ -1094,15 +1094,21 @@ describe('progressive rendering', () => {
 
 describe('closing once the scan finds nothing to upgrade', () => {
   // A package the cooldown emptied out: listed so `c` can show it, nothing to select.
-  const heldRow = (name: string) =>
+  const hold = { version: '1.0.1', publishedAt: '', ageMinutes: 5, eligibleInMinutes: 5 }
+  const heldRow = (name: string, over: Partial<PackageSelectionState> = {}) =>
     makeSelectionState({
       name,
       heldOnly: true,
+      heldByCooldown: { ...hold, count: 1 },
       rangeVersion: '1.0.0',
       latestVersion: '1.0.0',
       hasRangeUpdate: false,
       hasMajorUpdate: false,
+      ...over,
     })
+  // Nothing newer exists; the installed version is fresh itself. Only a vulnerability lists it.
+  const freshRow = (name: string) =>
+    heldRow(name, { heldByCooldown: undefined, installedInCooldown: hold })
 
   // Keys are emitted directly: sendKeys waits on setTimeout, which these tests fake.
   const namedKeys: Record<string, string> = { '\r': 'return', '\x1b': 'escape', '\x1b[B': 'down' }
@@ -1214,6 +1220,36 @@ describe('closing once the scan finds nothing to upgrade', () => {
 
     press('q')
     await promise
+  })
+
+  it('lists a fresh installed version only for a vulnerability, and counts it nowhere else', async () => {
+    const render = vi.spyOn(UIRenderer.prototype, 'renderInterface')
+    const states = [freshRow('fresh-a'), freshRow('fresh-b'), makeSelectionState({ name: 'm-pkg' })]
+    const { promise, tick, finishLoading } = startLoading(states)
+    await finishLoading()
+    press('c')
+    expect(lastFrame(render).states.map(({ name }) => name)).toEqual(['m-pkg'])
+    // More rows than are listed would read as a filter that is on.
+    expect(stripAnsi(stdout.output())).toContain('Showing all 1 packages')
+    expect(stripAnsi(stdout.output())).not.toContain('matches')
+
+    states[1].vulnerability = advisory
+    await tick()
+    expect(lastFrame(render).states.map(({ name }) => name)).toEqual(['fresh-b', 'm-pkg'])
+    // It is not held, so it must not be taken off the number of held packages.
+    expect(lastFrame(render).options?.cooldownHeldListed).toBe(0)
+    expect(stripAnsi(stdout.output())).toContain('Showing all 2 packages')
+
+    press('q')
+    await promise
+    render.mockRestore()
+  })
+
+  it('closes over fresh installed versions without a vulnerability, with c on too', async () => {
+    const { promise, finishLoading } = startLoading([freshRow('fresh-a')])
+    press('c')
+    await finishLoading()
+    expect(await promise).toHaveLength(1)
   })
 
   it('keeps the cursor on its package when the audit lists a held row above it', async () => {

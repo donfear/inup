@@ -1,4 +1,4 @@
-import type { CooldownHold, DependencyType } from '../../shared/types'
+import type { CooldownHold, DependencyType, HeldVersion } from '../../shared/types'
 import type { HeadlessVulnerability, VersionAdvisory } from '../audit'
 import type { ReleaseHistory } from '../changelog'
 import type { UnreadableManifest } from '../upgrade'
@@ -54,6 +54,11 @@ export interface HeadlessVulnerableWithoutUpdate {
   installed?: string // As in `outdated`
   advisoriesByVersion?: Record<string, VersionAdvisory[]> // As in `outdated`
   heldByCooldown?: CooldownHold // As in `outdated`
+  /**
+   * The declared version, the lowest that `current` allows, is itself inside the cooldown. It may be
+   * a bad release that an older version is safe from.
+   */
+  installedInCooldown?: Omit<HeldVersion, 'version'>
   vulnerability: HeadlessVulnerability
 }
 

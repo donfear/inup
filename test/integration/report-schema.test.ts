@@ -119,6 +119,11 @@ describe('report-schema.json', () => {
             allVersions: ['1.6.0', '1.5.0'],
             publishTimes: { '1.6.0': fresh, '1.5.0': old },
           },
+          broken: {
+            latestVersion: '1.5.0',
+            allVersions: ['1.5.0', '1.4.0'],
+            publishTimes: { '1.5.0': fresh, '1.4.0': old },
+          },
           missing: { latestVersion: 'unknown', allVersions: [] },
         }
         for (const name of names) {
@@ -137,6 +142,8 @@ describe('report-schema.json', () => {
         // Fixed by the version the cooldown holds back, and by none on offer.
         young: [hole(2, '<1.6.0')],
         stuck: [hole(3, '<9.0.0')],
+        // The installed version is the bad release.
+        broken: [hole(5, '1.5.0')],
         dark: [hole(4, '<1.5.0')],
       },
       // Whether an upgrade fixes `dark` stays unknown.
@@ -224,6 +231,7 @@ describe('report-schema.json', () => {
         shared: 'catalog:',
         missing: 'catalog:',
         stuck: 'catalog:',
+        broken: '^1.5.0',
         skipped: '^1.0.0',
         '@down/sdk': '^1.0.0',
       },
@@ -276,6 +284,7 @@ describe('report-schema.json', () => {
       shared: 'catalog:',
       missing: 'catalog:',
       stuck: 'catalog:',
+      broken: '^1.5.0',
       skipped: '^1.0.0',
       '@down/sdk': '^1.5.0',
     })

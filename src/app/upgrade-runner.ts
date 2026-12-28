@@ -1,5 +1,10 @@
 import chalk from 'chalk'
-import { auditKey, describeHeldFixes, type HeldFixNotice } from '../features/audit'
+import {
+  auditKey,
+  type CooldownNotice,
+  cooldownNotice,
+  describeCooldownNotices,
+} from '../features/audit'
 import { getPerformanceTracker } from '../features/debug'
 import {
   type InteractiveSessionHandle,
@@ -181,9 +186,10 @@ export class UpgradeRunner {
       printWarnings()
       const outdatedPackages = this.detector.getOutdatedPackagesOnly(latestPackages)
       if (!progress.isLoading && outdatedPackages.length === 0 && selectedChoices.length === 0) {
-        const heldFixes = this.describeHeldFixes(selection)
+        const cooldown = this.detector.getCooldownDiagnostics()
+        const notices = cooldown ? this.findCooldownNotices(selection) : []
         ConsoleUtils.showProgress('Checking for known vulnerabilities…')
-        const { unfixed, unaudited } = await this.findUnfixed(latestPackages, selection)
+        const { unfixed, unaudited } = await this.findUnfixed(latestPackages, selection, notices)
         ConsoleUtils.clearProgress()
         if (progress.failed > 0) {
           // A failed registry lookup says nothing about whether the package is current.
@@ -194,10 +200,13 @@ export class UpgradeRunner {
           )
         } else if (unfixed.length > 0) {
           console.log(chalk.yellow('No updates found.'))
-        } else if (heldFixes.length === 0) {
+        } else if (notices.length === 0) {
           console.log(chalk.green('✅ Everything is up to date — no upgrades needed.'))
         }
-        if (heldFixes.length > 0) console.log(chalk.yellow(`⚠️  ${heldFixes.join('\n')}`))
+        if (cooldown && notices.length > 0) {
+          const lines = describeCooldownNotices(notices, cooldown)
+          console.log(chalk.yellow(`⚠️  ${lines.join('\n')}`))
+        }
         if (unfixed.length > 0) console.log(chalk.yellow(`⚠️  ${unfixed.join('\n')}`))
         // Saying "up to date" and stopping there would hide the fact that newer
         // versions exist and were deliberately withheld.
@@ -285,32 +294,33 @@ export class UpgradeRunner {
     }
   }
 
-  /** What the audit found of vulnerabilities whose fix the cooldown holds back, as lines to print. */
-  private describeHeldFixes(selection: SelectionList): string[] {
-    const cooldown = this.detector.getCooldownDiagnostics()
-    if (!cooldown) return []
-    const notices: HeldFixNotice[] = []
-    for (const { name, currentVersionSpecifier, vulnerability } of selection.items) {
-      if (!vulnerability?.heldFix) continue
-      const { count, highestSeverity, heldFix } = vulnerability
-      notices.push({ name, current: currentVersionSpecifier, count, highestSeverity, heldFix })
-    }
-    return describeHeldFixes(notices, cooldown)
+  /** The vulnerabilities that no upgrade fixes but the user can do something about. */
+  private findCooldownNotices(selection: SelectionList): CooldownNotice[] {
+    return selection.items.flatMap((state) =>
+      state.vulnerability
+        ? cooldownNotice(
+            { ...state, currentVersion: state.currentVersionSpecifier },
+            state.vulnerability
+          )
+        : []
+    )
   }
 
   /**
    * Known vulnerabilities that stay, as lines to print, when there is nothing to upgrade to. The
    * picker lists upgrades, so most of these packages have no row, and "up to date" would hide them.
-   * `unaudited` counts the packages nobody could be asked about.
+   * Those in `notices` are left out: they are named already. `unaudited` counts the packages nobody could be asked about.
    */
   private async findUnfixed(
     packages: PackageInfo[],
-    selection: SelectionList
+    selection: SelectionList,
+    notices: CooldownNotice[]
   ): Promise<{ unfixed: string[]; unaudited: number }> {
     const audit = await this.ui.getDeclaredAudit()
     const rows = new Map(
       selection.items.map((row) => [auditKey(row.name, row.currentVersionSpecifier), row])
     )
+    const named = new Set(notices.map(({ name, current }) => auditKey(name, current)))
     const names = new Set<string>()
     const lines = new Set<string>()
     const unaudited = new Set<string>()
@@ -320,7 +330,7 @@ export class UpgradeRunner {
       const key = auditKey(name, currentVersion)
       const row = rows.get(key)
       if (!row && audit?.failed.has(key)) unaudited.add(name)
-      if (row?.vulnerability?.heldFix) continue
+      if (named.has(key)) continue
       const found = audit?.advisories.get(key)
       const count = row?.vulnerability?.count ?? found?.vulnerabilities.length ?? 0
       const severity = row?.vulnerability?.highestSeverity ?? found?.highestSeverity

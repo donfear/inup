@@ -15,26 +15,33 @@ import {
 
 describe('upgradeClears', () => {
   it('reports a fix when the target escapes the affected range', () => {
-    expect(upgradeClears('1.16.1', '<1.0.0')).toBe(true)
-    expect(upgradeClears('2.0.0', '>=0.1.0 <1.5.0')).toBe(true)
+    expect(upgradeClears('^0.27.0', '1.16.1', '<1.0.0')).toBe(true)
+    expect(upgradeClears('1.4.0', '2.0.0', '>=0.1.0 <1.5.0')).toBe(true)
   })
 
   it('reports no fix when the target is still in the affected range', () => {
-    expect(upgradeClears('0.27.2', '<1.0.0')).toBe(false)
-    expect(upgradeClears('1.0.0', '>=0.0.1')).toBe(false)
+    expect(upgradeClears('^0.27.0', '0.27.2', '<1.0.0')).toBe(false)
+    expect(upgradeClears('^0.27.0', '1.0.0', '>=0.0.1')).toBe(false)
   })
 
-  it('is conservative: an unparseable target or range is NOT a fix', () => {
-    expect(upgradeClears('not-a-version', '<1.0.0')).toBe(false)
-    expect(upgradeClears('1.0.0', 'definitely-not-a-range')).toBe(false)
+  it('is conservative: an unparseable version or range is NOT a fix', () => {
+    expect(upgradeClears('^0.27.0', 'not-a-version', '<1.0.0')).toBe(false)
+    expect(upgradeClears('latest', '1.0.0', '<1.0.0')).toBe(false)
+    expect(upgradeClears('^0.27.0', '1.0.0', 'definitely-not-a-range')).toBe(false)
   })
 
   it('coerces loose target versions (prefixes) before comparing', () => {
-    expect(upgradeClears('^1.16.1', '<1.0.0')).toBe(true)
+    expect(upgradeClears('^0.27.0', '^1.16.1', '<1.0.0')).toBe(true)
   })
 
   it('does not take a declared prerelease for its release', () => {
-    expect(upgradeClears('^1.0.0-beta.2', '<1.0.0')).toBe(false)
+    expect(upgradeClears('^1.0.0-beta.2', '^1.0.0-beta.2', '<1.0.0')).toBe(false)
+  })
+
+  it('never takes an older version, or the installed one, for a fix', () => {
+    // 1.0.2 is not affected, but nobody upgrades to it from 2.0.0.
+    expect(upgradeClears('~2.0.0', '1.0.2', '>=2.0.0 <3.0.1')).toBe(false)
+    expect(upgradeClears('~2.0.0', '~2.0.0', '<1.0.0')).toBe(false)
   })
 })
 
@@ -155,6 +162,51 @@ describe('summarizeVulnerabilities', () => {
     expect(open.get(onHold)).not.toHaveProperty('heldFix')
   })
 
+  describe('with a fix that the cooldown holds back', () => {
+    const waiting: PackageInfo = {
+      ...axios,
+      currentVersion: '^1.0.0',
+      rangeVersion: '^1.0.0',
+      latestVersion: '1.0.0',
+      isOutdated: false,
+      hasRangeUpdate: false,
+      hasMajorUpdate: false,
+      heldUpgrades: ['1.0.1', '1.0.3'].map((version) => ({ version, takeEarly: '' })) as never,
+    }
+
+    it('names none older than the installed version', async () => {
+      const holes = { axios: [hole('A', 'high', { 1: '1.0.0', 2: '1.0.2' })] }
+      const before = await summarize([waiting], holes)
+      expect(before.get(waiting)?.heldFix).toMatchObject({ version: '1.0.1' })
+      const after = await summarize([waiting], holes, new Map([[waiting, '1.0.2']]))
+      expect(after.get(waiting)?.heldFix).toMatchObject({ version: '1.0.3' })
+    })
+
+    it('names none once the major that was written does as much', async () => {
+      const major = { ...waiting, latestVersion: '2.0.0', isOutdated: true, hasMajorUpdate: true }
+      const written = { ...major, applied: '^2.0.0' }
+      const fixed = { axios: [hole('A', 'high', { 1: '1.0.0' })] }
+      expect((await summarize([major], fixed)).get(major)).toHaveProperty('heldFix')
+      expect((await summarize([written], fixed)).get(written)).not.toHaveProperty('heldFix')
+      // Neither does it fix the other one, which is no reason to go back to 1.0.1.
+      const both = { axios: [...fixed.axios, hole('B', 'low', { 2: '>=1.0.0' })] }
+      expect((await summarize([major], both)).get(major)?.heldFix).toMatchObject({ clears: 1 })
+      expect((await summarize([written], both)).get(written)).not.toHaveProperty('heldFix')
+    })
+
+    it('names none once the patch that was written does as much, though the newest does not', async () => {
+      const minor = { ...waiting, rangeVersion: '1.2.0', isOutdated: true, hasRangeUpdate: true }
+      minor.heldUpgrades = [{ version: '1.2.1', takeEarly: '' }] as never
+      const holes = { axios: [hole('A', 'high', { 1: '1.0.0', 2: '1.2.0' })] }
+      expect((await summarize([minor], holes)).get(minor)).toHaveProperty(
+        'heldFix.version',
+        '1.2.1'
+      )
+      const written = { ...minor, applied: '^1.0.1' }
+      expect((await summarize([written], holes)).get(written)).not.toHaveProperty('heldFix')
+    })
+  })
+
   it('has every declaration, each with what its own version has', async () => {
     const second = { ...axios, packageJsonPath: '/repo/b/package.json' }
     const upgraded = { ...axios, currentVersion: '^1.16.0' }
@@ -207,6 +259,26 @@ describe('summarizeVulnerabilities', () => {
     expect(result.get(axios)).toMatchObject({
       count: 1,
       fixUnknown: true,
+      fixedByRange: false,
+      fixedByLatest: false,
+      advisories: [{ fixedByRange: false, fixedByLatest: false }],
+    })
+  })
+
+  it('claims no fix when the newest version old enough is older than the declared one', async () => {
+    const fresh = {
+      ...axios,
+      currentVersion: '~2.0.0',
+      rangeVersion: '~2.0.0',
+      latestVersion: '1.0.2',
+      isOutdated: false,
+      hasRangeUpdate: false,
+      hasMajorUpdate: false,
+    }
+    const result = await summarize([fresh], {
+      axios: [hole('A', 'high', { 1: '>=2.0.0 <3.0.1' })],
+    })
+    expect(result.get(fresh)).toMatchObject({
       fixedByRange: false,
       fixedByLatest: false,
       advisories: [{ fixedByRange: false, fixedByLatest: false }],

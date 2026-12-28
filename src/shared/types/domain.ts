@@ -13,7 +13,7 @@ export interface VulnerabilitySummary {
     url: string
   }>
   heldFix?: HeldFix // The release-age cooldown holds back a version that fixes it
-  heldFixUnknown?: true // Whether one of the versions it holds back does could not be checked
+  heldFixUnknown?: 'checking' | 'failed' // Whether one of the versions it holds back does isn't known, not yet or at all
 }
 
 /** A version the release-age cooldown holds back, as of the scan. */
@@ -45,6 +45,16 @@ export interface ReleaseAgeExcludeSetting {
   key: string // As it is spelled there: `minimumReleaseAgeExclude`, `npmPreapprovedPackages`, …
   file: string
   takesVersions: boolean // `name@1.2.3` works; npm takes names only
+}
+
+/**
+ * The package manager's own cooldown, for a run whose cooldown was set somewhere else (a flag, the
+ * inup config file). The install obeys it all the same.
+ */
+export interface InstallReleaseAge {
+  minutes: number
+  exclude: string[] // Packages exempt from it, as in `minimumReleaseAgeExclude`
+  excludeSetting: ReleaseAgeExcludeSetting
 }
 
 /**
@@ -86,6 +96,7 @@ export interface PackageInfo {
   allVersions?: string[] // All available versions from registry
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
   heldUpgrades?: HeldUpgrade[] // All the versions heldByCooldown counts, the lowest first
+  installedInCooldown?: HeldVersion // Nothing is on offer, and the installed version is itself inside the cooldown
   patchPins?: string[] // Version selectors of the pnpm patches pinned to this package (`16.3.5`, `^2.0.0`)
   heldByPatch?: string // pnpm patch key (`next@16.3.5`) the --apply bump would orphan, so it is skipped
   applied?: string // The specifier --apply wrote for this declaration
@@ -169,6 +180,7 @@ export interface UpgradeOptions extends VulnerabilityDisplayOptions {
   minimumReleaseAgeExclude?: string[] // Package names/patterns exempt from minimumReleaseAge, optionally only at some versions (name@1.2.3)
   minimumReleaseAgeSource?: string // Where minimumReleaseAge was set, for reports: a flag, inup's config file or the package manager's
   minimumReleaseAgeExcludeSetting?: ReleaseAgeExcludeSetting // Where to exempt a package from it, for reports
+  installReleaseAge?: InstallReleaseAge // What the package manager will hold back on top, for reports
   global?: boolean // `inup -g`: the packages are global installs listed in a throwaway manifest
   audit?: boolean // Check vulnerabilities on every run; false skips it (--no-audit). Defaults to true
   verify?: string // Command the upgrades must keep passing (--verify or the config file); the ones it fails are reverted

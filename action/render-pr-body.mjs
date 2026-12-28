@@ -131,14 +131,50 @@ export function heldFixSection(report) {
     `> The ${cooldownLabel(report)} holds back the fix for a known vulnerability. It is **not applied**.`,
     '>'
   )
-  for (const { name, current, vulnerability } of seen.values()) {
+  for (const { name, current, vulnerability, count: versions } of seen.values()) {
     const { count, highestSeverity, heldFix } = vulnerability
     const fixes = heldFix.clears < count ? `, fixes ${heldFix.clears}` : ''
     const left =
       heldFix.eligibleInMinutes > 0 ? `, ${formatAge(heldFix.eligibleInMinutes)} left` : ''
+    const more = versions > 1 ? ` (+${versions - 1} more held)` : ''
     // The hint has `@scope/name` in it, which GitHub would take for a mention outside of code.
     lines.push(
-      `> - \`${name}\` \`${current}\` → **${heldFix.version}** — ${count} advisory(ies)${fixes}, highest ${severityBadge(highestSeverity)}, published ${formatAge(heldFix.ageMinutes)} ago${left}. To take it now: \`${heldFix.takeEarly}\`.`
+      `> - \`${name}\` \`${current}\` → **${heldFix.version}** — ${count} advisory(ies)${fixes}, highest ${severityBadge(highestSeverity)}, published ${formatAge(heldFix.ageMinutes)} ago${left}${more}. To take it now: \`${heldFix.takeEarly}\`.`
+    )
+  }
+  lines.push('')
+  return lines
+}
+
+/** A vulnerable version that is itself inside the cooldown, and that nothing fixes. */
+const isFreshVulnerable = (e) => Boolean(e.installedInCooldown && !e.vulnerability.heldFix)
+
+/** What is known of the versions that the config or the cooldown keeps out. */
+function verdictOnNewer({ reason, latest, heldByCooldown: held }) {
+  if (reason === 'ignoreMajor') return ` **${latest}** fixes it, but \`ignoreMajor\` holds it back.`
+  if (!held) return ''
+  return reason === 'notChecked'
+    ? ` Whether **${held.version}**, which is held back, fixes it was not checked.`
+    : ` **${held.version}**, which is held back, does not fix it.`
+}
+
+/**
+ * Known vulnerabilities in installed versions that are themselves inside the cooldown, without a
+ * fix: a bad release that got in. Above everything else, because no upgrade helps.
+ */
+export function freshVulnerableSection(report) {
+  const fresh = vulnerableWithoutUpgrade(report).filter(isFreshVulnerable)
+  if (fresh.length === 0) return []
+
+  const lines = ['> [!CAUTION]']
+  lines.push(
+    `> No upgrade on offer fixes a known vulnerability in a version that is itself inside the ${cooldownLabel(report)}. Consider an older version until there is a fix.`,
+    '>'
+  )
+  for (const e of fresh) {
+    const age = formatAge(e.installedInCooldown.ageMinutes)
+    lines.push(
+      `> - \`${e.name}\` \`${e.current}\` — ${advisoriesFound(e)}, published ${age} ago.${verdictOnNewer(e)}`
     )
   }
   lines.push('')
@@ -205,12 +241,20 @@ function advisoryLinks({ advisories }) {
   return links.length > 0 ? `: ${links.join(', ')}` : ''
 }
 
+/** How many advisories there are, the worst severity, and links. */
+function advisoriesFound({ vulnerability }) {
+  const { count, highestSeverity } = vulnerability
+  return `${count} advisory(ies), highest ${severityBadge(highestSeverity)}${advisoryLinks(vulnerability)}`
+}
+
 /**
  * Known vulnerabilities that stay, because there is nothing to upgrade to. A fix that waits for the
- * cooldown is in the warning at the top.
+ * cooldown, and a version that is itself inside it, are in the warnings at the top.
  */
 export function unfixedSection(report) {
-  const open = vulnerableWithoutUpgrade(report).filter((e) => !e.vulnerability.heldFix)
+  const open = vulnerableWithoutUpgrade(report).filter(
+    (e) => !e.vulnerability.heldFix && !e.installedInCooldown
+  )
   if (open.length === 0) return []
   const why = {
     ignoreMajor: (e) => `${escapeCell(e.latest)} fixes it, \`ignoreMajor\` holds it back`,
@@ -222,24 +266,27 @@ export function unfixedSection(report) {
     '| Package | Current | Vulnerability | Why |',
     '|---|---|---|---|',
     ...open.map((e) => {
-      const { count, highestSeverity } = e.vulnerability
-      const found = `${count} advisory(ies), highest ${severityBadge(highestSeverity)}${advisoryLinks(e.vulnerability)}`
       const reason = why[e.reason]?.(e) ?? 'no version fixes it'
-      return `| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${found} | ${reason} |`
+      return `| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${advisoriesFound(e)} | ${reason} |`
     }),
     '',
   ]
 }
 
 /**
- * The release-age cooldown section: versions that exist but were deliberately withheld.
+ * The release-age cooldown section: versions that exist but were deliberately withheld. Those of a
+ * package in one of the warnings at the top are named there.
  *
  * Rendered even when nothing else was upgraded. A cooldown that silently skips a version is
  * indistinguishable from being up to date, which would let a reviewer conclude there is
  * nothing newer — the opposite of what a supply-chain control should communicate.
  */
 export function heldSection(report) {
-  const held = report.heldByCooldown ?? []
+  const key = ({ name, current }) => `${name}@${current}`
+  const warned = new Set(vulnerableWithoutUpgrade(report).filter(isFreshVulnerable).map(key))
+  const held = (report.heldByCooldown ?? []).filter(
+    (h) => !h.vulnerability?.heldFix && !warned.has(key(h))
+  )
   if (held.length === 0) return []
 
   // Same monorepo collapse as the upgrades table: one line per unique withheld version.
@@ -368,12 +415,13 @@ export function render(report) {
 
   lines.push(...cooldownWarningSection(report))
   lines.push(...heldFixSection(report))
+  lines.push(...freshVulnerableSection(report))
   const notAudited = auditWarningSection(report)
   lines.push(...notAudited)
 
   if (outdated.length === 0) {
     const held = heldSection(report)
-    if (held.length > 0) {
+    if (report.heldByCooldown?.length > 0) {
       lines.push('No upgrades were applied, but the cooldown is holding versions back.')
     } else if (withoutUpgrade > 0 || notAudited.length > 0) {
       lines.push('No upgrades were found.')

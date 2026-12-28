@@ -105,6 +105,7 @@ const full = (): HeadlessReport =>
       installed: '1.0.0',
       advisoriesByVersion: { '1.0.0': [advisory], '2.0.0': [] },
       heldByCooldown: hold,
+      ...(reason === 'noFix' ? { installedInCooldown: hold } : {}),
       vulnerability: {
         ...(entry().vulnerability as HeadlessVulnerability),
         fixUnknown: true,
