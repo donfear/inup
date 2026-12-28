@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import chalk from 'chalk'
@@ -6,7 +6,7 @@ import semver from 'semver'
 import { isValidMinimumReleaseAge } from './config'
 import { expandVariables } from './expand-variables'
 import { findUp } from './fs/find-up'
-import { asTable } from './fs/io'
+import { asTable, readOptionalText, UnreadableFileError } from './fs/io'
 import { PackageManagerDetector } from './package-manager'
 import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 import { parseToml } from './toml'
@@ -43,7 +43,7 @@ interface Reader {
   homeFile?: string
   parse(content: string): RawSettings
   /** The age in minutes; NaN when the value is not one the package manager accepts. */
-  toMinutes(age: unknown): number
+  toMinutes(age: string | number): number
   expected: string
   /**
    * False for an entry that inup would read wider than the package manager does. inup then holds a
@@ -219,7 +219,8 @@ function readReleaseAge(
   for (const { age, path, source } of files) {
     if (age === undefined) continue
     // Up, not down: a rounded window may hold a version a moment longer, never let one through early.
-    const minutes = Math.ceil(reader.toMinutes(age))
+    const isOneValue = typeof age === 'string' || typeof age === 'number'
+    const minutes = isOneValue ? Math.ceil(reader.toMinutes(age)) : Number.NaN
     if (!isValidMinimumReleaseAge(minutes)) {
       warn(
         `ignoring ${reader.key} in ${path} (expected ${reader.expected}, got ${JSON.stringify(age)})`
@@ -254,14 +255,14 @@ function configFiles(reader: Reader, startDir: string | null, warn: Warn): Confi
 
 /** What one file sets; undefined when it is missing, silent about both settings, or unreadable. */
 function readFrom(reader: Reader, path: string, warn: Warn): RawSettings | undefined {
-  if (!existsSync(path)) return undefined
   try {
-    const content = readFileSync(path, 'utf-8')
+    const content = readOptionalText(path) ?? ''
     // Most files mention neither: skip parsing them, and any syntax error that isn't ours to report.
     if (!content.includes(reader.key) && !content.includes(reader.excludeKey)) return undefined
     return reader.parse(content)
   } catch (error) {
-    warn(`could not read ${reader.key} from ${path}: ${(error as Error).message}`)
+    const reason = error instanceof UnreadableFileError ? error.reason : (error as Error).message
+    warn(`could not read ${reader.key} from ${path}: ${reason}`)
     return undefined
   }
 }

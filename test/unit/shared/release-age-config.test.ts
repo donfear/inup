@@ -408,6 +408,10 @@ describe('readPackageManagerReleaseAge', () => {
     ['bun', 'bunfig.toml', '[install]\nminimumReleaseAge = "7d "\n', '"7d "'],
     ['bun', 'bunfig.toml', '[install]\nminimumReleaseAge = ""\n', '""'],
     ['bun', 'bunfig.toml', '[install]\nminimumReleaseAge = true\n', '"true"'],
+    ['bun', 'bunfig.toml', '[install.minimumReleaseAge]\ndays = 7\n', '{"days":7}'],
+    ['bun', 'bunfig.toml', '[install]\nminimumReleaseAge = [604800]\n', '[604800]'],
+    ['pnpm', 'pnpm-workspace.yaml', 'minimumReleaseAge: [10080]\n', '[10080]'],
+    ['yarn', '.yarnrc.yml', 'npmMinimalAgeGate: { days: 7 }\n', '{"days":7}'],
   ] as const)('never drops an unusable %s value in %s silently (%j)', (pm, file, content, got) => {
     write(`repo/${file}`, content)
     expect(read(pm)).toBeNull()
@@ -415,6 +419,29 @@ describe('readPackageManagerReleaseAge', () => {
     const message = String(warn.mock.calls[0][0])
     expect(message).toContain(join(root, 'repo', file))
     expect(message).toContain(`got ${got}`)
+  })
+
+  it.each([
+    ['pnpm', 'pnpm-workspace.yaml', 'minimumReleaseAge: 4320\n'],
+    ['yarn', '.yarnrc.yml', 'npmMinimalAgeGate: 3d\n'],
+    ['npm', '.npmrc', 'min-release-age=3\n'],
+    ['bun', 'bunfig.toml', '[install]\nminimumReleaseAge = "3d"\n'],
+  ] as const)('reads a %s file that starts with a BOM and a comment', (pm, file, text) => {
+    write(`repo/${file}`, `\uFEFF# ours\n${text}`)
+    expect(read(pm)?.minutes).toBe(4320)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('says so when a file is not UTF-8, and passes over a folder', () => {
+    write('repo/bunfig.toml', '[install]\0\nminimumReleaseAge = "3d"\n')
+    expect(read('bun')).toBeNull()
+    expect(String(warn.mock.calls[0][0])).toContain(
+      `could not read minimumReleaseAge from ${join(root, 'repo', 'bunfig.toml')}: it is not UTF-8 text`
+    )
+
+    write('repo/.yarnrc.yml/file', '')
+    expect(read('yarn')).toBeNull()
+    expect(warn).toHaveBeenCalledTimes(1)
   })
 
   it('warns when a file that mentions the setting cannot be parsed', () => {

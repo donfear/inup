@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Node, YAMLParseError } from 'yaml'
 import { debugLog } from './debug-logger'
 import { findUp } from './fs/find-up'
+import { readOptionalText } from './fs/io'
 import { writeFileAtomic } from './fs/write-atomic'
 
 export const PNPM_WORKSPACE_FILE = 'pnpm-workspace.yaml'
@@ -18,7 +19,7 @@ export function loadYaml(): typeof import('yaml') {
 /** Parses YAML. An error names the line and never quotes it: the file may hold a token. */
 export function parseYaml(
   text: string,
-  options?: { schema: 'failsafe'; uniqueKeys: boolean }
+  options?: { schema?: 'failsafe'; uniqueKeys?: boolean; merge?: boolean }
 ): unknown {
   try {
     return loadYaml().parse(text, { logLevel: 'error', ...options })
@@ -74,7 +75,7 @@ export class PnpmCatalogs {
     if (!path) return null
 
     try {
-      const raw = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown> | null
+      const raw = parseYaml(readOptionalText(path) ?? '') as Record<string, unknown> | null
       if (!raw || typeof raw !== 'object') return null
 
       const catalogs = new Map<string, Map<string, string>>()

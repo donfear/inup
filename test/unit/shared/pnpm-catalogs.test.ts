@@ -73,6 +73,12 @@ describe('pnpm-catalogs', () => {
       expect(PnpmCatalogs.load(testDir)).toBeNull()
     })
 
+    it('returns null for a folder with the name of the workspace file', () => {
+      mkdirSync(join(testDir, 'pnpm-workspace.yaml'))
+
+      expect(PnpmCatalogs.load(testDir)).toBeNull()
+    })
+
     it('drops catalogs whose entries are all non-strings', () => {
       writeWorkspaceFile('catalog:\n  react: 18\ncatalogs:\n  next:\n    react: ^19.0.0\n')
 
