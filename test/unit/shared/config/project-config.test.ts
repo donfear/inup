@@ -39,6 +39,21 @@ describe('project-config', () => {
       expect(config.ignore).toEqual(['lodash', 'moment'])
     })
 
+    it('says so when a list is not one, instead of running as if it were not there', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      writeFileSync(
+        join(testDir, '.inuprc'),
+        JSON.stringify({ ignore: 'react', exclude: null, scanDirs: ['src'] })
+      )
+
+      expect(loadProjectConfig(testDir)).toEqual({ scanDirs: ['src'] })
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([
+        'Warning: ignoring invalid "ignore" in project config (expected a list such as ["react"], got "react")',
+        'Warning: ignoring invalid "exclude" in project config (expected a list such as ["react"], got null)',
+      ])
+      warn.mockRestore()
+    })
+
     it('drops a non-array ignore field', () => {
       writeFileSync(join(testDir, '.inuprc'), JSON.stringify({ ignore: 'react' }))
 

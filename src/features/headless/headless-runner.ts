@@ -155,8 +155,20 @@ export class HeadlessRunner {
 
       // --apply writes the bumps + lockfile. The scan above already honored the config file
       // (ignore/exclude/scanDirs), so the set we write is exactly the set we report — never more.
+      const unreadable = this.detector.getUnreadableManifests()
+      const plainReport = () =>
+        renderPlainReport(outdated, vulnerabilities, packages, unreadable.length)
       if (options.apply) {
-        await this.applyUpgrades(outdated, options)
+        const { target = 'minor' } = options
+        const choices = this.buildChoices(outdated, target)
+        if (choices.size > 0) {
+          await this.applyUpgrades(choices, options)
+        } else if (!options.json && !options.agent) {
+          console.log(plainReport())
+          if (outdated.length > 0) {
+            console.log(`Nothing was upgraded: --target ${target} leaves these as they are.`)
+          }
+        }
       }
 
       if (options.json || options.agent) {
@@ -165,7 +177,7 @@ export class HeadlessRunner {
         const report = buildHeadlessReport(packages, outdated, audit ? vulnerabilities : null, {
           cooldown: cooldownResult,
           unaudited,
-          unreadable: this.detector.getUnreadableManifests(),
+          unreadable,
           changelogs,
           installed: this.findInstalled(outdated),
         })
@@ -182,12 +194,13 @@ export class HeadlessRunner {
               })
         )
       } else if (!options.apply) {
-        console.log(renderPlainReport(outdated, vulnerabilities, packages))
+        console.log(plainReport())
       }
 
       // Exit 1 only means "updates exist" (like `prettier --check`); 2 is reserved for errors.
-      // A failed lookup is one — the check could not be completed — so it wins over 1.
-      if (options.check && failed.length > 0) {
+      // A failed lookup or an unreadable package.json is one — the check could not be completed —
+      // so it wins over 1.
+      if (options.check && (failed.length > 0 || unreadable.length > 0)) {
         process.exitCode = 2
       } else if (options.check && outdated.length > 0) {
         process.exitCode = 1
@@ -247,18 +260,15 @@ export class HeadlessRunner {
   }
 
   /**
-   * Apply upgrades to the already-filtered outdated set, by version policy. Reuses the interactive
-   * write path (`PackageUpgrader`) verbatim — we only build the choices programmatically instead of
-   * from a TUI selection. No path/package filtering happens here: `outdated` is config-filtered.
+   * Apply the upgrades that `buildChoices` picked from the already-filtered outdated set. Reuses the
+   * interactive write path (`PackageUpgrader`) verbatim — we only build the choices programmatically
+   * instead of from a TUI selection. No path/package filtering happens here.
    */
   private async applyUpgrades(
-    outdated: PackageInfo[],
-    { target = 'minor', json, agent = false }: HeadlessOptions
+    choices: Map<PackageInfo, PackageUpgradeChoice>,
+    { json, agent = false }: HeadlessOptions
   ): Promise<void> {
     const quiet = !!json || agent
-    const choices = this.buildChoices(outdated, target)
-    if (choices.size === 0) return
-
     const packageManager = PackageManagerDetector.resolve(this.options)
     // With --json or --agent, run the upgrader quietly: its own progress + the install child's
     // stdout go to stderr, leaving stdout for the report only.

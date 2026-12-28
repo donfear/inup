@@ -80,6 +80,12 @@ describe('buildHeadlessReport', () => {
 })
 
 describe('renderPlainReport', () => {
+  it('does not call dependencies up to date that it could not see', () => {
+    expect(renderPlainReport([], new Map(), [], 2)).toBe(
+      'No updates found, but 2 package.json file(s) could not be read.'
+    )
+  })
+
   it('reports an up-to-date project in one line', () => {
     expect(renderPlainReport([], new Map())).toBe(
       'All dependencies are up to date — no upgrades needed.'

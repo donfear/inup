@@ -36,6 +36,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Release notes of a package in a monorepo come from its own releases and its own changelog. The picker could show the notes another package in the repo published under the same version number.
 - An upgrade whose `package.json` or `pnpm-workspace.yaml` disappeared while inup ran is no longer counted in "Successfully upgraded".
 - `exclude` patterns in the config file are matched from the config file's directory. When inup ran in a subdirectory of the repo, a pattern such as `^packages/legacy` matched nothing and the excluded packages were reported and upgraded.
+- `--check` exits 2 when a `package.json` could not be read, as it does for a package that could not be looked up. It used to exit 0 and say that everything was up to date.
+- `--apply` always says what it did. When no update was within `--target`, it printed nothing at all.
+- A list in the config file that is not a list, such as `"ignore": "react"`, is reported. It was dropped without a word, so `--apply` upgraded the packages it should have left alone.
+- `--apply` upgrades a pnpm catalog entry that one package uses as a peer dependency and another as a regular one. Whether it did depended on which package it read first.
 
 ## [1.9.1] - 2026-11-14
 

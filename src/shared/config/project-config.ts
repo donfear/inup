@@ -386,6 +386,11 @@ function normalizeConfig(config: InupProjectConfig, configPath: string): InupPro
     const value = config[key]
     if (Array.isArray(value)) {
       normalized[key] = value.filter((item) => typeof item === 'string')
+    } else if (value !== undefined) {
+      // Never silently: without its `ignore` list, --apply would upgrade what the user holds back.
+      console.warn(
+        `Warning: ignoring invalid "${key}" in project config (expected a list such as ["react"], got ${JSON.stringify(value)})`
+      )
     }
   }
 

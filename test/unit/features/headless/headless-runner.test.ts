@@ -732,6 +732,32 @@ describe('HeadlessRunner.run', () => {
     logSpy.mockRestore()
   })
 
+  it.each([
+    ['nothing is outdated', UP_TO_DATE],
+    ['updates also exist', OUTDATED],
+  ])('--check exits 2 when a package.json could not be read and %s', async (_when, pkg) => {
+    mocks.scanResult.mockResolvedValue([pkg])
+    mocks.getUnreadableManifests.mockReturnValue([
+      { packageJsonPath: '/repo/packages/a/package.json', reason: 'bad JSON' },
+    ] as never)
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    process.exitCode = 0
+
+    try {
+      await new HeadlessRunner({ cwd: '/repo' }).run({ check: true })
+      expect(process.exitCode).toBe(2)
+      expect(String(logSpy.mock.calls[0][0])).not.toContain('up to date')
+
+      // Without --check it is a report, not a gate.
+      process.exitCode = 0
+      await new HeadlessRunner({ cwd: '/repo' }).run({})
+      expect(process.exitCode).toBe(0)
+    } finally {
+      mocks.getUnreadableManifests.mockReturnValue([])
+      logSpy.mockRestore()
+    }
+  })
+
   it('says on stderr which packages a filtered run checks, keeping --json stdout one document', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -987,6 +1013,31 @@ describe('HeadlessRunner.run', () => {
         dependencyType: 'dependencies',
         packageJsonPath: '/repo/package.json',
       })
+      logSpy.mockRestore()
+    })
+
+    it('says so when there was nothing to write, and why', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      const printedBy = async (packages: unknown[], options = {}) => {
+        logSpy.mockClear()
+        mocks.scanResult.mockResolvedValue(packages)
+        await new HeadlessRunner({ cwd: '/repo' }).run({ apply: true, ...options })
+        return logSpy.mock.calls.map(([line]) => String(line)).join('\n')
+      }
+
+      expect(await printedBy([UP_TO_DATE])).toBe(
+        'All dependencies are up to date — no upgrades needed.'
+      )
+      const majorOnly = await printedBy([MAJOR_ONLY, UP_TO_DATE])
+      expect(majorOnly).toContain(MAJOR_ONLY.name)
+      expect(majorOnly).toMatch(
+        /\nNothing was upgraded: --target minor leaves these as they are\.$/
+      )
+      expect(await printedBy([MINOR_ONLY], { target: 'patch' })).toContain('--target patch leaves')
+
+      expect(mocks.upgradePackages).not.toHaveBeenCalled()
+      // With --json, stdout is the report alone.
+      expect(JSON.parse(await printedBy([MAJOR_ONLY], { json: true })).outdated).toHaveLength(1)
       logSpy.mockRestore()
     })
 

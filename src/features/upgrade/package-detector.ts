@@ -335,6 +335,11 @@ export class PackageDetector {
           if (!existing.catalogReferencedBy.includes(rawDep.packageJsonPath)) {
             existing.catalogReferencedBy.push(rawDep.packageJsonPath)
           }
+          // --apply never writes a peer range. An entry that is also installed somewhere is not
+          // one, whichever package the scan met first.
+          if (existing.type === 'peerDependencies') {
+            existing.type = rawDep.type as DependencyEntry['type']
+          }
           return
         }
         const catalogEntry: DependencyEntry & { catalogReferencedBy: string[] } = {

@@ -128,18 +128,23 @@ export function buildHeadlessReport(
 export function renderPlainReport(
   outdated: PackageInfo[],
   vulnerabilities: VulnerabilityMap,
-  all: PackageInfo[] = outdated
+  all: PackageInfo[] = outdated,
+  unreadable = 0
 ): string {
   const held = packagesWithHolds(all).map((pkg) => ({ name: pkg.name, hold: pkg.heldByCooldown }))
   const failed = failedLookupNames(all).length
 
   if (outdated.length === 0) {
     // "Up to date" would be a lie while the cooldown is holding something back, and cannot be
-    // known at all for a package whose registry lookup failed.
+    // known at all for a package whose registry lookup failed, or in a file that can't be read.
+    const unknown = [
+      ...(failed > 0 ? [`${failed} package(s) could not be checked`] : []),
+      ...(unreadable > 0 ? [`${unreadable} package.json file(s) could not be read`] : []),
+    ]
     const headline =
-      failed === 0
+      unknown.length === 0
         ? 'All dependencies are up to date — no upgrades needed.'
-        : `No updates found, but ${failed} package(s) could not be checked.`
+        : `No updates found, but ${unknown.join(' and ')}.`
     return held.length === 0 ? headline : [headline, '', ...heldLines(held)].join('\n')
   }
 
