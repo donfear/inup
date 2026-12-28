@@ -12,6 +12,48 @@ export interface VulnerabilitySummary {
     severity: VulnerabilitySeverity
     url: string
   }>
+  heldFix?: HeldFix // The release-age cooldown holds back a version that fixes it
+}
+
+/** A version the release-age cooldown holds back, as of the scan. */
+export interface HeldVersion {
+  version: string
+  publishedAt: string // ISO publish time of that version
+  ageMinutes: number // How old it was when the scan ran
+  /**
+   * Minutes until this version clears the window, as of the scan. Answers the question the
+   * hold immediately raises — "so when can I have it?" — without the reader having to
+   * subtract the age from a window they may not have configured themselves. Like
+   * `ageMinutes`, it is a snapshot: it is measured against the clock at scan time.
+   */
+  eligibleInMinutes: number
+}
+
+/** A held version, and what to do to get it before the cooldown lets it through. */
+export interface HeldUpgrade extends HeldVersion {
+  takeEarly: string // `add "react@19.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`
+}
+
+/** The held version that fixes a known vulnerability nothing on offer fixes. */
+export interface HeldFix extends HeldUpgrade {
+  clears: number // How many of the package's advisories it fixes
+}
+
+/** The list that exempts packages from the cooldown in effect. */
+export interface ReleaseAgeExcludeSetting {
+  key: string // As it is spelled there: `minimumReleaseAgeExclude`, `npmPreapprovedPackages`, …
+  file: string
+  takesVersions: boolean // `name@1.2.3` works; npm takes names only
+}
+
+/**
+ * The package manager's own cooldown, for a run whose cooldown was set somewhere else (a flag, the
+ * inup config file). The install obeys it all the same.
+ */
+export interface InstallReleaseAge {
+  minutes: number
+  exclude: string[] // Packages exempt from it, as in `minimumReleaseAgeExclude`
+  excludeSetting: ReleaseAgeExcludeSetting
 }
 
 /**
@@ -22,17 +64,8 @@ export interface VulnerabilitySummary {
  * to the TUI badge, the --json report, and the GitHub Action PR body — a silent skip is
  * indistinguishable from being up to date, which is exactly the failure mode to avoid.
  */
-export interface CooldownHold {
-  version: string // Newest version withheld — what you would have been offered
-  publishedAt: string // ISO publish time of that version
-  ageMinutes: number // How old it was when the scan ran
-  /**
-   * Minutes until this version clears the window, as of the scan. Answers the question the
-   * hold immediately raises — "so when can I have it?" — without the reader having to
-   * subtract the age from a window they may not have configured themselves. Like
-   * `ageMinutes`, it is a snapshot: it is measured against the clock at scan time.
-   */
-  eligibleInMinutes: number
+export interface CooldownHold extends HeldVersion {
+  // `version` is the newest one withheld: what you would have been offered
   count: number // How many versions in total were withheld
 }
 
@@ -61,6 +94,8 @@ export interface PackageInfo {
   vulnerability?: VulnerabilitySummary // Security vulnerability info (loaded on demand)
   allVersions?: string[] // All available versions from registry
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
+  heldUpgrades?: HeldUpgrade[] // All the versions heldByCooldown counts, the lowest first
+  installedInCooldown?: HeldVersion // Nothing is on offer, and the installed version is itself inside the cooldown
   patchPins?: string[] // Version selectors of the pnpm patches pinned to this package (`16.3.5`, `^2.0.0`)
   heldByPatch?: string // pnpm patch key (`next@16.3.5`) the --apply bump would orphan, so it is skipped
   revertedByVerify?: string // The verify command this package's --apply upgrade failed, so it was put back
@@ -138,7 +173,10 @@ export interface UpgradeOptions extends VulnerabilityDisplayOptions {
   adaptive?: boolean
   concurrency?: number // Pin registry fetch parallelism (1..24) and disable adaptation
   minimumReleaseAge?: number // Minutes a version must have been public before it's offered. 0/absent disables.
-  minimumReleaseAgeExclude?: string[] // Package names/patterns exempt from minimumReleaseAge
+  minimumReleaseAgeExclude?: string[] // Package names/patterns exempt from minimumReleaseAge, optionally only at some versions (name@1.2.3)
+  minimumReleaseAgeSource?: string // Where minimumReleaseAge was set, for reports: a flag, inup's config file or the package manager's
+  minimumReleaseAgeExcludeSetting?: ReleaseAgeExcludeSetting // Where to exempt a package from it, for reports
+  installReleaseAge?: InstallReleaseAge // What the package manager will hold back on top, for reports
   global?: boolean // `inup -g`: the packages are global installs listed in a throwaway manifest
   audit?: boolean // Check vulnerabilities on every run; false skips it (--no-audit). Defaults to true
   verify?: string // Command the upgrades must keep passing (--verify or the config file); the ones it fails are reverted

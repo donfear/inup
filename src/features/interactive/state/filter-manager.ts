@@ -3,7 +3,7 @@ import type {
   PersistedFilters,
   VulnerabilityDisplayOptions,
 } from '../../../shared/types'
-import { shouldDisplayVulnerabilityForDependency } from '../../audit'
+import { showsVulnerability } from '../../audit'
 
 export interface FilterState extends PersistedFilters {
   filterMode: boolean // Whether we're in filter/search input mode
@@ -161,19 +161,19 @@ export class FilterManager {
     })
 
     // Hide rows that exist only to report a hold, unless they were asked for. The list
-    // means "things you can upgrade"; a row with nothing to select dilutes that.
-    if (!this.state.showCooldownHeld) {
-      filtered = filtered.filter((state) => !state.heldOnly)
-    }
+    // means "things you can upgrade"; a row with nothing to select dilutes that. One with a
+    // known vulnerability stays: only the cooldown keeps it from being on the list already.
+    const { showCooldownHeld } = this.state
+    filtered = filtered.filter(
+      (state) =>
+        !state.heldOnly ||
+        (showCooldownHeld && state.heldByCooldown) ||
+        showsVulnerability(state, options)
+    )
 
     // Apply vulnerability filter
     if (this.state.showOnlyVulnerable) {
-      filtered = filtered.filter(
-        (state) =>
-          shouldDisplayVulnerabilityForDependency(state.type, options) &&
-          !!state.vulnerability &&
-          state.vulnerability.count > 0
-      )
+      filtered = filtered.filter((state) => showsVulnerability(state, options))
     }
 
     return filtered

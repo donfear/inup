@@ -5,7 +5,7 @@ Run inup non-interactively to gate builds on outdated or vulnerable dependencies
 inup runs headless automatically when stdin or stdout isn't a TTY or `$CI` is set, so it never hangs in a pipeline waiting on the interactive UI. Both `--json` and `--check` are **read-only** — they report, they never edit `package.json` or install.
 
 ```bash
-inup --check                 # exit 1 if anything is outdated → fails the build
+inup --check                 # exit 1 if anything is outdated, or a security fix is held back → fails the build
 inup --json | jq             # structured drift report for dashboards/bots
 inup | cat                   # plain line-based report when piped to a log
 inup --apply                 # write safe in-range bumps + install (non-interactive)
@@ -59,6 +59,8 @@ Every advisory is **cross-referenced against the upgrade targets**, so you know 
 - `vulnerability.advisories[].fixedByRange` / `fixedByLatest` — does the in-range / latest target escape this advisory's affected range?
 - `vulnerability.fixedByRange` / `fixedByLatest` — does the target clear **every** advisory?
 
+With a [release-age cooldown](configuration.md#minimumreleaseage), the version that fixes an advisory may still be held back. inup doesn't apply it, but it never passes over it either: `vulnerability.heldFix` has the version and what to change to get it now, stderr says the same under `--apply` and `--json`, and `--check` exits `1` even when there is nothing else to upgrade. A vulnerability that no version fixes is shown in the report but doesn't fail the check, because nothing you could do would make it pass. The exception is an installed version that is itself inside the cooldown: that may be a bad release, and an older version may be safe, so it is listed in `installedInCooldown` and does fail the check.
+
 The summary includes a `vulnerable` count, and the payload carries a `schemaVersion` so scripts and agents can pin to a known shape.
 
 ## Output hygiene
@@ -68,7 +70,7 @@ With `--json`, stdout carries **only** the JSON document; all progress and warni
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Up to date |
-| `1` | Updates exist (`--check`) |
+| `1` | Updates exist, the cooldown holds back a security fix, or a vulnerable version without a fix is itself inside the cooldown (`--check`) |
 | `2` | Error, including an unknown flag or an invalid flag value, or a registry lookup failed (`--check`) |
 | `130` / `143` | Cancelled (Ctrl+C / `SIGTERM`) |
 

@@ -5,6 +5,8 @@ import {
   buildCooldownHold,
   countHeldPackages,
   packagesWithHolds,
+  releaseAgeExemption,
+  takeEarlyHint,
 } from '../../../src/shared/cooldown'
 import type { ParsedVersions } from '../../../src/shared/versions'
 
@@ -323,6 +325,70 @@ describe('applyReleaseAgeCooldown', () => {
     expect(decision.held).toBeUndefined()
   })
 
+  // How security fixes ship: 2.0.0 is out, and the fix for 1.x is published today.
+  const freshBackport = () =>
+    parsed({
+      latestVersion: '2.0.0',
+      allVersions: ['2.0.0', '1.0.2', '1.0.1', '1.0.0'],
+      publishTimes: {
+        '2.0.0': minutesAgo(10_000),
+        '1.0.2': minutesAgo(5),
+        '1.0.1': minutesAgo(9_000),
+        '1.0.0': minutesAgo(20_000),
+      },
+    })
+
+  it('reports a fresh release in the declared range although a newer major is on offer', () => {
+    const decision = run(freshBackport())
+
+    expect(decision.data.latestVersion).toBe('2.0.0')
+    expect(decision.held).toMatchObject({ version: '1.0.2', count: 1 })
+  })
+
+  it('does not report a fresh release that something newer in the range already replaces', () => {
+    const data = freshBackport()
+    data.publishTimes = { ...data.publishTimes, '1.0.1': minutesAgo(5), '1.0.2': minutesAgo(9_000) }
+
+    expect(run(data).held).toBeUndefined()
+  })
+
+  it('lists every held upgrade, the lowest first', () => {
+    const data = freshBackport()
+    data.publishTimes = { '2.0.0': minutesAgo(1), '1.0.2': minutesAgo(5), '1.0.1': minutesAgo(9) }
+
+    const decision = run(data)
+
+    expect(decision.held).toMatchObject({ version: '2.0.0', count: 3 })
+    expect(decision.heldUpgrades).toEqual([
+      { version: '1.0.1', publishedAt: minutesAgo(9), ageMinutes: 9, eligibleInMinutes: 51 },
+      { version: '1.0.2', publishedAt: minutesAgo(5), ageMinutes: 5, eligibleInMinutes: 55 },
+      { version: '2.0.0', publishedAt: minutesAgo(1), ageMinutes: 1, eligibleInMinutes: 59 },
+    ])
+  })
+
+  it('does not report a release that the project never takes anyway', () => {
+    // ignoreMajor: 2.0.0 would not be offered without the cooldown either. A 0.3.0 that an exact
+    // 0.2.3 reaches in range is offered, so it is reported.
+    const data = freshBackport()
+    data.publishTimes = { '2.0.0': minutesAgo(1), '1.0.2': minutesAgo(5) }
+    const neverOffered = (version: string) => semver.gte(version, '2.0.0')
+    expect(run(data, { neverOffered }).heldUpgrades?.map(({ version }) => version)).toEqual([
+      '1.0.2',
+    ])
+
+    const below1 = parsed({
+      latestVersion: '0.3.0',
+      allVersions: ['0.3.0', '0.2.3'],
+      publishTimes: { '0.3.0': minutesAgo(5) },
+    })
+    const pinned = {
+      installed: semver.parse('0.2.3'),
+      specifier: '0.2.3',
+      neverOffered: () => true,
+    }
+    expect(run(below1, pinned).held).toMatchObject({ version: '0.3.0' })
+  })
+
   it('still reports a hold that is newer than everything on offer', () => {
     const data = parsed({
       latestVersion: '10.0.0',
@@ -334,6 +400,72 @@ describe('applyReleaseAgeCooldown', () => {
 
     expect(decision.data.latestVersion).toBe('9.12.0')
     expect(decision.held).toMatchObject({ version: '10.0.0', count: 1 })
+  })
+
+  // A version published yesterday is in the project, and the ones around it are as fresh.
+  const freshInstalled = (over: Partial<ParsedVersions> = {}) =>
+    parsed({
+      latestVersion: '3.10.0',
+      allVersions: ['3.10.0', '3.9.0', '3.8.0'],
+      publishTimes: {
+        '3.10.0': minutesAgo(30),
+        '3.9.0': minutesAgo(50),
+        '3.8.0': minutesAgo(10_000),
+      },
+      ...over,
+    })
+  const caret = { installed: semver.parse('3.10.0'), specifier: '^3.10.0' }
+
+  it('says when the installed version is itself inside the window', () => {
+    expect(run(freshInstalled(), caret).installed).toEqual({
+      version: '3.10.0',
+      publishedAt: minutesAgo(30),
+      ageMinutes: 30,
+      eligibleInMinutes: 30,
+    })
+    expect(run(freshInstalled(), { ...caret, exemptRanges: ['3.9.0'] }).installed).toBeDefined()
+    // Somebody has checked exactly this one.
+    expect(run(freshInstalled(), { ...caret, exemptRanges: ['3.10.0'] }).installed).toBe(undefined)
+    expect(run(parsed()).installed).toBeUndefined()
+    const beta = freshInstalled({ prereleaseVersions: ['4.0.0-beta.1'] })
+    beta.publishTimes = { '4.0.0-beta.1': minutesAgo(2) }
+    const onBeta = { installed: semver.parse('4.0.0-beta.1'), specifier: '4.0.0-beta.1' }
+    expect(run(beta, onBeta).installed).toMatchObject({ version: '4.0.0-beta.1', ageMinutes: 2 })
+  })
+
+  it('never reports a version older than the installed one', () => {
+    const decision = run(freshInstalled(), caret)
+
+    expect(decision.withheldTotal).toBe(2)
+    expect(decision.held).toBeUndefined()
+    expect(decision.heldUpgrades).toEqual([])
+  })
+
+  it('reports what is newer when the installed version is fresh itself', () => {
+    const data = freshInstalled({
+      latestVersion: '4.0.0',
+      allVersions: ['4.0.0', '3.10.0', '3.9.0', '3.8.0'],
+    })
+    data.publishTimes = { ...data.publishTimes, '4.0.0': minutesAgo(1) }
+
+    expect(run(data, caret).heldUpgrades?.map(({ version }) => version)).toEqual(['4.0.0'])
+  })
+
+  it('does not report a release older than the prerelease on offer', () => {
+    // On the prerelease channel the newest of both channels is what a project is offered.
+    const data = parsed({
+      latestVersion: '1.2.0',
+      allVersions: ['1.2.0', '1.0.2'],
+      prereleaseVersions: ['3.0.0-rc.1', '1.0.0-beta.1'],
+      publishTimes: { '1.2.0': minutesAgo(5) },
+    })
+    const beta = { installed: semver.parse('1.0.0-beta.1'), specifier: '~1.0.0-beta.1' }
+
+    expect(run(data, beta).held).toBeUndefined()
+    // Without the rc it is the newest one.
+    expect(run({ ...data, prereleaseVersions: ['1.0.0-beta.1'] }, beta).held).toMatchObject({
+      version: '1.2.0',
+    })
   })
 
   it('reports every hold when the effective latest is an unparsable tag', () => {
@@ -348,6 +480,120 @@ describe('applyReleaseAgeCooldown', () => {
 
     expect(decision.data.latestVersion).toBe('latest')
     expect(decision.held).toMatchObject({ version: '1.2.0', count: 2 })
+  })
+})
+
+describe('versions exempt from the cooldown', () => {
+  it('offers an exempt version however fresh it is, and still withholds the others', () => {
+    const data = parsed({
+      latestVersion: '1.3.0',
+      allVersions: ['1.3.0', '1.2.0', '1.1.0', '1.0.0'],
+      publishTimes: {
+        '1.3.0': minutesAgo(1),
+        '1.2.0': minutesAgo(5),
+        '1.1.0': minutesAgo(10_000),
+        '1.0.0': minutesAgo(20_000),
+      },
+    })
+    const { data: gated, held } = run(data, { exemptRanges: ['1.2.0 || 9.9.9'] })
+    expect(gated.latestVersion).toBe('1.2.0')
+    expect(gated.allVersions).toEqual(['1.2.0', '1.1.0', '1.0.0'])
+    expect(held?.version).toBe('1.3.0')
+    // The packument is shared by every declaration of the package: never edited in place.
+    expect(data.publishTimes).toHaveProperty(['1.2.0'])
+  })
+
+  // What Yarn does with the same entries: a range reaches a prerelease only by naming one of the
+  // same version. pnpm and Bun take exact versions only.
+  it.each([
+    ['2.0.0-rc.2', '2.0.0-rc.2'],
+    ['^2.0.0-rc.1', '2.0.0-rc.3'],
+    ['^2.0.0', '2.0.0-rc.1'],
+    ['>=1.0.0', '2.0.0-rc.1'],
+    ['2.x', '2.0.0-rc.1'],
+    ['*', '2.0.0-rc.1'],
+  ])('exempting %s of a package with prereleases offers %s', (range, latest) => {
+    const data = parsed({
+      latestVersion: '2.0.0-rc.3',
+      allVersions: [],
+      prereleaseVersions: ['2.0.0-rc.3', '2.0.0-rc.2', '2.0.0-rc.1'],
+      publishTimes: {
+        '2.0.0-rc.3': minutesAgo(1),
+        '2.0.0-rc.2': minutesAgo(5),
+        '2.0.0-rc.1': minutesAgo(10_000),
+      },
+    })
+    const prerelease = { installed: semver.parse('2.0.0-rc.1'), specifier: '^2.0.0-rc.1' }
+    expect(run(data, { ...prerelease, exemptRanges: [range] }).data.latestVersion).toBe(latest)
+  })
+
+  it('has nothing to exempt from a registry without publish times', () => {
+    const data = parsed({ publishTimes: undefined })
+    expect(run(data, { exemptRanges: ['1.2.0'] }).data).toBe(data)
+  })
+})
+
+describe('releaseAgeExemption', () => {
+  it.each([
+    ['react', ['react'], 'all'],
+    ['@myorg/ui', ['@myorg/*'], 'all'],
+    ['react', ['vue', '@myorg/*'], []],
+    ['webpack', ['webpack@4.47.0 || 5.102.1'], ['4.47.0 || 5.102.1']],
+    ['webpack', ['webpack@4.47.0', 'webpack@5.102.1'], ['4.47.0', '5.102.1']],
+    ['webpack', ['webpack@4.47.0', 'web*'], 'all'],
+    ['@myorg/tool-a', ['@myorg/tool-*@1.2.3'], ['1.2.3']],
+    ['webpack-cli', ['webpack@4.47.0'], []],
+    // A version that was forgotten is not every version.
+    ['webpack', ['webpack@'], []],
+    // pnpm's `!name` takes a package back out of a pattern, wherever in the list it is.
+    ['@myorg/ui', ['!@myorg/ui', '@myorg/*'], []],
+    ['@myorg/api', ['@myorg/*', '!@myorg/ui'], 'all'],
+    ['react', [], []],
+  ] as const)('exempts %s under %j: %j', (name, entries, expected) => {
+    expect(releaseAgeExemption(name, entries)).toEqual(expected)
+  })
+})
+
+describe('takeEarlyHint', () => {
+  const file = 'pnpm-workspace.yaml'
+  const pnpm = { key: 'minimumReleaseAgeExclude', file, takesVersions: true }
+  const npm = { key: 'min-release-age-exclude', file: '~/.npmrc', takesVersions: false }
+  const inup = { ...pnpm, file: 'the inup config file' }
+  const at = (ageMinutes: number, version = '19.0.1') => ({ version, ageMinutes })
+
+  it('says what to add where, by version if the package manager takes one', () => {
+    expect(takeEarlyHint('@myorg/ui', at(5, '1.0.1'), pnpm)).toBe(
+      'add "@myorg/ui@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml'
+    )
+    expect(takeEarlyHint('react', at(5), npm)).toBe(
+      'add "react" to min-release-age-exclude in ~/.npmrc'
+    )
+  })
+
+  it("names the package manager's list too when its own cooldown refuses the version", () => {
+    const install = { minutes: 60, exclude: [], excludeSetting: npm }
+    expect(takeEarlyHint('react', at(5), inup, install)).toBe(
+      'add "react@19.0.1" to minimumReleaseAgeExclude in the inup config file and "react" to min-release-age-exclude in ~/.npmrc'
+    )
+    expect(takeEarlyHint('react', at(59), inup, { ...install, excludeSetting: pnpm })).toBe(
+      'add "react@19.0.1" to minimumReleaseAgeExclude in the inup config file and "react@19.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml'
+    )
+  })
+
+  it.each([
+    ['is old enough for it', 60, []],
+    ['is exempt there by name', 5, ['re*']],
+    ['is exempt there by version', 5, ['react@19.0.0 || 19.0.1']],
+  ])('names only one list when the version %s', (_, age, exclude) => {
+    const install = { minutes: 60, exclude, excludeSetting: npm }
+    expect(takeEarlyHint('react', at(age), inup, install)).toBe(
+      'add "react@19.0.1" to minimumReleaseAgeExclude in the inup config file'
+    )
+  })
+
+  it('names both when another version is exempt there', () => {
+    const install = { minutes: 60, exclude: ['react@19.0.0'], excludeSetting: npm }
+    expect(takeEarlyHint('react', at(5), inup, install)).toContain('in ~/.npmrc')
   })
 })
 

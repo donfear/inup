@@ -1094,18 +1094,24 @@ describe('progressive rendering', () => {
 
 describe('closing once the scan finds nothing to upgrade', () => {
   // A package the cooldown emptied out: listed so `c` can show it, nothing to select.
-  const heldRow = (name: string) =>
+  const hold = { version: '1.0.1', publishedAt: '', ageMinutes: 5, eligibleInMinutes: 5 }
+  const heldRow = (name: string, over: Partial<PackageSelectionState> = {}) =>
     makeSelectionState({
       name,
       heldOnly: true,
+      heldByCooldown: { ...hold, count: 1 },
       rangeVersion: '1.0.0',
       latestVersion: '1.0.0',
       hasRangeUpdate: false,
       hasMajorUpdate: false,
+      ...over,
     })
+  // Nothing newer exists; the installed version is fresh itself. Only a vulnerability lists it.
+  const freshRow = (name: string) =>
+    heldRow(name, { heldByCooldown: undefined, installedInCooldown: hold })
 
   // Keys are emitted directly: sendKeys waits on setTimeout, which these tests fake.
-  const namedKeys: Record<string, string> = { '\r': 'return', '\x1b': 'escape' }
+  const namedKeys: Record<string, string> = { '\r': 'return', '\x1b': 'escape', '\x1b[B': 'down' }
   const press = (str: string) =>
     fake.stdin.emit('keypress', str, {
       name: namedKeys[str] ?? (/^[a-z]$/.test(str) ? str : undefined),
@@ -1174,6 +1180,108 @@ describe('closing once the scan finds nothing to upgrade', () => {
     await finishLoading()
     const result = await promise
     expect(result.map((state) => state.selectedOption)).toEqual(['none', 'none'])
+  })
+
+  const advisory = {
+    count: 1,
+    highestSeverity: 'critical' as const,
+    advisories: [{ id: 1, title: 'Hole', severity: 'critical' as const, url: 'https://a.example' }],
+  }
+  const auditing = { total: 2, completed: 0, failed: 0, isRunning: true, hasData: false }
+  const audited = { ...auditing, completed: 2, isRunning: false, hasData: true }
+
+  it('waits for the audit of the held rows, then closes when it finds nothing', async () => {
+    const { promise, tick, finishLoading, isSettled, vulnerabilityAuditController } = startLoading([
+      heldRow('held-a'),
+    ])
+    vulnerabilityAuditController.getProgress.mockReturnValue(auditing)
+    await finishLoading()
+    expect(isSettled()).toBe(false)
+
+    vulnerabilityAuditController.getProgress.mockReturnValue(audited)
+    await tick()
+    expect(await promise).toHaveLength(1)
+  })
+
+  it('lists a held row once the audit finds a vulnerability, and stays open for it', async () => {
+    const states = [heldRow('held-a'), heldRow('held-b')]
+    const { promise, tick, finishLoading, isSettled, vulnerabilityAuditController } =
+      startLoading(states)
+    vulnerabilityAuditController.getProgress.mockReturnValue(auditing)
+    await finishLoading()
+    expect(stripAnsi(stdout.output())).not.toContain('held-b')
+
+    states[1].vulnerability = advisory
+    vulnerabilityAuditController.getProgress.mockReturnValue(audited)
+    await tick()
+    expect(isSettled()).toBe(false)
+    expect(stripAnsi(stdout.output())).toMatch(/held-b -* \[CRIT\]/)
+    expect(stripAnsi(stdout.output())).not.toContain('held-a')
+
+    press('q')
+    await promise
+  })
+
+  it('lists a fresh installed version only for a vulnerability, and counts it nowhere else', async () => {
+    const render = vi.spyOn(UIRenderer.prototype, 'renderInterface')
+    const states = [freshRow('fresh-a'), freshRow('fresh-b'), makeSelectionState({ name: 'm-pkg' })]
+    const { promise, tick, finishLoading } = startLoading(states)
+    await finishLoading()
+    press('c')
+    expect(lastFrame(render).states.map(({ name }) => name)).toEqual(['m-pkg'])
+    // More rows than are listed would read as a filter that is on.
+    expect(stripAnsi(stdout.output())).toContain('Showing all 1 packages')
+    expect(stripAnsi(stdout.output())).not.toContain('matches')
+
+    states[1].vulnerability = advisory
+    await tick()
+    expect(lastFrame(render).states.map(({ name }) => name)).toEqual(['fresh-b', 'm-pkg'])
+    // It is not held, so it must not be taken off the number of held packages.
+    expect(lastFrame(render).options?.cooldownHeldListed).toBe(0)
+    expect(stripAnsi(stdout.output())).toContain('Showing all 2 packages')
+
+    press('q')
+    await promise
+    render.mockRestore()
+  })
+
+  it('closes over fresh installed versions without a vulnerability, with c on too', async () => {
+    const { promise, finishLoading } = startLoading([freshRow('fresh-a')])
+    press('c')
+    await finishLoading()
+    expect(await promise).toHaveLength(1)
+  })
+
+  it('keeps the cursor on its package when the audit lists a held row above it', async () => {
+    const render = vi.spyOn(UIRenderer.prototype, 'renderInterface')
+    const states = [
+      heldRow('a-held'),
+      heldRow('a-held'),
+      heldRow('b-held'),
+      makeSelectionState({ name: 'm-pkg' }),
+      makeSelectionState({ name: 'n-pkg' }),
+    ]
+    const { promise, tick, finishLoading } = startLoading(states)
+    await finishLoading()
+    press('\x1b[B')
+    const focused = () => {
+      const frame = lastFrame(render)
+      return frame.states[frame.row].name
+    }
+    expect(focused()).toBe('n-pkg')
+    expect(lastFrame(render).options?.cooldownHeldListed).toBe(0)
+
+    states[0].vulnerability = advisory
+    states[2].vulnerability = advisory
+    await tick()
+    expect(lastFrame(render).states).toHaveLength(4)
+    expect(focused()).toBe('n-pkg')
+    // The other a-held row is still not listed, so the header has to go on counting a-held.
+    expect(lastFrame(render).options?.cooldownHeldListed).toBe(1)
+
+    press('q')
+    await promise
+    render.mockRestore()
   })
 
   it('stays open while held rows are on show with c, and closes once they are hidden', async () => {

@@ -66,10 +66,11 @@ export function createSelectionStates(
 ): PackageSelectionState[] {
   // A package the cooldown emptied out is not outdated — every version newer than the
   // installed one is inside the window — but it is exactly what the run needs to be able
-  // to show. It earns a row, marked `heldOnly` so the filters can keep it out of the way.
+  // to show. It earns a row, marked `heldOnly` so the filters can keep it out of the way. So does
+  // one with a fresh installed version: the audit may find a vulnerability in it.
   const relevantPackages = includeUpToDate
     ? packages
-    : packages.filter((p) => p.isOutdated || p.heldByCooldown !== undefined)
+    : packages.filter((p) => p.isOutdated || p.heldByCooldown || p.installedInCooldown)
   const uniquePackages = deduplicatePackages(relevantPackages)
 
   return Array.from(uniquePackages.values()).map(({ pkg, packageJsonPaths }) => {
@@ -105,6 +106,8 @@ export function createSelectionStates(
       deprecated: pkg.deprecated,
       enginesNode: pkg.enginesNode,
       heldByCooldown: pkg.heldByCooldown,
+      heldUpgrades: pkg.heldUpgrades,
+      installedInCooldown: pkg.installedInCooldown,
       patchHold:
         rangePatch || latestPatch
           ? {
@@ -112,7 +115,7 @@ export function createSelectionStates(
               ...(latestPatch && { latest: latestPatch }),
             }
           : undefined,
-      heldOnly: !pkg.isOutdated && pkg.heldByCooldown !== undefined,
+      heldOnly: !pkg.isOutdated && Boolean(pkg.heldByCooldown || pkg.installedInCooldown),
       vulnerability: getCachedSummary(pkg.name, pkg.currentVersion, pkg.type),
       allVersions: pkg.allVersions,
     }

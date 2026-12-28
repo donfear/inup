@@ -92,19 +92,25 @@ export class PackageManagerDetector {
     return PackageManagerDetector.find(cwd, { quiet: true })?.name
   }
 
+  /** The version in `packageManager` of the package.json in `dir`, when that names `name`. */
+  static declaredVersion(dir: string, name: PackageManager): string | undefined {
+    try {
+      const { packageManager } = readPackageJson(join(dir, 'package.json'))
+      const declared = /^(\w+)@(\d.*)/.exec(packageManager ?? '')
+      return declared?.[1] === name ? declared[2] : undefined
+    } catch {
+      return undefined // No package.json, or an invalid one.
+    }
+  }
+
   /**
    * The major version of `name` that the project in `dir` uses, where it can be told without running
    * it: from `packageManager`, and for Yarn also from the format of the lockfile. Files that can't be
    * read tell nothing.
    */
   static majorVersion(dir: string, name: PackageManager): number | undefined {
-    try {
-      const { packageManager } = readPackageJson(join(dir, 'package.json'))
-      const declared = /^(\w+)@(\d+)/.exec(packageManager ?? '')
-      if (declared?.[1] === name) return Number(declared[2])
-    } catch {
-      // No package.json, or an invalid one: the lockfile may still tell.
-    }
+    const declared = PackageManagerDetector.declaredVersion(dir, name)
+    if (declared) return Number.parseInt(declared, 10)
     if (name !== 'yarn') return undefined
     try {
       const lockfile = readOptionalText(join(dir, 'yarn.lock'))

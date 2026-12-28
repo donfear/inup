@@ -190,6 +190,7 @@ describe('FilterManager cooldown-held rows', () => {
       name,
       type: 'dependencies',
       heldOnly,
+      ...(heldOnly && { heldByCooldown: { version: '1.0.1' } }),
     }) as never
 
   it('hides held-only rows by default and reveals them on toggle', () => {
@@ -205,6 +206,26 @@ describe('FilterManager cooldown-held rows', () => {
     expect(fm.getFilteredStates(states).map((s) => s.name)).toEqual(['axios', 'zod'])
 
     fm.toggleCooldownHeldFilter()
+    expect(fm.getFilteredStates(states).map((s) => s.name)).toEqual(['axios'])
+  })
+
+  it('shows one with a known vulnerability without being asked', () => {
+    const vulnerable = (name: string, type: string, count = 1) =>
+      ({ name, type, heldOnly: true, vulnerability: { count } }) as never
+    const fm = new FilterManager()
+    const states = [
+      vulnerable('axios', 'dependencies'),
+      vulnerable('clean', 'dependencies', 0),
+      vulnerable('peer', 'peerDependencies'),
+      row('zod', true),
+    ]
+
+    // A peer's vulnerability is not on show either, unless the config asks for it.
+    expect(fm.getFilteredStates(states).map((s) => s.name)).toEqual(['axios'])
+    expect(
+      fm.getFilteredStates(states, { showPeerDependencyVulnerabilities: true }).map((s) => s.name)
+    ).toEqual(['axios', 'peer'])
+    fm.toggleVulnerableFilter()
     expect(fm.getFilteredStates(states).map((s) => s.name)).toEqual(['axios'])
   })
 
