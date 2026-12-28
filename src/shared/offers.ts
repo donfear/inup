@@ -93,8 +93,8 @@ export function selectOffers(
   if (
     tagged &&
     semver.prerelease(tagged) &&
-    ![installed.version, ...newer].includes(tagged) &&
-    // Of two builds with a hash nobody can say which is newer, the tag or not.
+    // Not one of its own channel, which is an update like any other or the ceiling. Nor one of two
+    // builds with a hash: nobody can say which is newer, the tag or not.
     (!isPrerelease || semver.parse(tagged)?.compareMain(installed) || elsewhere.includes(tagged))
   ) {
     const message = messages.get(tagged)
@@ -114,9 +114,14 @@ export function selectOffers(
   const latestVersion =
     taggedPrerelease ?? highestOverallVersion(allVersions, prereleaseVersions) ?? installed.version
   // Not once there is something newer to go to.
-  const [newestElsewhere] = elsewhere
-  if (newestElsewhere && newestElsewhere !== tagged && semver.gt(newestElsewhere, latestVersion)) {
-    notOffered.push({ version: newestElsewhere, reason: 'otherChannel' })
+  const other = elsewhere.find(isFine) ?? elsewhere[0]
+  if (other && other !== tagged && semver.gt(other, latestVersion)) {
+    const message = messages.get(other)
+    notOffered.push({
+      version: other,
+      reason: 'otherChannel',
+      ...(message ? { deprecated: message } : {}),
+    })
   }
 
   const newerVersions = () => {

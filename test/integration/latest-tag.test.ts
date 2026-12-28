@@ -557,6 +557,11 @@ describe('the version on offer is the one the author means', () => {
       version: '1.1.0',
       inCooldown: true,
     })
+    const exempt = {
+      'pnpm-workspace.yaml': `${cooldown['pnpm-workspace.yaml']}minimumReleaseAgeExclude:\n  - hasty\n`,
+    }
+    const taken = await run({ dependencies: { hasty: '^1.0.0' } }, { check: true }, exempt)
+    expect(taken.stdout).toContain("above the registry's latest tag (1.0.0)]")
   }, 30_000)
 
   it('has the release notes up to the tag, with those of the deprecated versions on the way', async () => {
@@ -569,6 +574,10 @@ describe('the version on offer is the one the author means', () => {
       to: '0.89.1',
       breaking: ['0.89.1'],
       omitted: ['0.79.7', '0.89.1'],
+    })
+    expect(await history('lab', '^7.0.1-beta.25')).toMatchObject({
+      to: '9.0.0-beta.11',
+      omitted: ['9.0.0-beta.11'],
     })
     expect(await history('taken', '^1.0.0')).toMatchObject({
       to: '1.1.0',

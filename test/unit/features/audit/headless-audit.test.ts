@@ -328,9 +328,32 @@ describe('summarizeVulnerabilities', () => {
       expect(asked).toHaveLength(2)
       expect(none.get(hopeless)).not.toHaveProperty('fixUnknown')
 
+      const age = { publishedAt: '', ageMinutes: 60, eligibleInMinutes: 60 }
+      const waiting = { version: '1.2.0', ...age, takeEarly: 'exempt it' }
+      const held = { ...stuck('1.1.0', '1.2.0', '1.3.0'), heldUpgrades: [waiting] }
+      const { heldFix } =
+        (await summarize([held], { stuck: [hole('A', 'high', { 1: '<1.1.0', 2: '1.3.0' })] })).get(
+          held
+        ) ?? {}
+      expect(heldFix?.version).toBe('1.2.0')
+      expect(asked).toHaveLength(2)
+
       const ahead = stuck('1.1.0', '1.2.0')
       const holes = { stuck: [hole('A', 'high', { 1: '1.0.0 || 1.2.0' })] }
       await summarize([ahead], holes, new Map([[ahead, '1.2.0']]))
+      expect(asked).toHaveLength(2)
+    })
+
+    it('asks when all there is on offer is older than the one in use', async () => {
+      const pkg = { ...stuck('1.1.0', '1.2.0'), latestVersion: '0.9.0' }
+      const holes = { stuck: [hole('A', 'high', { 1: '1.0.0', 2: '1.2.0' })] }
+      const result = await summarize([pkg], holes)
+      expect(result.get(pkg)).toMatchObject({ notOfferedFix: { version: '1.1.0' } })
+    })
+
+    it('does not ask about what lies before the version that was written', async () => {
+      const pkg = { ...stuck('1.1.0', '1.2.0', '1.3.0'), applied: '^1.2.0' }
+      await summarize([pkg], { stuck: [hole('A', 'high', { 1: '1.0.0', 2: '>=1.2.0' })] })
       expect(asked).toHaveLength(2)
     })
 

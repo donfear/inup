@@ -179,9 +179,11 @@ function withoutExempt(
 export function versionsInCooldown(
   versions: string[],
   publishTimes: ParsedVersions['publishTimes'],
-  { minimumReleaseAgeMinutes, exemptRanges = [] }: Partial<CooldownContext>
+  {
+    minimumReleaseAgeMinutes,
+    exemptRanges = [],
+  }: Pick<CooldownContext, 'minimumReleaseAgeMinutes' | 'exemptRanges'>
 ): Set<string> {
-  if (!minimumReleaseAgeMinutes) return new Set()
   const times = withoutExempt(publishTimes, exemptRanges)
   const { withheld } = partitionVersionsByReleaseAge(versions, times, minimumReleaseAgeMinutes)
   return new Set(withheld.map(({ version }) => version))

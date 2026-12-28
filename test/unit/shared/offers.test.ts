@@ -207,6 +207,17 @@ describe('selectOffers()', () => {
       })
       const released = published([...all, '1.0.0'])
       expect(offersFor('^1.0.0-preview.1', released)).toMatchObject({ notOffered: [] })
+      // Rather one that is not deprecated, and once, also when the tag is on it.
+      const named = (gone: Record<string, string>, tag?: string) =>
+        offersFor('^1.0.0-preview.2', published([...all, '1.0.0-rc.2'], { gone, tag })).notOffered
+      const [rc1, rc2] = ['1.0.0-rc.1', '1.0.0-rc.2']
+      expect(named({ [rc2]: 'broken' })).toEqual([{ version: rc1, reason: 'otherChannel' }])
+      expect(named({ [rc1]: 'broken', [rc2]: 'broken' })).toEqual([
+        { version: rc2, reason: 'otherChannel', deprecated: 'broken' },
+      ])
+      expect(named({ [rc1]: 'broken', [rc2]: 'broken' }, rc2)).toEqual([
+        { version: rc2, reason: 'deprecated', deprecated: 'broken' },
+      ])
     })
 
     describe('that the tag is on', () => {

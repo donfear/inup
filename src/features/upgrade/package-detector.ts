@@ -673,14 +673,14 @@ export class PackageDetector {
   ): NotOffered[] {
     const versions = newerVersions()
     const exemption = releaseAgeExemption(name, this.minimumReleaseAgeExclude)
-    const held = versionsInCooldown(
-      versions.map(({ version }) => version),
-      data.publishTimes,
-      {
-        minimumReleaseAgeMinutes: exemption === 'all' ? 0 : this.minimumReleaseAge,
-        exemptRanges: exemption === 'all' ? [] : exemption,
-      }
-    )
+    const held =
+      exemption === 'all'
+        ? new Set()
+        : versionsInCooldown(
+            versions.map(({ version }) => version),
+            data.publishTimes,
+            { minimumReleaseAgeMinutes: this.minimumReleaseAge, exemptRanges: exemption }
+          )
     return versions.map((one) => ({
       ...one,
       ...(held.has(one.version) ? { inCooldown: true } : {}),

@@ -38,16 +38,16 @@ export function remainingQuestions(
     // Without an answer to the first question there is none to a second one.
     const isAnswered = versionsInQuestion(pkg, current).every((one) => known.of(pkg.name, one))
     if (!isAnswered) return []
-    const versions = unansweredFixes(pkg, openAdvisories(pkg, known, current), known, current)
+    const versions = possibleFixes(pkg, openAdvisories(pkg, known, current), known, current)
     return versions.length > 0 ? [{ name: pkg.name, versions }] : []
   })
 }
 
 /**
- * The newer versions that may fix what nothing on offer does, as far as nobody was asked about them.
- * Those that are known to have every open hole are not among them.
+ * The newer versions that may fix what nothing on offer does: without those that are known to have
+ * every open hole.
  */
-function unansweredFixes(
+function possibleFixes(
   pkg: PackageInfo,
   counted: VulnerabilityInfo[],
   known: KnownAdvisories,
@@ -66,7 +66,6 @@ function unansweredFixes(
   return versionsOf(pkg.newerVersions?.() ?? []).filter(
     (version) =>
       isNewer(version) &&
-      known.of(pkg.name, version) === undefined &&
       open.some((advisory) => !isAffected(version, advisory.vulnerable_versions))
   )
 }
@@ -125,7 +124,7 @@ function summarize(
 
   const targets = [
     ...versionsInQuestion(pkg, undefined),
-    ...unansweredFixes(pkg, open, known, installed),
+    ...possibleFixes(pkg, open, known, installed),
   ]
   return {
     count: open.length,

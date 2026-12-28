@@ -239,8 +239,27 @@ describe('findHeldFixes, with versions that are not offered', () => {
       clears: 1,
     })
     // The range is that of the version that was just written.
-    const written = { ...beyond(onHold(), ...all), applied: '^2.0.0' }
-    expect(await fixOf(written, '<3.0.0')).toMatchObject({ version: '3.0.0' })
+    const written = { ...beyond(onHold(), passed('2.1.0', 'broken')), applied: '^2.0.0' }
+    expect(await fixOf(written, '<2.1.0')).toMatchObject({ version: '2.1.0' })
+  })
+
+  it('is none when a newer one on offer does the same, nor one that only waits', async () => {
+    const passed: NotOffered = { version: '1.1.0', reason: 'notNewest' }
+    const offered = { ...onHold(), latestVersion: '2.0.0', hasMajorUpdate: true }
+    expect(await heldFixes(beyond(offered, passed), ['<1.1.0'])).toEqual({})
+    // Both wait, and each has the hole that the other one fixes.
+    const waiting = onHold('1.1.0', '1.2.0')
+    const pkg = { ...waiting, newerVersions: () => [passed, { ...passed, version: '1.2.0' }] }
+    expect(await heldFixes(pkg, ['1.0.0 || 1.1.0', '1.0.0 || 1.2.0'])).toEqual({
+      heldFix: { ...held('1.1.0'), clears: 1 },
+    })
+  })
+
+  it('counts what the installed version has', async () => {
+    const pkg = beyond(onHold(), { version: '1.2.0', reason: 'notNewest' })
+    expect(await heldFixes(pkg, ['1.1.0'], '1.1.0')).toMatchObject({
+      notOfferedFix: { version: '1.2.0', clears: 1 },
+    })
   })
 
   it('counts out the prereleases, about which npm says nothing', () => {

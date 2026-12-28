@@ -4,6 +4,7 @@ import {
   buildHeadlessReport,
   renderNothingUpgraded,
   renderPlainReport,
+  unofferedFixLines,
 } from '../../../../src/features/headless/report'
 import { HEADLESS_SCHEMA_VERSION } from '../../../../src/features/headless/types'
 import type { NotOffered, PackageInfo } from '../../../../src/shared/types'
@@ -838,6 +839,12 @@ describe('newer versions that are not offered', () => {
     const found = new Map([[pkg, vulnerability({ heldFix, notOfferedFix })]])
     const report = buildHeadlessReport([pkg], [], found)
     expect(report.vulnerableWithoutUpdate[0].reason).toBe('heldByCooldown')
+    // A run without a report has both in the notice about the cooldown.
+    expect(unofferedFixLines(found)).toEqual([])
+    expect(unofferedFixLines(new Map([[pkg, vulnerability({ notOfferedFix })]]))).toEqual([
+      '1 package(s) have a known vulnerability that no upgrade on offer fixes:',
+      "  test-pkg  ^1.0.0  [vuln: 2 high → fixed by 3.0.0, which is above the registry's latest tag (1.0.0)]",
+    ])
   })
 
   it('are named next to an update that does not fix it', () => {

@@ -102,6 +102,9 @@ describe('prereleasesFor()', () => {
       'next.1',
     ])
     expect(elsewhere('dev.5', 'dev.6', 'canary.7')).toEqual([])
+    // A date is no hash, also where another build has one.
+    const builds = ['nightly-20261112', 'canary-0363bc2b']
+    expect(elsewhere('dev-20261111', ...builds)).toEqual(['nightly-20261112'])
   })
 
   it.each([
