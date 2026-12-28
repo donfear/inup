@@ -163,12 +163,16 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # Each has less time than the job, so that the upload still has some.
       - name: Scenarios
         run: pnpm lab
+        timeout-minutes: 6
       - name: Random keys
         run: pnpm lab fuzz --seeds 12
+        timeout-minutes: 4
       - name: Upload the screens of what failed
-        if: failure()
+        if: failure() || cancelled()
+        timeout-minutes: 2
         uses: actions/upload-artifact@v7
         with:
           name: picker-lab
