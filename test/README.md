@@ -27,15 +27,21 @@ test/
 ├── integration/             # Integration tests
 │   ├── package-managers.test.ts
 │   ├── services.test.ts
-│   └── apply-config-invariant.test.ts
+│   ├── apply-config-invariant.test.ts
+│   ├── private-registry-names.test.ts     # which registry may learn which package name
+│   └── private-registry-names-cli.test.ts # the same table with the built CLI
+├── e2e/                     # Real package managers, run in CI (`node test/e2e/<file>`)
 ├── fixtures/                # Test fixtures and factories
 │   ├── test-package/        # Sample package for integration detection tests
+│   ├── private-registry-rows.ts       # the table: npm configs, and who is asked with them
 │   ├── package-info-factory.ts        # makePackageInfo(overrides)
 │   ├── selection-state-factory.ts     # makeSelectionState(overrides)
 │   └── performance-snapshot-factory.ts # makeSnapshot(overrides)
 └── helpers/                 # Shared test infrastructure
     ├── setup.ts             # hoisted() wrapper around vi.hoisted
     ├── screen.ts            # screenOf(output) — what a terminal shows after it
+    ├── registry-recorder.ts # recordRegistries() — one local server that gets every request
+    ├── redirect-requests.cjs # the same for a CLI in a process of its own
     ├── fake-stdin.ts        # installFakeStdin() — raw-mode TTY stand-in
     └── terminal-capture.ts  # captureStdout()/captureStderr() with geometry
 ```

@@ -13,7 +13,7 @@ export interface RecordedRequest {
   body: string
 }
 
-/** Where a request was really headed, for the server that gets all of them. */
+/** Where a request was really headed, for the server that gets all of them. redirect-requests.cjs sets it, too. */
 const ORIGIN_HEADER = 'x-test-origin'
 
 /**
@@ -95,6 +95,8 @@ export async function recordRegistries() {
   }
 
   return {
+    /** For a process of its own, see redirect-requests.cjs. */
+    port,
     requests,
     escaped,
     install,

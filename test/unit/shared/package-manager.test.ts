@@ -327,7 +327,7 @@ describe('PackageManagerDetector', () => {
       try {
         // Nothing to go by: stops at the .git, so the machine's own files can't answer.
         mkdirSync(join(testDir, '.git'))
-        expect(PackageManagerDetector.detectQuietly(testDir)).toBe('npm')
+        expect(PackageManagerDetector.detectQuietly(testDir)).toBeUndefined()
 
         writeFileSync(join(testDir, 'yarn.lock'), '')
         writeFileSync(join(testDir, 'package-lock.json'), '')
@@ -363,6 +363,8 @@ describe('PackageManagerDetector', () => {
       expect(major('yarn')).toBe(1)
       writeFileSync(join(testDir, 'yarn.lock'), '__metadata:\n  version: 9\n')
       expect(major('yarn')).toBe(2)
+      writeFileSync(join(testDir, 'yarn.lock'), '# yarn lockfile v1\0')
+      expect(major('yarn')).toBeUndefined()
       declare('yarn@1.22.22')
       expect(major('yarn')).toBe(1)
       expect(major('pnpm')).toBeUndefined()

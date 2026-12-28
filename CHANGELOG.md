@@ -11,14 +11,17 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - One bad line in an `.npmrc` no longer sends the names of private packages to the public registry. A variable that isn't set (often `${NPM_TOKEN}` on a developer's machine), a `tokenHelper` with a variable, a token with broken quotes or a `cafile` that is a folder made inup ignore the whole file, its `@scope:registry` lines included, and look those packages up on registry.npmjs.org. So did a line like `cache=${CI_PROJECT_DIR}/.npm` when inup was started with `npm run` or `npx`. Now the rest of the file counts.
 - When your npm config names a registry that inup can't use, the packages it is for are not looked up, and a warning names the file and the reason. That is an address with a variable that isn't set, one that is empty, or one that is no web address, for `registry` as well as for `@scope:registry`. The same goes for a config file that can't be read. Before, inup asked the public registry.
-- Started in a package of a workspace, inup uses the `.npmrc` in the workspace root. Before, it missed the registries set there and asked the public one. As in npm, pnpm and Bun, that goes only for packages that the workspace lists as its members, not for every project in its folder.
+- Started in a package of a workspace, inup uses the `.npmrc` in the workspace root. Before, it missed the registries set there and asked the public one. As in npm, Bun and pnpm 11 and newer, that goes only for packages that the workspace lists as its members. pnpm 10 and older use the root's `.npmrc` in every project below it, so there inup does the same.
+- Started as `yarn inup` or from a script with Yarn 1, inup asks the registry that your `.npmrc` names. Yarn passes its own default on to everything it runs, so inup asked registry.yarnpkg.com instead. pnpm 10 and older do that when they can't use a line of your `.npmrc`.
+- inup finds the global `npmrc` that npm uses when npm's prefix is not the folder of Node.js, as with Homebrew, when the project's `.npmrc` names it with `globalconfig=`, and when inup is started with `pnpm run` of pnpm 10. Before, it missed the registries set there and asked the public one.
 - An `_auth` without a registry is sent only to the default registry of the file it is in. Before, every registry without credentials of its own received it.
 
 Registries set outside `.npmrc` (`.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.toml`) are still not read. [The guide](docs/guide/faq.md#do-private-registries-and-npmrc-work) says when a private name can still reach the public registry, and what to do about it.
 
 ### Changed
 
-- The `.npmrc` of a workspace member no longer counts when inup is started there, because npm, Bun and pnpm 11 and newer ignore it as well. A warning says so when it names a registry or a token: move those lines to the `.npmrc` in the workspace root. With pnpm 10 and older and with Yarn 1, which do read it, it still counts. If the two files disagree and inup can't tell the version, it doesn't look the packages up until `packageManager` in package.json names it.
+- The `.npmrc` of a workspace member no longer counts when inup is started there, because npm, Bun and pnpm 11 and newer ignore it as well. A warning says so when it names a registry or a token: move those lines to the `.npmrc` in the workspace root. With pnpm 10 and older and with Yarn 1, which do read it, it still counts.
+- When versions of your package manager would ask different registries for a package, and inup can't tell which version you use, it doesn't look that package up. That can happen with pnpm and Yarn, in a workspace member with an `.npmrc` of its own and, with pnpm, in a project that lies in a workspace without being listed there. A warning names the files: write `"packageManager": "pnpm@12.21.0"`, or whichever you use, into package.json.
 
 ### Fixed
 
