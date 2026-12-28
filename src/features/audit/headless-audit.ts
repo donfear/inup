@@ -1,10 +1,9 @@
 import type { PackageInfo } from '../../shared/types'
-import { parseCurrentVersion } from '../../shared/versions'
 import { findHeldFix } from './held-fix'
 import type { KnownAdvisories } from './known-advisories'
 import { worstFirst } from './severity'
 import type { HeadlessVulnerability, VersionAdvisory } from './types'
-import { upgradeClears } from './upgrade-clears'
+import { isUpgrade, upgradeClears } from './upgrade-clears'
 import type { VulnerabilityInfo } from './vulnerability-checker'
 
 type Installed = ReadonlyMap<PackageInfo, string | undefined>
@@ -49,17 +48,16 @@ function summarize(
   known: KnownAdvisories,
   installed: string | undefined
 ): HeadlessVulnerability {
+  const { currentVersion, rangeVersion, latestVersion } = pkg
   /** What still affects an upgrade target. Undefined when that isn't known. */
   const left = (target: string) => known.of(pkg.name, target)
-  // Going back to an older version than the installed one is no upgrade.
-  const goesBack = (target: string) => installed !== undefined && isOlder(target, installed)
-  const fixes = (target: string) => !goesBack(target) && left(target)?.length === 0
-  const clears = (target: string, { vulnerable_versions }: VulnerabilityInfo) =>
-    !goesBack(target) && left(target) !== undefined && upgradeClears(target, vulnerable_versions)
+  const fixes = (target: string) =>
+    isUpgrade(currentVersion, target, installed) && left(target)?.length === 0
+  const clears = (target: string, { vulnerable_versions: affected }: VulnerabilityInfo) =>
+    left(target) !== undefined && upgradeClears(currentVersion, target, affected, installed)
 
-  const { rangeVersion, latestVersion } = pkg
   const targets = versionsInQuestion(pkg, undefined)
-  const heldFix = findHeldFix(pkg, open, known)
+  const heldFix = findHeldFix(pkg, open, known, installed)
   return {
     count: open.length,
     highestSeverity: open[0].severity,
@@ -83,9 +81,4 @@ export function describeAdvisory({
   vulnerable_versions: vulnerableVersions,
 }: VulnerabilityInfo): VersionAdvisory {
   return { id, title, severity, url, vulnerableVersions }
-}
-
-function isOlder(version: string, than: string): boolean {
-  const [a, b] = [parseCurrentVersion(version), parseCurrentVersion(than)]
-  return a !== null && b !== null && a.compare(b) < 0
 }

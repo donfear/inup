@@ -11,7 +11,7 @@ import {
   type AuditFailure,
   type AuditPackageInput,
   auditKey,
-  describeHeldFixes,
+  describeCooldownNotices,
   fetchVulnerabilitiesPerVersion,
   type HeadlessVulnerability,
   KnownAdvisories,
@@ -23,9 +23,9 @@ import { PackageDetector, PackageUpgrader, VerifiedUpgrade } from '../upgrade'
 import { renderAgentReport } from './agent-report'
 import {
   buildHeadlessReport,
+  cooldownNotices,
   failedLookupNames,
   type HeadlessRunFindings,
-  heldFixNotices,
   renderPlainReport,
 } from './report'
 import type { ApplyTarget, HeadlessOptions } from './types'
@@ -34,9 +34,9 @@ import { upgradePaths } from './upgrade-paths'
 /**
  * Non-interactive entry point. Resolves the outdated list without rendering the TUI, then either
  * emits a JSON report (--json), a short one for AI agents (--agent) or a plain line-based report.
- * With --check, sets a non-zero exit code when updates exist, or a security fix the cooldown holds
- * back, so CI can gate on it. With --apply, writes the bumps to package.json and runs install — the
- * only non-interactive write path.
+ * With --check, sets a non-zero exit code when updates exist, or the cooldown leaves a vulnerability
+ * to do something about, so CI can gate on it. With --apply, writes the bumps to package.json and
+ * runs install — the only non-interactive write path.
  *
  * This is the headless counterpart to the interactive `UpgradeRunner`; it shares the
  * `PackageDetector` (scan/resolve) and, for --apply, the `PackageUpgrader` (write + install).
@@ -164,7 +164,7 @@ export class HeadlessRunner {
         // Last, below the install's own output, and also when the install failed. The plain report
         // says it on stdout.
         if (options.apply || options.json || options.agent) {
-          this.warnAboutHeldFixes(assessed.vulnerabilities, options)
+          this.warnAboutCooldownNotices(assessed.vulnerabilities)
         }
       }
       const { vulnerabilities, installed } = assessed
@@ -203,15 +203,16 @@ export class HeadlessRunner {
         console.log(renderPlainReport(outdated, vulnerabilities, packages, findings))
       }
 
-      // Exit 1 only means "there is something to do" (like `prettier --check`): an update, or a fix
-      // to take past the cooldown, which nobody would do after a green check. A vulnerability that
-      // no version fixes leaves nothing to do. 2 is reserved for errors. A failed lookup is one —
-      // the check could not be completed — so it wins over 1.
+      // Exit 1 only means "there is something to do" (like `prettier --check`): an update, a fix to
+      // take past the cooldown, or a vulnerable release to go back from that is so fresh that the
+      // cooldown would not have let it in. Nobody would do these after a green check. Any other
+      // vulnerability that no version fixes leaves nothing to do. 2 is reserved for errors. A failed
+      // lookup is one — the check could not be completed — so it wins over 1.
       if (options.check && failed.length > 0) {
         process.exitCode = 2
       } else if (
         options.check &&
-        (outdated.length > 0 || heldFixNotices(vulnerabilities).length > 0)
+        (outdated.length > 0 || cooldownNotices(vulnerabilities).length > 0)
       ) {
         process.exitCode = 1
       }
@@ -277,28 +278,11 @@ export class HeadlessRunner {
     return changelogs
   }
 
-  /**
-   * Warn on stderr about each known vulnerability whose fix the cooldown holds back, except where
-   * `--apply --target latest` just wrote a major that has the fix.
-   */
-  private warnAboutHeldFixes(
-    vulnerabilities: Map<PackageInfo, HeadlessVulnerability>,
-    { apply, target }: HeadlessOptions
-  ): void {
+  /** Warn on stderr about each known vulnerability that no upgrade fixes but the user can act on. */
+  private warnAboutCooldownNotices(vulnerabilities: Map<PackageInfo, HeadlessVulnerability>): void {
     const cooldown = this.detector.getCooldownDiagnostics()
     if (!cooldown) return
-    const open = [...vulnerabilities].filter(([pkg, { fixedByLatest }]) => {
-      const wroteLatest =
-        apply &&
-        target === 'latest' &&
-        pkg.isOutdated &&
-        !pkg.majorIgnored &&
-        pkg.type !== 'peerDependencies' &&
-        !pkg.heldByPatch &&
-        !pkg.revertedByVerify
-      return !(wroteLatest && fixedByLatest)
-    })
-    const lines = describeHeldFixes(heldFixNotices(new Map(open)), cooldown)
+    const lines = describeCooldownNotices(cooldownNotices(vulnerabilities), cooldown)
     if (lines.length > 0) console.error(chalk.yellow(`Warning: ${lines.join('\n')}`))
   }
 

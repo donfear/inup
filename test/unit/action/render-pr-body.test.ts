@@ -600,6 +600,72 @@ describe('render-pr-body release-age cooldown section', () => {
     }
   })
 
+  it('warns about a fresh vulnerable version that nothing fixes, and claims no fix', async () => {
+    const vulnerability = {
+      count: 1,
+      highestSeverity: 'critical',
+      fixedByRange: false,
+      fixedByLatest: false,
+      advisories: [],
+    }
+    const age = { publishedAt: '2024-06-01', ageMinutes: 4320, eligibleInMinutes: 5760 }
+    const fresh = (name: string, over = {}) => ({
+      name,
+      current: '^3.10.0',
+      type: 'dependencies',
+      packageJsonPath: '/repo/package.json',
+      latest: '3.9.0',
+      reason: 'noFix',
+      installedInCooldown: age,
+      vulnerability,
+      ...over,
+    })
+    const newer = hold({ name: '@acme/held', current: '^3.10.0', version: '3.10.1' })
+    const heldFix = { version: '4.0.0', ageMinutes: 60, eligibleInMinutes: 60, clears: 1 }
+    const body = await renderPrBody({
+      schemaVersion: 2,
+      summary: { ...baseSummary, total: 6, vulnerable: 6 },
+      outdated: [],
+      heldByCooldown: [
+        { ...newer, vulnerability },
+        hold({ name: '@acme/fixed', vulnerability: { ...vulnerability, heldFix } }),
+        hold({ name: '@acme/calm' }),
+      ],
+      vulnerableWithoutUpdate: [
+        fresh('@acme/bad'),
+        fresh('@acme/bad', { packageJsonPath: '/repo/apps/web/package.json' }),
+        fresh('@acme/held', { heldByCooldown: newer }),
+        fresh('@acme/lost', { heldByCooldown: newer, reason: 'notChecked' }),
+        fresh('@acme/capped', { latest: '4.0.0', reason: 'ignoreMajor' }),
+        fresh('@acme/fixed', { vulnerability: { ...vulnerability, heldFix } }),
+        fresh('@acme/settled', { installedInCooldown: undefined }),
+      ],
+      unaudited: [{ registry: 'r', reason: 'offline', packages: ['@acme/unchecked'] }],
+      cooldown: { minimumReleaseAge: 10080, source: '.npmrc', publishTimesAvailable: true },
+    })
+
+    expect(body).toContain(
+      '> No upgrade on offer fixes a known vulnerability in a version that is itself inside the release-age cooldown (7d, from `.npmrc`). Consider an older version until there is a fix.'
+    )
+    const line = (name: string, more = '') =>
+      `> - \`${name}\` \`^3.10.0\` — 1 advisory(ies), highest 🟣 critical, published 3d ago.${more}\n`
+    expect(body.split(line('@acme/bad'))).toHaveLength(2)
+    expect(body).toContain(line('@acme/held', ' **3.10.1**, which is held back, does not fix it.'))
+    expect(body).toContain(
+      line('@acme/lost', ' Whether **3.10.1**, which is held back, fixes it was not checked.')
+    )
+    expect(body).toContain(
+      line('@acme/capped', ' **4.0.0** fixes it, but `ignoreMajor` holds it back.')
+    )
+    // Each in one place: a caution, the table of the others, or the one of held versions.
+    for (const name of ['bad', 'held', 'lost', 'capped', 'fixed', 'settled', 'calm']) {
+      expect(body.match(new RegExp(`\`@acme/${name}\``, 'g')), name).toHaveLength(1)
+    }
+    expect(body).toContain('| `@acme/settled` | ^3.10.0 |')
+    expect(body).toMatch(/\*\*1\*\* package\(s\) could not be checked .*`@acme\/unchecked`/)
+    expect(body).not.toContain('up to date')
+  })
+
   describe('with the fix for a known vulnerability held back', () => {
     const vulnerability = {
       count: 1,
@@ -628,7 +694,11 @@ describe('render-pr-body release-age cooldown section', () => {
         schemaVersion: 2,
         summary: { ...baseSummary, total: 2, vulnerable: 2, heldByCooldown: 1 },
         outdated: [],
-        heldByCooldown: [held(), held({ packageJsonPath: '/repo/apps/web/package.json' })],
+        heldByCooldown: [
+          held(),
+          held({ packageJsonPath: '/repo/apps/web/package.json' }),
+          hold({ vulnerability: { ...vulnerability, heldFix: undefined } }),
+        ],
         cooldown,
       })
 
@@ -640,8 +710,10 @@ describe('render-pr-body release-age cooldown section', () => {
         '> - `@acme/vuln` `^1.0.0` → **1.0.1** — 1 advisory(ies), highest 🟣 critical, published 1h ago, 6d left. To take it now: `add "@acme/vuln@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`.'
       expect(body.split(line)).toHaveLength(2)
       expect(body.indexOf('[!CAUTION]')).toBeLessThan(body.indexOf('### ⏳ Held'))
+      // The table has the others: what the warning says is not repeated there.
+      expect(body.match(/`@acme\/vuln`/g)).toHaveLength(1)
       expect(body).toContain(
-        '| 🔴 not fixed by any upgrade, 1.0.1 has a fix but is held by the cooldown |'
+        '| `axios` | 1.9.0 | 30m ago | 23h | 1 | 🔴 not fixed by any upgrade |'
       )
     })
 
@@ -651,11 +723,15 @@ describe('render-pr-body release-age cooldown section', () => {
         schemaVersion: 2,
         summary: { ...baseSummary, total: 1, heldByCooldown: 1 },
         outdated: [],
-        heldByCooldown: [held({ vulnerability: { ...vulnerability, count: 3, heldFix } })],
+        heldByCooldown: [
+          held({ vulnerability: { ...vulnerability, count: 3, heldFix }, count: 4 }),
+        ],
       })
 
       expect(body).toContain('The release-age cooldown holds back')
-      expect(body).toContain('3 advisory(ies), fixes 1, highest 🟣 critical, published 1h ago. To')
+      expect(body).toContain(
+        '3 advisory(ies), fixes 1, highest 🟣 critical, published 1h ago (+3 more held). To'
+      )
     })
 
     it('has it next to the upgrades that do not fix it', async () => {

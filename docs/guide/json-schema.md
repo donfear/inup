@@ -93,6 +93,20 @@ inup --json | jq -r '.heldByCooldown[] | select(.vulnerability.heldFix)
   | "\(.name) \(.current): \(.vulnerability.heldFix | .version + ", " + .takeEarly)"'
 ```
 
+After `--apply --target latest` there is no `heldFix` for a package whose new major has the fix.
+
+### A vulnerable version that is itself inside the cooldown
+
+`installedInCooldown` on a [`VulnerableWithoutUpdate`](#vulnerablewithoutupdate) entry means that the
+vulnerable version came out within the cooldown. Without a `heldFix` it may be a bad release: no
+newer version on offer fixes it, but an older one may be safe. inup never goes back to one by itself.
+`--check` exits `1` for those.
+
+```bash
+inup --json | jq -r '.vulnerableWithoutUpdate[] | select(.installedInCooldown)
+  | "\(.name) \(.current): \(.installedInCooldown.ageMinutes) minutes old"'
+```
+
 ### When the advisory request fails
 
 Advisories are requested from the registry that serves each package. If one registry can't
@@ -112,14 +126,16 @@ second request fails, the vulnerability is still reported, with `fixUnknown: tru
 
 A package with a known vulnerability that is not in `outdated`, because there is nothing to upgrade
 to. One entry per file that declares it, like `outdated`. A vulnerability that nothing can be done
-about doesn't make `--check` exit `1`; one whose fix the cooldown holds back does.
+about doesn't make `--check` exit `1`; one whose fix the cooldown holds back does, and so does one
+with `installedInCooldown`.
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `name`, `current`, `type`, `packageJsonPath`, `catalog` | | As on `PackageEntry`. |
-| `latest` | `string` | The newest version published, or with a cooldown the newest one old enough. `"unknown"` when the lookup failed. |
+| `latest` | `string` | The newest version published, or with a cooldown the newest one old enough, which can be older than `current`. `"unknown"` when the lookup failed. |
 | `reason` | `string` | What keeps the fix away. `noFix`: no version has it. `ignoreMajor`: `latest` has it, and [`ignoreMajor`](configuration.md#ignoremajor) holds that back. `heldByCooldown`: `vulnerability.heldFix` has it. `notChecked`: unknown, because the registry didn't answer. |
 | `installed`, `advisoriesByVersion`, `heldByCooldown` | | As on `PackageEntry`. |
+| `installedInCooldown` | `object?` | Present when the declared version, the lowest `current` allows, is itself inside the cooldown: its `publishedAt`, `ageMinutes` and `eligibleInMinutes`, as on [`CooldownHold`](#cooldownhold). |
 | `vulnerability` | `Vulnerability` | The advisories. |
 
 ```bash
@@ -233,8 +249,8 @@ Advisories affecting the **declared** version (the lowest one `current` allows, 
 | --- | --- | --- |
 | `count` | `number` | Number of advisories. |
 | `highestSeverity` | `string` | Highest of `info`, `low`, `moderate`, `high`, `critical`. |
-| `fixedByRange` | `boolean` | `true` when the in-range target (`range`) has **no** known advisory: none of these, and none of its own. |
-| `fixedByLatest` | `boolean` | `true` when `latest` has **no** known advisory. |
+| `fixedByRange` | `boolean` | `true` when the in-range target (`range`) is newer than what the project has and has **no** known advisory: none of these, and none of its own. |
+| `fixedByLatest` | `boolean` | The same for `latest`. |
 | `fixUnknown` | `true?` | Present when the registry did not answer about every newer version. A `false` in the two above may then mean unknown. |
 | `heldFix` | `HeldFix?` | Present when the release-age cooldown holds back a version that fixes what no upgrade on offer does. A newer major that has the fix too doesn't count, so this can be present along with `fixedByLatest`. |
 | `advisories` | `Advisory[]` | The individual advisories. |
@@ -248,7 +264,7 @@ The held version with the fewest advisories, and of several such the lowest.
 | `version` | `string` | The version with the fix. Not necessarily the newest one held. |
 | `publishedAt`, `ageMinutes`, `eligibleInMinutes` | | As on [`CooldownHold`](#cooldownhold), for this version. |
 | `clears` | `number` | How many advisories fewer it has than the package now. Less than `count` when it still has some. |
-| `takeEarly` | `string` | What to do to get it now, for example `add "undici@7.10.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`. For people and agents: the wording may change. |
+| `takeEarly` | `string` | What to do to get it now, for example `add "undici@7.10.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`. Names two lists when the package manager has a cooldown of its own that holds the version too. For people and agents: the wording may change. |
 
 ### `Advisory`
 
@@ -401,6 +417,6 @@ With `--json`, stdout carries **only** the JSON document — all progress, warni
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Up to date |
-| `1` | Updates exist, or the cooldown holds back a security fix (with `--check`) |
+| `1` | Updates exist, the cooldown holds back a security fix, or a vulnerable version without a fix is itself inside the cooldown (with `--check`) |
 | `2` | Error, including an unknown flag or an invalid flag value, or (with `--check`) a registry lookup failed — even when updates also exist |
 | `130` / `143` | Cancelled (Ctrl+C / `SIGTERM`) |

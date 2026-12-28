@@ -259,7 +259,7 @@ export function buildPackageInfoSections(
     }
 
     const { heldFix, heldFixUnknown } = state.vulnerability
-    if (heldFixUnknown) {
+    if (heldFixUnknown === 'failed') {
       const text = 'Could not check whether a version that the cooldown holds back fixes it.'
       for (const line of wrapPlainText(text, warningContentWidth)) {
         vulnerabilityRows.push(getThemeColor('warning')(line))
@@ -272,6 +272,8 @@ export function buildPackageInfoSections(
       for (const line of wrapPlainText(text, warningContentWidth)) {
         vulnerabilityRows.push(getThemeColor('warning')(line))
       }
+    } else if (state.heldOnly && !heldFixUnknown) {
+      vulnerabilityRows.push(getThemeColor('warning')('No version on offer or held back fixes it.'))
     }
 
     sections.push({

@@ -163,9 +163,13 @@ export class FilterManager {
     // Hide rows that exist only to report a hold, unless they were asked for. The list
     // means "things you can upgrade"; a row with nothing to select dilutes that. One with a
     // known vulnerability stays: only the cooldown keeps it from being on the list already.
-    if (!this.state.showCooldownHeld) {
-      filtered = filtered.filter((state) => !state.heldOnly || showsVulnerability(state, options))
-    }
+    const { showCooldownHeld } = this.state
+    filtered = filtered.filter(
+      (state) =>
+        !state.heldOnly ||
+        (showCooldownHeld && state.heldByCooldown) ||
+        showsVulnerability(state, options)
+    )
 
     // Apply vulnerability filter
     if (this.state.showOnlyVulnerable) {

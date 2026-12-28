@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: literal ${...} strings exercise npm's env-var expansion in .npmrc auth tokens
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
@@ -19,7 +19,7 @@ describe('registry-config', () => {
 
   beforeEach(() => {
     clearRegistryTargetCache()
-    root = mkdtempSync(join(tmpdir(), 'inup-npmrc-test-'))
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'inup-npmrc-test-')))
     restoreNpmConfig = isolateNpmConfig(root)
   })
 
@@ -370,11 +370,11 @@ describe('registry-config', () => {
     })
 
     it('asks when both orders of an unknown version lead to the same registry', () => {
+      writeFileSync(join(app, 'pnpm-workspace.yaml'), 'packages: ["packages/*"]')
       write(app, 'registry=https://root.example')
       write(member, 'registry=https://root.example/', '//root.example/:_authToken=made-up')
 
       useNpmConfigFrom(member, 'pnpm')
-      // `packages/*` is not in a pnpm-workspace.yaml, but the root is the same for all of them.
       expect(registryTargetFor('lodash')).toEqual({
         origin: 'https://root.example',
         pathPrefix: '',
@@ -383,6 +383,7 @@ describe('registry-config', () => {
     })
 
     it('has no registry when only one order of an unknown version gives a usable one', () => {
+      writeFileSync(join(app, 'pnpm-workspace.yaml'), 'packages: ["packages/*"]')
       write(app, 'registry=https://root.example')
       write(member, '@acme:registry=')
 
@@ -461,6 +462,29 @@ describe('registry-config', () => {
       expect(originOf('lodash')).toBe('https://user.example')
     })
 
+    it('takes the npmrc of the npm beside Node.js when there is none in the PATH', () => {
+      vi.stubEnv('PATH', undefined)
+      const lib = process.platform === 'win32' ? 'bin' : 'lib'
+      const npm = join(root, 'node', lib, 'node_modules', 'npm')
+      mkdirSync(npm, { recursive: true })
+      writeFileSync(join(npm, 'npmrc'), 'registry=https://builtin.example/\n')
+
+      expect(originOf('lodash')).toBe('https://builtin.example')
+    })
+
+    it('reads the config of a folder that is not there as that of any other', () => {
+      write(join(root, 'home'), 'registry=https://home.example/')
+
+      useNpmConfigFrom(join(root, 'nowhere'))
+      expect(originOf('lodash')).toBe('https://home.example')
+    })
+
+    it('keeps the underscores in the name of a scope', () => {
+      vi.stubEnv('npm_config_@my_scope:registry', 'https://env.example/')
+
+      expect(originOf('@my_scope/pkg')).toBe('https://env.example')
+    })
+
     it('takes the folder in PREFIX for the global npmrc', () => {
       vi.stubEnv('PREFIX', join(root, 'prefix'))
       mkdirSync(join(root, 'prefix', 'etc'), { recursive: true })
@@ -482,6 +506,20 @@ describe('registry-config', () => {
 
         expect(originOf('@acme/secret')).toBe('https://builtin.example')
         expect(originOf('lodash')).toBe('https://global.example')
+
+        // Another npm comes first in a terminal.
+        const other = join(root, 'other')
+        mkdirSync(join(other, 'node_modules', 'npm'), { recursive: true })
+        writeFileSync(join(other, 'npm.cmd'), '')
+        vi.stubEnv('PATH', other)
+        useNpmConfigFrom(root)
+        expect(originOf('@acme/secret')).toBe('https://builtin.example')
+        writeFileSync(
+          join(other, 'node_modules', 'npm', 'npmrc'),
+          '@acme:registry=https://other.example/\n'
+        )
+        useNpmConfigFrom(app)
+        expect(originOf('@acme/secret')).toBe('https://other.example')
       } finally {
         Object.defineProperty(process, 'platform', { value: platform })
       }

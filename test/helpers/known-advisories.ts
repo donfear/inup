@@ -1,8 +1,8 @@
 import {
   auditKey,
+  isAffected,
   KnownAdvisories,
   type PackageVulnerabilities,
-  upgradeClears,
   type VulnerabilityInfo,
   versionsInQuestion,
 } from '../../src/features/audit'
@@ -38,8 +38,8 @@ export function knownFor(
     const more = asked ? versionsInQuestion(pkg, installed.get(pkg)) : []
     for (const version of [currentVersion, ...more]) {
       declared.push({ name, version })
-      const vulnerabilities = (advisories.get(pkg) ?? []).filter(
-        (one) => !upgradeClears(version, one.vulnerable_versions)
+      const vulnerabilities = (advisories.get(pkg) ?? []).filter((one) =>
+        isAffected(version, one.vulnerable_versions)
       )
       const highestSeverity = vulnerabilities[0]?.severity ?? null
       found.set(auditKey(name, version), { packageName: name, vulnerabilities, highestSeverity })

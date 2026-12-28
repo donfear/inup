@@ -1,9 +1,15 @@
 import semver from 'semver'
 import { isPackageIgnored } from './config'
-import type { CooldownHold, HeldVersion, ReleaseAgeExcludeSetting } from './types/domain'
+import type {
+  CooldownHold,
+  HeldVersion,
+  InstallReleaseAge,
+  ReleaseAgeExcludeSetting,
+} from './types/domain'
 import {
   buildRangeCandidates,
   findRangeTargetVersion,
+  highestOverallVersion,
   type ParsedVersions,
   partitionVersionsByReleaseAge,
   type WithheldVersion,
@@ -101,13 +107,33 @@ function describeHeldVersion(
   }
 }
 
-/** What a user has to add, and where, to get `version` before the cooldown lets it through. */
+/**
+ * What a user has to add, and where, to get `held` before the cooldown lets it through. Two lists
+ * when the package manager has a cooldown of its own (`install`) that would refuse the version.
+ */
 export function takeEarlyHint(
   name: string,
-  version: string,
-  { key, file, takesVersions }: ReleaseAgeExcludeSetting
+  held: Pick<HeldVersion, 'version' | 'ageMinutes'>,
+  setting: ReleaseAgeExcludeSetting,
+  install?: InstallReleaseAge
 ): string {
-  return `add "${takesVersions ? `${name}@${version}` : name}" to ${key} in ${file}`
+  const settings = [setting]
+  if (install && refusesInstall(name, held, install)) settings.push(install.excludeSetting)
+  const places = settings.map(
+    ({ key, file, takesVersions }) =>
+      `"${takesVersions ? `${name}@${held.version}` : name}" to ${key} in ${file}`
+  )
+  return `add ${places.join(' and ')}`
+}
+
+function refusesInstall(
+  name: string,
+  { version, ageMinutes }: Pick<HeldVersion, 'version' | 'ageMinutes'>,
+  { minutes, exclude }: InstallReleaseAge
+): boolean {
+  if (ageMinutes >= minutes) return false
+  const exemption = releaseAgeExemption(name, exclude)
+  return exemption !== 'all' && !exemption.some((range) => semver.satisfies(version, range))
 }
 
 /**
@@ -171,6 +197,8 @@ export interface CooldownDecision {
   held?: CooldownHold
   /** Every version `held` counts, the lowest first. */
   heldUpgrades?: HeldVersion[]
+  /** The installed version, when it is itself inside the window. */
+  installed?: HeldVersion
   /** Versions withheld across BOTH channels — the gate's own count, for diagnostics. */
   withheldTotal: number
 }
@@ -255,21 +283,29 @@ export function applyReleaseAgeCooldown(
   // the project is on ^9.11.0 — was withheld, but it was never going to be offered, and
   // announcing it as held back raises a false alarm on a control whose whole value is that its
   // alarms mean something. For a project on ^8.57.0 the same release is its next upgrade.
-  const reachable =
-    (installed?.prerelease.length ?? 0) > 0
-      ? [...stable.withheld, ...withheldPrerelease]
-      : stable.withheld
-  // An unparsable effective latest (a tag like `latest` as the fallback) gives nothing to
-  // compare against, so nothing is filtered out rather than silently dropping every hold.
-  const floor = semver.valid(effectiveLatest)
+  const onPrerelease = (installed?.prerelease.length ?? 0) > 0
+  const reachable = onPrerelease ? [...stable.withheld, ...withheldPrerelease] : stable.withheld
+  const latestOffer = onPrerelease
+    ? highestOverallVersion(stable.eligible, prerelease?.eligible)
+    : effectiveLatest
+  // Never below the installed version: when that is fresh itself, all that is old enough to offer
+  // may be older. Without either (a tag like `latest`) there is nothing to compare against, so
+  // nothing is filtered out rather than silently dropping every hold.
+  const [floor] = semver.rsort(
+    [installed?.version, latestOffer].filter((v): v is string => semver.valid(v) !== null)
+  )
   const reportable = reachable
     .filter(({ version }) => {
       if (rangeWithoutCooldown !== null && semver.lte(version, rangeWithoutCooldown)) {
         return semver.gt(version, rangeOffer ?? (installed as semver.SemVer))
       }
-      return (floor === null || semver.gt(version, floor)) && !neverOffered(version)
+      return (floor === undefined || semver.gt(version, floor)) && !neverOffered(version)
     })
     .sort((a, b) => semver.rcompare(a.version, b.version))
+
+  const freshInstalled = [...stable.withheld, ...withheldPrerelease].find(
+    ({ version }) => version === installed?.version
+  )
 
   return {
     data: {
@@ -284,6 +320,7 @@ export function applyReleaseAgeCooldown(
     heldUpgrades: reportable
       .map((entry) => describeHeldVersion(entry, now, minimumReleaseAgeMinutes))
       .reverse(),
+    installed: freshInstalled && describeHeldVersion(freshInstalled, now, minimumReleaseAgeMinutes),
     withheldTotal,
   }
 }

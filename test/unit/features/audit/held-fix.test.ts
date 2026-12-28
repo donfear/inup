@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  describeHeldFixes,
+  cooldownNotice,
+  describeCooldownNotices,
   fetchVulnerabilitiesPerVersion,
   findHeldFix,
   KnownAdvisories,
@@ -17,6 +18,7 @@ const held = (version: string) => ({
 /** Nothing on offer: every newer version is held. */
 const onHold = (...versions: string[]) => ({
   name: 'vuln',
+  currentVersion: '^1.0.0',
   rangeVersion: '^1.0.0',
   latestVersion: '1.0.0',
   hasRangeUpdate: false,
@@ -93,8 +95,9 @@ describe('findHeldFix', () => {
   })
 })
 
-describe('describeHeldFixes', () => {
-  const cooldown = { minimumReleaseAge: 10_080, source: 'pnpm-workspace.yaml' }
+const cooldown = { minimumReleaseAge: 10_080, source: 'pnpm-workspace.yaml' }
+
+describe('describeCooldownNotices', () => {
   const vulnerable = {
     name: 'vuln',
     current: '^1.0.0',
@@ -104,7 +107,7 @@ describe('describeHeldFixes', () => {
   }
 
   it('says what is open, which version fixes it, what holds it and how to take it early', () => {
-    expect(describeHeldFixes([vulnerable], cooldown)).toEqual([
+    expect(describeCooldownNotices([vulnerable], cooldown)).toEqual([
       '1 package(s) have a known vulnerability whose fix the release-age cooldown (7d, from pnpm-workspace.yaml) holds back:',
       '  vuln  ^1.0.0 → 1.0.1  [vuln: 1 critical]  published 1h ago, 6d left',
       '    To take it now, add "vuln@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml.',
@@ -112,7 +115,7 @@ describe('describeHeldFixes', () => {
   })
 
   it('has one entry per package and range, however many files declare it', () => {
-    const lines = describeHeldFixes(
+    const lines = describeCooldownNotices(
       [vulnerable, { ...vulnerable }, { ...vulnerable, current: '~1.0.0' }],
       cooldown
     )
@@ -122,12 +125,74 @@ describe('describeHeldFixes', () => {
 
   it('says when the held version fixes only some, and when it is due', () => {
     const heldFix = { ...held('1.0.1'), eligibleInMinutes: 0, clears: 1 }
-    expect(describeHeldFixes([{ ...vulnerable, count: 3, heldFix }], cooldown)[1]).toBe(
+    expect(describeCooldownNotices([{ ...vulnerable, count: 3, heldFix }], cooldown)[1]).toBe(
       '  vuln  ^1.0.0 → 1.0.1  [vuln: 3 critical, fixes 1]  published 1h ago'
     )
   })
 
+  it('says what no version fixes below the held fixes', () => {
+    const { heldFix: _, ...rest } = vulnerable
+    const fresh = { ...rest, name: 'fresh', installed: held('1.0.0') }
+
+    const alone = describeCooldownNotices([fresh, { ...fresh }], cooldown)
+    expect(alone).toEqual([
+      '1 package(s) have a known vulnerability that no upgrade on offer fixes, in a version that is itself inside the release-age cooldown (7d, from pnpm-workspace.yaml):',
+      '  fresh  ^1.0.0  [vuln: 1 critical]  published 1h ago',
+      'Consider an older version until there is a fix.',
+    ])
+    const both = describeCooldownNotices([fresh, vulnerable], cooldown)
+    expect(both).toEqual([...describeCooldownNotices([vulnerable], cooldown), '', ...alone])
+  })
+
   it('is empty when there is nothing to say', () => {
-    expect(describeHeldFixes([], cooldown)).toEqual([])
+    expect(describeCooldownNotices([], cooldown)).toEqual([])
+  })
+})
+
+describe('cooldownNotice', () => {
+  const found = { count: 1, highestSeverity: 'high' as const }
+  const pkg = { name: 'vuln', currentVersion: '^1.0.0', latestVersion: '1.0.0' }
+  const notice = { name: 'vuln', current: '^1.0.0', ...found }
+  const installedInCooldown = held('1.0.0')
+
+  it('is about the held fix first, then about a fresh installed version', () => {
+    const heldFix = { ...held('1.0.1'), clears: 1 }
+    expect(cooldownNotice({ ...pkg, installedInCooldown }, { ...found, heldFix })).toEqual([
+      { ...notice, heldFix, heldVersions: 1 },
+    ])
+    expect(cooldownNotice({ ...pkg, installedInCooldown }, found)).toEqual([
+      { ...notice, installed: installedInCooldown },
+    ])
+  })
+
+  it('says what is known of the versions that are kept out', () => {
+    const heldByCooldown = { ...held('1.0.2'), count: 3 }
+    const lines = (more: object, vulnerability: object = found) =>
+      describeCooldownNotices(
+        cooldownNotice({ ...pkg, ...more }, { ...found, ...vulnerability }),
+        cooldown
+      )
+    const heldFix = { ...held('1.0.1'), clears: 1 }
+    expect(lines({ heldByCooldown }, { heldFix })[1]).toBe(
+      '  vuln  ^1.0.0 → 1.0.1  [vuln: 1 high]  published 1h ago, 6d left (+2 more held)'
+    )
+    const fresh = { heldByCooldown, installedInCooldown }
+    expect(lines(fresh)[1]).toBe(
+      '  vuln  ^1.0.0  [vuln: 1 high → not fixed by 1.0.2, which is held back]  published 1h ago'
+    )
+    for (const unknown of [{ fixUnknown: true }, { heldFixUnknown: 'failed' }]) {
+      expect(lines(fresh, unknown)[1]).toContain(
+        '[vuln: 1 high → not checked whether 1.0.2, which is held back, fixes it]'
+      )
+    }
+    const capped = { ...fresh, latestVersion: '2.0.0', majorIgnored: true }
+    expect(lines(capped, { fixedByLatest: true })[1]).toContain(
+      '[vuln: 1 high → fixed by 2.0.0, which ignoreMajor holds back]'
+    )
+    expect(lines(capped)[1]).toContain('not fixed by 1.0.2')
+  })
+
+  it('leaves out a vulnerability that nothing can be done about', () => {
+    expect(cooldownNotice(pkg, found)).toEqual([])
   })
 })

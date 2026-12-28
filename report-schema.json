@@ -109,7 +109,7 @@
     },
     "vulnerableWithoutUpdate": {
       "type": "array",
-      "description": "The packages with a known vulnerability that are not in `outdated`, because there is nothing to upgrade to. One entry per file that declares the package. Not a reason for --check to exit 1, unless the release-age cooldown holds the fix back.",
+      "description": "The packages with a known vulnerability that are not in `outdated`, because there is nothing to upgrade to. One entry per file that declares the package. Not a reason for --check to exit 1, unless the release-age cooldown holds the fix back or the vulnerable version is itself inside it.",
       "items": {
         "$ref": "#/definitions/vulnerableWithoutUpdateEntry"
       }
@@ -491,7 +491,7 @@
         },
         "latest": {
           "type": "string",
-          "description": "The newest version published. With a release-age cooldown, the newest one old enough. \"unknown\" when the registry lookup failed."
+          "description": "The newest version published. With a release-age cooldown, the newest one old enough, which can be older than `current`. \"unknown\" when the registry lookup failed."
         },
         "reason": {
           "type": "string",
@@ -512,6 +512,31 @@
         },
         "heldByCooldown": {
           "$ref": "#/definitions/cooldownHold"
+        },
+        "installedInCooldown": {
+          "type": "object",
+          "description": "The declared version, the lowest `current` allows, is itself inside the release-age cooldown. Without a `vulnerability.heldFix` it may be a bad release that an older version is safe from, and --check exits 1.",
+          "required": [
+            "publishedAt",
+            "ageMinutes",
+            "eligibleInMinutes"
+          ],
+          "properties": {
+            "publishedAt": {
+              "type": "string",
+              "description": "When it was published (ISO 8601)."
+            },
+            "ageMinutes": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How old it was when the scan ran."
+            },
+            "eligibleInMinutes": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Minutes until it clears the cooldown, as of the scan."
+            }
+          }
         },
         "vulnerability": {
           "$ref": "#/definitions/vulnerability"
@@ -621,11 +646,11 @@
         },
         "fixedByRange": {
           "type": "boolean",
-          "description": "true when `range` has no known advisory: neither one of these nor one of its own."
+          "description": "true when `range` is newer than what the project has and has no known advisory: neither one of these nor one of its own."
         },
         "fixedByLatest": {
           "type": "boolean",
-          "description": "true when `latest` has no known advisory: neither one of these nor one of its own."
+          "description": "true when `latest` is newer than what the project has and has no known advisory: neither one of these nor one of its own."
         },
         "fixUnknown": {
           "const": true,

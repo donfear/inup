@@ -44,7 +44,7 @@ Catalog-sourced upgrades (pnpm `catalog:` deps) are applied to `pnpm-workspace.y
 
 With a release-age cooldown on, the PR body also gets a **Held by release-age cooldown** table listing versions that exist but were deliberately not applied, and how old each one is. A cooldown that skipped silently would read to a reviewer as "nothing newer available" — the opposite of what the control means.
 
-A known vulnerability whose fix is still held back comes first in the PR body, with the version and what to add to your exclusions to take it now. A run with nothing else to upgrade opens no pull request, so the run itself gets a warning annotation as well.
+A known vulnerability whose fix is still held back comes first in the PR body, with the version and what to add to your exclusions to take it now. So does an installed version that is itself inside the cooldown, has a known vulnerability and no fix yet. A run with nothing else to upgrade opens no pull request, so the run itself gets a warning annotation as well.
 
 If the registry returns no publish times, the cooldown cannot act at all — it fails open, so every version stays eligible. The PR body carries a prominent warning in that case rather than letting an inert guard look like a satisfied one.
 

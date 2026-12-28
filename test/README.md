@@ -28,19 +28,31 @@ test/
 │   ├── package-managers.test.ts
 │   ├── services.test.ts
 │   ├── apply-config-invariant.test.ts
-│   └── vulnerable-versions.test.ts    # the built CLI against a local registry
+│   ├── held-vulnerability.test.ts     # what a cooldown leaves open, options to exit code
+│   ├── vulnerable-versions.test.ts    # the built CLI against a local registry
+│   ├── private-registry-names.test.ts     # which registry may learn which package name
+│   └── private-registry-names-cli.test.ts # the same table with the built CLI
+├── e2e/                     # Real npm, pnpm, Yarn and Bun, on a build (`pnpm build` first); run in CI
+│   ├── package-managers.mjs # upgrades and installs from the public registry
+│   ├── release-age.mjs      # a cooldown means the same to inup and to them
+│   └── run-scripts.mjs      # started from their scripts, inup asks the right registry
 ├── fixtures/                # Test fixtures and factories
 │   ├── test-package/        # Sample package for integration detection tests
+│   ├── private-registry-rows.ts       # the table: npm configs, and who is asked with them
 │   ├── package-info-factory.ts        # makePackageInfo(overrides)
 │   ├── selection-state-factory.ts     # makeSelectionState(overrides)
-│   └── performance-snapshot-factory.ts # makeSnapshot(overrides)
+│   ├── performance-snapshot-factory.ts # makeSnapshot(overrides)
+│   └── release-age-configs.mjs        # ways to write a cooldown, for integration and e2e tests
 └── helpers/                 # Shared test infrastructure
     ├── setup.ts             # hoisted() wrapper around vi.hoisted
     ├── cli-project.ts       # createCliProject() — built CLI, registry and npm for one test file
     ├── known-advisories.ts  # knownFor() — what an audit found out, for unit tests
     ├── advisory-endpoint.ts # answers about advisories the way npm's bulk endpoint does
     ├── screen.ts            # screenOf(output) — what a terminal shows after it
+    ├── registry-recorder.ts # recordRegistries() — one local server that gets every request
+    ├── redirect-requests.cjs # the same for a CLI in a process of its own
     ├── fake-stdin.ts        # installFakeStdin() — raw-mode TTY stand-in
+    ├── local-registry.mjs   # startRegistry() — made-up packages with publish times and advisories
     └── terminal-capture.ts  # captureStdout()/captureStderr() with geometry
 ```
 

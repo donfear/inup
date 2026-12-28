@@ -285,6 +285,18 @@ describe('InteractiveUI.insertResolvedPackages', () => {
     expect(selection.items[0].hasMajorUpdate).toBe(false)
   })
 
+  it('keeps a row for a fresh installed version too, which the audit may find something in', () => {
+    const ui = new InteractiveUI(npmInfo)
+    const selection = new SelectionList()
+    const installedInCooldown = { version: '5.0.0', ageMinutes: 30 }
+    const upToDate = { isOutdated: false, hasRangeUpdate: false, hasMajorUpdate: false }
+
+    ui.insertResolvedPackages(selection, resolved('fresh', { ...upToDate, installedInCooldown }))
+    ui.insertResolvedPackages(selection, resolved('settled', upToDate))
+
+    expect(selection.items).toMatchObject([{ name: 'fresh', heldOnly: true, installedInCooldown }])
+  })
+
   it('does not mark an outdated package with a hold as heldOnly (it has a real row)', () => {
     const ui = new InteractiveUI(npmInfo)
     const selection = new SelectionList()

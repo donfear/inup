@@ -1,19 +1,23 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { findDeclaringWorkspace } from '../../../src/shared/workspace'
+import { dirname, join, posix } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PackageManager } from '../../../src/shared/types'
+import { findListingRoot, findPnpmWorkspace } from '../../../src/shared/workspace'
 
-describe('findDeclaringWorkspace', () => {
+describe('workspace', () => {
   let root: string
   const write = (path: string, content: string | object) => {
     const file = join(root, path)
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content))
   }
-  const rootOf = (path: string) => {
-    const found = findDeclaringWorkspace(join(root, path))
-    return found && { ...found, root: found.root.slice(root.length + 1) }
+  const listing = (path: string, packageManager: PackageManager = 'npm') => {
+    const found = findListingRoot(join(root, path), () => packageManager)
+    return {
+      root: found.root?.slice(root.length + 1),
+      unreadable: found.unreadable.map(({ message }) => message.replace(root, '<root>')),
+    }
   }
 
   beforeEach(() => {
@@ -21,76 +25,119 @@ describe('findDeclaringWorkspace', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     rmSync(root, { recursive: true, force: true })
   })
 
-  // Each row was tried with npm 10 and 12, pnpm 11 and 12 and Bun 1.5, and they agree. So does pnpm
-  // 10, as far as it can be seen: `pnpm install` does nothing in a project that is not listed.
-  const GLOBS: [globs: string[], dir: string, isMember: boolean][] = [
-    [['packages/*'], 'packages/app', true],
-    [['packages/*'], 'examples/app', false],
-    [['packages/*'], 'packages/app/fixtures/x', false],
-    [['packages/app'], 'packages/app', true],
-    [['./packages/*'], 'packages/app', true],
-    [['packages/*/'], 'packages/app', true],
-    [['{packages,libs}/*'], 'packages/app', true],
-    [['packages/**'], 'packages/a/b', true],
-    [['packages/**'], 'packages', true],
-    [['*'], '.app', false],
-    [['.app'], '.app', true],
-    [['packages/*', '!packages/app'], 'packages/app', false],
-    [['!packages/app', 'packages/*'], 'packages/app', false],
-    [['packages/*', '!./packages/app'], 'packages/app', false],
-    [['packages/*', '!packages/app/**'], 'packages/app', false],
-    [['packages/*', '!**/app'], 'packages/app', false],
+  // Each row was tried with npm 10 and 12, Bun 1.5, pnpm 11 and 12. `yes` names those that count the
+  // folder as a member.
+  const ALL = ['npm', 'bun', 'pnpm']
+  const GLOBS: [globs: string[], dir: string, yes: string[]][] = [
+    [['packages/*'], 'packages/app', ALL],
+    [['packages/*'], 'examples/app', []],
+    [['packages/*'], 'packages/app/fixtures/x', []],
+    [['packages/app'], 'packages/app', ALL],
+    [['./packages/*'], 'packages/app', ALL],
+    [['/packages/*'], 'packages/app', ['npm']],
+    [['packages/*/'], 'packages/app', ALL],
+    [['{packages,libs}/*'], 'packages/app', ALL],
+    [['packages/**'], 'packages/a/b', ALL],
+    [['packages/**'], 'packages', ALL],
+    [['*'], '.app', []],
+    [['.app'], '.app', ALL],
+    [['packages/*', '!packages/app'], 'packages/app', []],
+    [['!packages/app', 'packages/*'], 'packages/app', []],
+    [['packages/*', '!./packages/app'], 'packages/app', []],
+    [['packages/*', '!/packages/app'], 'packages/app', ['bun', 'pnpm']],
+    [['packages/*', '!packages/app/**'], 'packages/app', []],
+    [['packages/*', '!**/app'], 'packages/app', []],
+    [['packages/*', '!packages/app', 'packages/app'], 'packages/app', ['npm', 'bun']],
+    [['packages/*', '!packages/app', './packages/app/'], 'packages/app', ['npm', 'bun']],
+    [['packages/*', '!packages/app', 'packages/*'], 'packages/app', []],
+    [['packages/*', '!packages/app', 'packages/{app,b}'], 'packages/app', []],
+    [['packages/app', '!packages/app', 'packages/*'], 'packages/app', ['bun']],
+    [['packages/**', '!packages/x/**', 'packages/x/a'], 'packages/x/a', ['npm', 'bun']],
+    [['packages/**', '!packages/x/**', 'packages/x/a'], 'packages/x/b', ['npm']],
+    [['packages/**', '!packages/x/**', 'packages/x/*'], 'packages/x/a', ['npm']],
+    [['packages/*', '!packages/a', '!packages/a/**', 'packages/a'], 'packages/a', ['bun']],
   ]
 
-  it.each(GLOBS)('%j and %s: %s', (globs, dir, isMember) => {
-    write('npm/package.json', { workspaces: globs })
-    expect(rootOf(join('npm', dir))).toEqual(isMember ? { root: 'npm', pnpm: false } : null)
-
+  it.each(GLOBS)('%j and %s: %j', (globs, dir, yes) => {
+    write('w/package.json', { workspaces: globs })
     write('object/package.json', { workspaces: { packages: globs } })
-    expect(rootOf(join('object', dir))).toEqual(isMember ? { root: 'object', pnpm: false } : null)
+    for (const packageManager of ['npm', 'bun'] as const) {
+      const isMember = yes.includes(packageManager)
+      expect(listing(join('w', dir), packageManager).root).toBe(isMember ? 'w' : undefined)
+      expect(listing(join('object', dir), packageManager).root).toBe(
+        isMember ? 'object' : undefined
+      )
+    }
 
     write('pnpm/pnpm-workspace.yaml', JSON.stringify({ packages: globs }))
-    expect(rootOf(join('pnpm', dir))).toEqual(isMember ? { root: 'pnpm', pnpm: true } : null)
+    expect(findPnpmWorkspace(join(root, 'pnpm', dir))).toEqual({
+      root: join(root, 'pnpm'),
+      lists: yes.includes('pnpm'),
+    })
   })
 
-  it('takes the nearest workspace that lists the package', () => {
+  it('takes the nearest package.json that lists the package', () => {
     write('w/package.json', { workspaces: ['**'] })
-    write('w/inner/package.json', { workspaces: ['p/*'] })
+    write('w/inner/package.json', { workspaces: ['p/*', 1] })
 
-    expect(rootOf('w/inner/p/app')).toEqual({ root: join('w', 'inner'), pnpm: false })
-    expect(rootOf('w/inner/other')).toEqual({ root: 'w', pnpm: false })
+    expect(listing('w/inner/p/app').root).toBe(join('w', 'inner'))
+    expect(listing('w/inner/other').root).toBe('w')
+    expect(listing('w').root).toBeUndefined()
+  })
+
+  it('names the package.json files that cannot be read, up to the one that lists the package', () => {
+    write('package.json', '')
+    write('w/package.json', { workspaces: ['**'] })
+    write('w/a/package.json', '{ "workspaces": [')
+
+    const broken = `could not read ${join('<root>', 'w', 'a', 'package.json')} (it is not valid JSON)`
+    expect(listing('w/a/b/c')).toEqual({ root: 'w', unreadable: [broken] })
+    // The package's own file says nothing about that.
+    expect(listing('w/a')).toEqual({ root: 'w', unreadable: [] })
   })
 
   it('looks no further than the first pnpm-workspace.yaml, as pnpm does', () => {
     write('w/pnpm-workspace.yaml', 'packages: ["**"]')
     write('w/inner/pnpm-workspace.yaml', 'nodeLinker: hoisted')
+    write('empty/pnpm-workspace.yaml', '')
 
-    expect(rootOf('w/inner')).toBeNull()
-    expect(rootOf('w/inner/app')).toBeNull()
-    expect(rootOf('w/other')).toEqual({ root: 'w', pnpm: true })
+    const inner = { root: join(root, 'w', 'inner'), lists: false }
+    expect(findPnpmWorkspace(join(root, 'w', 'inner'))).toEqual(inner)
+    expect(findPnpmWorkspace(join(root, 'w', 'inner', 'app'))).toEqual(inner)
+    expect(findPnpmWorkspace(join(root, 'w', 'other'))).toEqual({
+      root: join(root, 'w'),
+      lists: true,
+    })
+    expect(findPnpmWorkspace(join(root, 'empty', 'app'))?.lists).toBe(false)
   })
 
-  it('takes the list in package.json where pnpm-workspace.yaml has none', () => {
-    write('w/pnpm-workspace.yaml', '')
-    write('w/package.json', { workspaces: ['packages/*', 1] })
+  it('does not guess what a broken pnpm-workspace.yaml lists', () => {
+    write('w/pnpm-workspace.yaml', 'packages: ["packages/*')
+    const file = join(root, 'w', 'pnpm-workspace.yaml')
 
-    expect(rootOf('w/packages/app')).toEqual({ root: 'w', pnpm: false })
+    expect(findPnpmWorkspace(join(root, 'w', 'packages', 'app'))).toEqual({
+      root: join(root, 'w'),
+      lists: false,
+      unreadable: expect.objectContaining({ file, reason: 'it is not valid YAML' }),
+    })
   })
 
-  it('does not guess when the file that would tell is broken', () => {
-    write('a/pnpm-workspace.yaml', 'packages: ["packages/*')
-    expect(() => rootOf('a/packages/app')).toThrow(
-      `could not read ${join(root, 'a', 'pnpm-workspace.yaml')} (it is not valid YAML)`
-    )
-    write('b/package.json', '{ "workspaces": [')
-    expect(() => rootOf('b/packages/app')).toThrow(
-      `could not read ${join(root, 'b', 'package.json')} (it is not valid JSON)`
-    )
-    // The package's own files say nothing about that.
-    write('c/package.json', '{')
-    expect(rootOf('c')).toBeNull()
+  it('keeps the warning about globs that some versions of Node.js print to itself', () => {
+    const { matchesGlob } = posix
+    vi.spyOn(posix, 'matchesGlob').mockImplementation((...args) => {
+      process.emitWarning('glob is an experimental feature', 'ExperimentalWarning')
+      return matchesGlob(...args)
+    })
+    const emitWarning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {})
+    write('w/package.json', { workspaces: ['packages/*'] })
+
+    expect(listing('w/packages/app').root).toBe('w')
+    expect(posix.matchesGlob).toHaveBeenCalled()
+    expect(emitWarning).not.toHaveBeenCalled()
+    expect(process.emitWarning).toBe(emitWarning)
   })
 })

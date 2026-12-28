@@ -194,21 +194,28 @@ export async function runInteractiveSession(
       )
     }
 
+    const isVulnerable = (state: PackageSelectionState): boolean =>
+      showsVulnerability(state, vulnerabilityDisplayOptions)
+
     /** Held-only rows that are on the list without `c`, for a known vulnerability. */
     const listedHolds = (): PackageSelectionState[] =>
-      states.filter(
-        (state) => state.heldOnly && showsVulnerability(state, vulnerabilityDisplayOptions)
-      )
+      states.filter((state) => state.heldOnly && isVulnerable(state))
 
-    /** Packages (the header counts names, not rows) that have all their held-only rows listed. */
+    /** Rows that `c` lists. The other held-only rows only wait for the audit to find something. */
+    const heldRows = (): PackageSelectionState[] =>
+      states.filter((state) => state.heldOnly && state.heldByCooldown)
+
+    /** Packages (the header counts names, not rows) that have all their held rows listed. */
     const countListedHolds = (): number => {
-      const listed = new Set(listedHolds())
-      const hidden = new Set(
-        states.filter((state) => state.heldOnly && !listed.has(state)).map((state) => state.name)
-      )
-      return new Set([...listed].map((state) => state.name).filter((name) => !hidden.has(name)))
-        .size
+      const names = new Set(heldRows().map((state) => state.name))
+      for (const state of heldRows()) if (!isVulnerable(state)) names.delete(state.name)
+      return names.size
     }
+
+    /** Rows that some filter setting lists. The others are not filtered out, they are no rows yet. */
+    const countListable = (): number =>
+      states.filter((state) => !state.heldOnly || state.heldByCooldown || isVulnerable(state))
+        .length
 
     // Rows inserted since the last frame, or listed by what the audit found, may sit above the
     // focused package: move the cursor with it before anything reads an index.
@@ -246,7 +253,7 @@ export async function runInteractiveSession(
       if (states.length === 0) return true
       return (
         states.every((state) => state.heldOnly) &&
-        !stateManager.isCooldownHeldFilterActive() &&
+        !(stateManager.isCooldownHeldFilterActive() && heldRows().length > 0) &&
         !vulnerabilityAuditController.getProgress().isRunning &&
         listedHolds().length === 0
       )
@@ -351,7 +358,7 @@ export async function runInteractiveSession(
           packageManager,
           uiState.filterMode,
           uiState.filterQuery,
-          states.length,
+          countListable(),
           terminalWidth,
           loadingProgress,
           auditProgress,

@@ -62,9 +62,9 @@ Every advisory is **cross-referenced against the upgrade targets**, so you know 
 
 inup asks the registry about those versions too, so an upgrade that fixes one vulnerability and brings another isn't called a fix. This takes one more request per registry, only when something is vulnerable. If it fails, `fixUnknown: true` says that a `false` may mean unknown.
 
-With a [release-age cooldown](configuration.md#minimumreleaseage), the version that fixes an advisory may still be held back. inup doesn't apply it, but it never passes over it either: `vulnerability.heldFix` has the version and what to change to get it now, stderr says the same under `--apply` and `--json`, and `--check` exits `1` even when there is nothing else to upgrade. A vulnerability that no version fixes, or whose fix [`ignoreMajor`](configuration.md#ignoremajor) rules out, is shown in the report but doesn't fail the check, because no upgrade on offer would make it pass.
+With a [release-age cooldown](configuration.md#minimumreleaseage), the version that fixes an advisory may still be held back. inup doesn't apply it, but it never passes over it either: `vulnerability.heldFix` has the version and what to change to get it now, stderr says the same under `--apply` and `--json`, and `--check` exits `1` even when there is nothing else to upgrade. A vulnerability that no version fixes, or whose fix [`ignoreMajor`](configuration.md#ignoremajor) rules out, is shown in the report but doesn't fail the check, because no upgrade on offer would make it pass. The exception is a vulnerable version that is itself inside the cooldown: that may be a bad release, and an older version may be safe, so it does fail the check.
 
-A vulnerable package with nothing to upgrade to isn't in `outdated`. It is in [`vulnerableWithoutUpdate`](json-schema.md#vulnerablewithoutupdate), with the `reason`. To fail a build on every known vulnerability, whether it can be fixed or not:
+A vulnerable package with nothing to upgrade to isn't in `outdated`. It is in [`vulnerableWithoutUpdate`](json-schema.md#vulnerablewithoutupdate), with the `reason`, and with `installedInCooldown` when the vulnerable version is itself inside the cooldown. To fail a build on every known vulnerability, whether it can be fixed or not:
 
 ```bash
 inup --json | jq -e '.summary | .vulnerable == 0 and .auditFailed == 0' > /dev/null
@@ -79,7 +79,7 @@ With `--json`, stdout carries **only** the JSON document; all progress and warni
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Up to date |
-| `1` | Updates exist, or the cooldown holds back a security fix (`--check`) |
+| `1` | Updates exist, the cooldown holds back a security fix, or a vulnerable version without a fix is itself inside the cooldown (`--check`) |
 | `2` | Error, including an unknown flag or an invalid flag value, or a registry lookup failed (`--check`) |
 | `130` / `143` | Cancelled (Ctrl+C / `SIGTERM`) |
 

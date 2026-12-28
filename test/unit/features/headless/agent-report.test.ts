@@ -457,11 +457,47 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       expect(section(whole, 'Vulnerable: the fix is held back')?.[0]).toContain(
         '1.0.1 fixes it, but the release-age cooldown holds it back. To take it now:'
       )
-      // A held version that is no fix is not the newest one, so there is one.
-      const open = render([], {}, { all: [due], holes: new Map([[due, [advisory(1, '>=0')]]]) })
-      expect(section(open, 'Vulnerable: no update fixes everything')?.[0]).toBe(
-        '- waiting ^1.0.0: high, 1 advisory'
+      const title = 'Vulnerable: no update fixes everything'
+      const noFix = (one: PackageInfo) =>
+        render([], {}, { all: [one], holes: new Map([[one, [advisory(1, '>=0')]]]) })
+      expect(section(noFix(soon), title)?.[0]).toBe(
+        '- waiting ^1.0.0: high, 1 advisory; 1.0.1 does not fix it and is held back by the release-age cooldown (1h left)'
       )
+      expect(section(noFix(due), title)?.[0]).toMatch(/held back by the release-age cooldown$/)
+    })
+
+    it('says that the vulnerable version is so new that it may be a bad release', () => {
+      const age = { publishedAt: '2026-01-01T00:00:00.000Z', ageMinutes: 120 }
+      const hold = { version: '1.0.1', ...age, eligibleInMinutes: 60 }
+      const cooldown = { minimumReleaseAge: 1440, source: '.npmrc', publishTimesAvailable: true }
+      const installedInCooldown = { ...hold, version: '1.0.0' }
+      const report = (more: Partial<PackageInfo>, range = '>=0', asked = true) => {
+        const all = [upToDate('fresh', { installedInCooldown, ...more })]
+        const holes = new Map([[all[0], [advisory(1, range)]]])
+        return render([], {}, { all, holes, asked, cooldown })
+      }
+      const words =
+        'the declared version came out 2h ago, within the release-age cooldown, so it may be a bad release: consider an older one until there is a fix'
+      const alone = report({})
+      expect(section(alone, 'Vulnerable: no update fixes everything')?.[0]).toBe(
+        `- fresh ^1.0.0: high, 1 advisory; there is no newer version; ${words}`
+      )
+      expect(step(alone, '- Where a vulnerable version came out')).toContain('tell the user first')
+
+      // Named once: not under "Too new" as well.
+      const heldUpgrades = [{ ...hold, takeEarly: 'exempt it' }]
+      const held = { heldByCooldown: { ...hold, count: 1 }, heldUpgrades }
+      expect(report(held)).toContain(
+        `; 1.0.1 does not fix it and is held back by the release-age cooldown (1h left); ${words}`
+      )
+      expect(report(held)).not.toContain('Too new')
+      expect(report(held, '<1.0.1', false)).toContain('; 1.0.1 was not checked and is held back')
+
+      // With a fix that only waits, there is no reason to go back.
+      const fixed = report(held, '<1.0.1')
+      expect(section(fixed, 'Vulnerable: the fix is held back')).toHaveLength(3)
+      expect(fixed).not.toContain('bad release')
+      expect(step(fixed, '- Where a vulnerable version came out')).toBeUndefined()
     })
   })
 

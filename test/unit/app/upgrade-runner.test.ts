@@ -757,7 +757,7 @@ describe('UpgradeRunner terminal handoff', () => {
     /** The lines printed after the picker closed over one held package, audited to `vulnerability`. */
     const summary = async (
       vulnerability: Record<string, unknown> | undefined,
-      { failed = 0, cooldown = true } = {}
+      { failed = 0, cooldown = true, row = {}, packages = [heldPackage] as any[] } = {}
     ) => {
       mocks.getCooldownDiagnostics.mockReturnValue(
         cooldown
@@ -766,15 +766,21 @@ describe('UpgradeRunner terminal handoff', () => {
       )
       mocks.insertResolvedPackages.mockImplementation((selection: any) => {
         selection.insert([
-          { name: 'vuln', currentVersionSpecifier: '^1.0.0', type: 'dependencies', vulnerability },
+          {
+            name: 'vuln',
+            currentVersionSpecifier: '^1.0.0',
+            type: 'dependencies',
+            vulnerability,
+            ...row,
+          },
           { name: 'other', currentVersionSpecifier: '^1.0.0', type: 'dependencies' },
         ])
       })
       mocks.streamOutdatedPackages.mockImplementation(async (onEvent: any) => {
         const progress = { resolved: 1, total: 1, failed, isLoading: false }
-        const packageInfo = [heldPackage]
+        const packageInfo = packages
         onEvent({ type: 'package', payload: { packageName: 'vuln', packageInfo, progress } })
-        onEvent({ type: 'complete', payload: { packages: [heldPackage], progress } })
+        onEvent({ type: 'complete', payload: { packages, progress } })
       })
       mocks.getOutdatedPackagesOnly.mockReturnValue([])
       mocks.selectPackagesToUpgradeProgressive.mockResolvedValue([])
@@ -799,12 +805,24 @@ describe('UpgradeRunner terminal handoff', () => {
       expect(printed).toMatch(/2 package\(s\) could not be checked.*known vulnerability/s)
     })
 
-    it('says so when the audit failed', async () => {
-      mocks.getUnauditedCount.mockReturnValueOnce(1)
-      expect(await summary(undefined)).toContain(
-        '1 package(s) could not be checked for known vulnerabilities — the audit failed.'
+    it('names a fresh vulnerable version that nothing fixes', async () => {
+      const printed = await summary(
+        { count: 1, highestSeverity: 'critical' },
+        { row: { installedInCooldown: hold } }
       )
-      expect(await summary(undefined)).not.toContain('vulnerabilities')
+      expect(printed).not.toContain('up to date')
+      expect(printed).toContain('no upgrade on offer fixes, in a version that is itself inside')
+      // Once, not in the list of the others as well.
+      expect(printed.split('  vuln  ^1.0.0  [vuln: 1 critical]  published 1h ago')).toHaveLength(2)
+      expect(printed.match(/no upgrade on offer fixes/g)).toHaveLength(1)
+    })
+
+    it.each([[[heldPackage]], [[]]])('says so when the audit failed, over %j', async (packages) => {
+      mocks.getUnauditedCount.mockReturnValueOnce(1)
+      const expected =
+        '1 package(s) could not be checked for known vulnerabilities — the audit failed.'
+      expect(await summary(undefined, { packages })).toContain(expected)
+      expect(await summary(undefined, { packages })).not.toContain('vulnerabilities')
     })
 
     it('names a vulnerability that no version fixes instead of "up to date"', async () => {
@@ -815,6 +833,8 @@ describe('UpgradeRunner terminal handoff', () => {
         '1 package(s) have a known vulnerability that no upgrade on offer fixes:\n  vuln  ^1.0.0  [vuln: 1 critical]'
       )
       expect(printed).toContain('1 package(s) have a newer version held')
+      // Nothing is held back without a cooldown, so there is no list to take it early with.
+      expect(await summary(vulnerable, { cooldown: false })).toContain('no upgrade on offer fixes:')
     })
   })
 
