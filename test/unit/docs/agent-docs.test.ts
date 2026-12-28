@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, posix, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { program } from '../../../src/cli'
 import { buildHeadlessReport, renderAgentReport } from '../../../src/features/headless'
@@ -102,7 +102,7 @@ describe('the inup skill', () => {
     const { plugins } = JSON.parse(read('.claude-plugin/marketplace.json'))
     expect(plugins).toHaveLength(1)
     expect(plugins[0].name).toBe('inup')
-    expect(plugins[0].skills.map((path: string) => join(path, 'SKILL.md'))).toEqual([SKILL])
+    expect(plugins[0].skills.map((path: string) => posix.join(path, 'SKILL.md'))).toEqual([SKILL])
   })
 })
 
