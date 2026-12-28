@@ -30,6 +30,7 @@ test/
 │   ├── apply-config-invariant.test.ts
 │   ├── held-vulnerability.test.ts     # what a cooldown leaves open, options to exit code
 │   ├── vulnerable-versions.test.ts    # the built CLI against a local registry
+│   ├── held-back-fixes.test.ts        # the built CLI: every report about a fix that the cooldown holds back
 │   ├── vulnerable-in-cooldown.test.ts # the same CLI: each vulnerable package in one place, with its reason
 │   ├── private-registry-names.test.ts     # which registry may learn which package name
 │   └── private-registry-names-cli.test.ts # the same table with the built CLI
@@ -95,7 +96,9 @@ wrong report. **`createCliProject(packages, advisories)`**
 and starts an npm registry on this machine. `reset(files)` sets up a project,
 `inup(args)` runs in it and returns stdout, stderr, the exit code and every advisory
 request, and `read(path)` shows what is on the disk afterwards. Its `npm` installs
-the lowest version each range allows, or refuses to. No request leaves the machine.
+the lowest version each range allows, or refuses to; an `npm-locked.json` with
+`{"name": "1.2.0"}` stands for a lockfile that keeps a version. No request leaves the
+machine.
 
 The advisory endpoint answers like npm's: only about the versions it was asked
 about, and with only the ranges they are in. A stub that always returns every

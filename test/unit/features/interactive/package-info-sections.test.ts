@@ -317,7 +317,7 @@ describe('buildPackageInfoSections (info tab)', () => {
     }
 
     it('says so when neither an upgrade nor a held version does', () => {
-      expect(text(true)).toContain('No version on offer or held back fixes it.')
+      expect(text(true)).toContain('No version on offer or held back by the cooldown fixes it.')
       // Whether an upgrade on offer does is not known here.
       expect(text(false)).not.toContain('fixes it')
     })
@@ -330,6 +330,21 @@ describe('buildPackageInfoSections (info tab)', () => {
         expect(text(heldOnly, 'failed')).not.toContain('No version on offer')
         expect(text(heldOnly, 'checking')).not.toContain('fixes it')
       }
+    })
+
+    it('names the version that ignoreMajor and the cooldown both hold back', () => {
+      const age = { publishedAt: '2026-08-09T11:00:00Z', ageMinutes: 60, eligibleInMinutes: 60 }
+      const shown = (ignoredFix: { version: string; clears: number; adds?: number }) => {
+        const found = { ...vulnerability, ignoredFix: { ...age, ...ignoredFix } }
+        const state = makeSelectionState({ heldOnly: true, vulnerability: found })
+        return plain(buildPackageInfoSections(state, MODAL_WIDTH, 'info')).replace(/\s+/g, ' ')
+      }
+      const fixed = shown({ version: '3.0.0', clears: 1 })
+      expect(fixed).toContain('3.0.0 fixes it, but ignoreMajor and the cooldown hold it back.')
+      expect(fixed).not.toContain('No version on offer')
+      expect(shown({ version: '3.0.0', clears: 1, adds: 2 })).toContain(
+        '3.0.0 fixes 1, has 2 of its own, but ignoreMajor and the cooldown hold it back.'
+      )
     })
   })
 

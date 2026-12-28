@@ -147,7 +147,9 @@ function toRows(entries: Entry[]): Row[] {
     const breaks = beyond !== undefined && isBreakingUpgrade(declared, beyond)
     const holes = [declaredIsVulnerable, ...advisories.map(({ id }) => id)]
     const { reason, vulnerability, heldByCooldown, installedInCooldown } = entry
-    const held = [reason, vulnerability?.heldFix?.version, reason && heldByCooldown?.version]
+    const { heldFix, ignoredFix } = vulnerability ?? {}
+    const fixes = [heldFix?.version, ignoredFix?.version]
+    const held = [reason, ...fixes, reason && heldByCooldown?.version]
     const fresh = installedInCooldown?.publishedAt
     const key = [entry.name, peer, compatible, beyond, breaks, ...holes, ...held, fresh].join()
     let row = rows.get(key)
@@ -202,7 +204,9 @@ function outlookOf({ compatible, beyond, breaks, known, installed, entry }: Row)
     ![...installed].some((one) => one !== undefined && newer(one, version))
   const [fix] = Object.entries(targets).find(([, version]) => isFix(version)) ?? []
   if (fix) return fix
-  if (vulnerability?.heldFix || (majorIgnored && isFix(latest))) return 'held'
+  if (vulnerability?.heldFix || vulnerability?.ignoredFix || (majorIgnored && isFix(latest))) {
+    return 'held'
+  }
   const unknown = Object.values(targets).some((version) => version && !known.has(version))
   return unknown || entry.reason === 'notChecked' ? 'unknown' : 'none'
 }
@@ -228,8 +232,10 @@ function describe(row: Row, detailed: boolean): string[] {
 
   const facts = []
   const isVulnerable = advisories.length > 0
+  const { heldFix, ignoredFix } = entry.vulnerability ?? {}
+  const held = isVulnerable ? [heldFix?.version, ignoredFix?.version] : []
   if (isVulnerable) facts.push(vulnerabilityFact(advisories, detailed) + installedNote(row))
-  for (const version of [compatible, beyond]) {
+  for (const version of [compatible, beyond, ...held]) {
     const own = (version && row.known.get(version)) || []
     const more = own.filter(({ id }) => !advisories.some((advisory) => advisory.id === id))
     if (more.length === 0) continue
@@ -292,18 +298,32 @@ function installedNote({ installed, known, declaredIsVulnerable }: Row): string 
 }
 
 /** Why there is no update for a vulnerable package, as far as it isn't ignoreMajor, and what is left. */
-function noFixFacts({ declared, advisories, entry }: Row): string[] {
+function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
   const { reason, vulnerability, heldByCooldown, installedInCooldown } = entry
   const left = (minutes: number) => (minutes > 0 ? ` (${formatAge(minutes)} left)` : '')
-  if (vulnerability?.heldFix) {
-    const { version, clears, eligibleInMinutes, takeEarly } = vulnerability.heldFix
-    const all = advisories.length
-    return [
-      `${version} fixes ${clears < all ? `${clears} of them` : 'it'}, but the release-age cooldown holds it back${left(eligibleInMinutes)}. To take it now: ${takeEarly}`,
-    ]
+  // Seen from where the package stands now, which after --apply is not what the entry counts.
+  const does = (version: string) => {
+    const own = known.get(version)
+    const fixed = advisories.filter(({ id }) => !own?.some((advisory) => advisory.id === id))
+    return own?.length === 0 ? `${version} fixes it` : `${version} fixes ${fixed.length} of them`
   }
   const facts = []
-  const isNewest = [...declared].every((version) => !newer(entry.latest, version))
+  if (vulnerability?.ignoredFix) {
+    const { version, eligibleInMinutes } = vulnerability.ignoredFix
+    facts.push(
+      `${does(version)}, but ignoreMajor in the config and the release-age cooldown hold it back${left(eligibleInMinutes)}`
+    )
+  }
+  if (vulnerability?.heldFix) {
+    const { version, eligibleInMinutes, takeEarly } = vulnerability.heldFix
+    facts.push(
+      `${does(version)}, but the release-age cooldown holds it back${left(eligibleInMinutes)}. To take it now: ${takeEarly}`
+    )
+    return facts
+  }
+  const isNewest = [...declared].every((version) =>
+    [entry.latest, ...known.keys()].every((other) => !newer(other, version))
+  )
   // One with an update has its held version in the section about the cooldown.
   if (heldByCooldown && reason) {
     const { version, eligibleInMinutes } = heldByCooldown
@@ -313,6 +333,8 @@ function noFixFacts({ declared, advisories, entry }: Row): string[] {
     )
   } else if (isNewest && !heldByCooldown && reason !== 'notChecked') {
     facts.push('there is no newer version')
+  } else if (reason === 'noFix' && !entry.majorIgnored) {
+    facts.push('no newer version fixes it')
   }
   if (installedInCooldown) {
     facts.push(

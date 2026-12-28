@@ -623,6 +623,58 @@ describe('known vulnerabilities without an update', () => {
     })
   })
 
+  describe('when ignoreMajor and the cooldown both hold back newer versions', () => {
+    const heldAt = (version: string) => ({
+      ...{ version, publishedAt: '2026-08-09T11:00:00Z' },
+      ...{ ageMinutes: 60, eligibleInMinutes: 60 },
+    })
+    const heldMajors = [heldAt('2.0.0'), heldAt('3.0.0')]
+    const ignoredFix = { ...heldAt('2.0.0'), clears: 2 }
+    const by = '2.0.0, which ignoreMajor and the cooldown hold back'
+
+    it('names the one with the fix, and both reasons', () => {
+      expect(reported(upToDate({ heldMajors }), { ignoredFix })).toMatchObject({
+        reason: 'ignoreMajorAndCooldown',
+        line: `  test-pkg  ^1.0.0  [vuln: 2 high → fixed by ${by}]`,
+        // Waiting is not enough, so it is not one of those that a team only has to wait for.
+        report: { summary: { heldFixes: 0 } },
+      })
+      const some = { ...ignoredFix, clears: 1, adds: 3 }
+      expect(reported(upToDate({ heldMajors }), { ignoredFix: some }).line).toBe(
+        `  test-pkg  ^1.0.0  [vuln: 2 high → ${by}, fixes 1, has 3 of its own]`
+      )
+    })
+
+    it('does not say that there is no newer version when none has the fix', () => {
+      expect(reported(upToDate({ heldMajors }))).toMatchObject({
+        reason: 'noFix',
+        line: '  test-pkg  ^1.0.0  [vuln: 2 high → not fixed by any newer version]',
+      })
+      expect(reported(upToDate({ heldMajors: [] })).line).toContain('no newer version]')
+    })
+
+    it('says it in the recap about the version that only the cooldown holds back', () => {
+      const pkg = upToDate({ heldMajors, heldByCooldown: { ...heldAt('1.0.1'), count: 1 } })
+      expect(reported(pkg, { ignoredFix }).line).toBe(
+        `  test-pkg  1.0.1  published 1h ago, 1h left  [vuln: 2 high → fixed by ${by}]`
+      )
+    })
+
+    it('says it next to an update that does not fix it', () => {
+      const line = (found: Partial<HeadlessVulnerability>) => {
+        const pkg = makePackageInfo({ heldMajors })
+        return renderPlainReport([pkg], new Map([[pkg, vulnerability(found)]]), [pkg]).split(
+          '\n'
+        )[0]
+      }
+      expect(line({ ignoredFix })).toContain(`[vuln: 2 high → fixed by ${by}]`)
+      const heldFix = { ...heldAt('1.0.1'), takeEarly: 'exempt it', clears: 1 }
+      expect(line({ ignoredFix, heldFix })).toContain(
+        `[vuln: 2 high → fixed by ${by}, 1.0.1 fixes 1, held by the cooldown]`
+      )
+    })
+  })
+
   it('does not call the project up to date', () => {
     expect(reported(upToDate()).text).toBe(
       [

@@ -18,7 +18,8 @@ export interface RunOptions extends AdvisoryEndpointOptions {
 
 /**
  * npm for a project whose packages have no code: it "installs" the lowest version that each range
- * allows. A manifest with the text in `npm-refuses` can't be installed.
+ * allows, or the one in `npm-locked.json`, as with a lockfile; null there leaves nothing in
+ * node_modules, as Yarn Plug'n'Play does. A manifest with the text in `npm-refuses` can't be installed.
  */
 const FAKE_NPM = `
 const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs')
@@ -27,9 +28,11 @@ if (existsSync('npm-refuses') && manifest.includes(readFileSync('npm-refuses', '
   console.error('npm error code ERESOLVE')
   process.exit(1)
 }
+const locked = existsSync('npm-locked.json') ? JSON.parse(readFileSync('npm-locked.json', 'utf-8')) : {}
 for (const [name, range] of Object.entries(JSON.parse(manifest).dependencies ?? {})) {
+  if (locked[name] === null) continue
   mkdirSync('node_modules/' + name, { recursive: true })
-  const version = range.replace(/^[^0-9]+/, '')
+  const version = locked[name] ?? range.replace(/^[^0-9]+/, '')
   writeFileSync('node_modules/' + name + '/package.json', JSON.stringify({ name, version }))
 }
 `
