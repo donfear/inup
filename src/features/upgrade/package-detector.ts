@@ -788,6 +788,7 @@ export class PackageDetector {
     onPackageJson: (packageJsonPath: string) => void
   ): Promise<string[]> {
     const skippedPackageDirs = new Set<string>()
+    const linksOutside: string[] = []
     try {
       let timeoutId: NodeJS.Timeout | undefined
 
@@ -812,6 +813,7 @@ export class PackageDetector {
               scanDirs: this.scanDirs,
               configExclude: this.configExclude,
               onSkippedPackageDir: (relativePath) => skippedPackageDirs.add(relativePath),
+              onLinkOutside: (relativePath) => linksOutside.push(relativePath),
               onPackageJson,
             }
           ),
@@ -823,6 +825,7 @@ export class PackageDetector {
           }),
         ])
         this.warnSkippedPackageDirs(skippedPackageDirs, onEvent)
+        this.warnLinksOutside(linksOutside, onEvent)
         return files
       } finally {
         if (timeoutId) {
@@ -858,6 +861,19 @@ export class PackageDetector {
           } matching the default ignore list:\n` +
           listSome(list) +
           `\n   Add the directory name(s) to "scanDirs" in the config file to include them.`,
+      },
+    })
+  }
+
+  /** Names the links the scan did not follow, or a linked project would just be missing. */
+  private warnLinksOutside(links: string[], onEvent: StreamOutdatedPackagesCallback): void {
+    if (links.length === 0) return
+    const list = links.sort().slice(0, MAX_LISTED).join(', ')
+    const more = links.length > MAX_LISTED ? ` and ${links.length - MAX_LISTED} more` : ''
+    onEvent({
+      type: 'warning',
+      payload: {
+        message: `⚠️  Not checked, because the link leads out of ${this.cwd}: ${list}${more}`,
       },
     })
   }

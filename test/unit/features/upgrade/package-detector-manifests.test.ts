@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -70,6 +70,34 @@ describe('PackageDetector over unusual manifests', () => {
     writeManifest('packages/a', { name: 'a', dependencies: { foo: null, beta: '^1.0.0' } })
 
     expect(await scannedNames()).toEqual(['alpha', 'beta'])
+  })
+
+  it('names the links it did not follow in one warning', async () => {
+    const sibling = mkdtempSync(join(tmpdir(), 'inup-detector-sibling-'))
+    try {
+      writeFileSync(join(sibling, 'package.json'), '{"dependencies":{"beta":"^1.0.0"}}')
+      writeManifest('.', { name: 'root', dependencies: { alpha: '^1.0.0' } })
+      const warnings: string[] = []
+      const scan = async () => {
+        warnings.length = 0
+        const packages = await new PackageDetector({ cwd: repo }).streamOutdatedPackages(
+          (event) => event.type === 'warning' && warnings.push(event.payload.message)
+        )
+        return packages.map((pkg) => pkg.name)
+      }
+      const link = (name: string) => symlinkSync(sibling, join(repo, name), 'junction')
+
+      link('b')
+      link('a')
+      expect(await scan()).toEqual(['alpha'])
+      expect(warnings).toEqual([`⚠️  Not checked, because the link leads out of ${repo}: a, b`])
+
+      for (const name of ['c', 'd', 'e', 'f', 'g']) link(name)
+      await scan()
+      expect(warnings).toEqual([expect.stringMatching(/: a, b, c, d, e and 2 more$/)])
+    } finally {
+      rmSync(sibling, { recursive: true, force: true })
+    }
   })
 
   it('resolves a lookup answered mid-scan only once every manifest has been read', async () => {

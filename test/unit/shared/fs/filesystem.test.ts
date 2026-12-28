@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   collectDependenciesAsync,
@@ -487,6 +487,85 @@ describe('filesystem utils', () => {
       const files = await findAllPackageJsonFilesAsync(testDir)
 
       expect(files).toEqual([join(testDir, 'package.json')])
+    })
+
+    describe('links', () => {
+      let repo: string
+      let outside: string
+      const linksOutside: string[] = []
+
+      const write = (path: string) => {
+        mkdirSync(dirname(join(testDir, path)), { recursive: true })
+        writeFileSync(join(testDir, path), '{}')
+      }
+      const scan = async (root = repo) => {
+        linksOutside.length = 0
+        const files = await findAllPackageJsonFilesAsync(root, [], 10, undefined, {
+          onLinkOutside: (path) => linksOutside.push(path),
+        })
+        return files.map((file) => relative(root, file).replaceAll('\\', '/')).sort()
+      }
+
+      beforeEach(() => {
+        repo = join(testDir, 'repo')
+        outside = join(testDir, 'repo-2')
+        write('repo/package.json')
+        write('repo/packages/a/package.json')
+        write('repo-2/package.json')
+        write('repo-2/packages/b/package.json')
+      })
+
+      it.each([
+        ['to a project beside the root', '', ['linked']],
+        ['to a folder of packages', 'packages', ['linked']],
+        ['to the folder that holds the root', '..', ['linked']],
+        ['to a folder without a package', 'docs', []],
+      ])('does not follow one %s', async (_, target, named) => {
+        write('repo-2/docs/index.json')
+        symlinkSync(join(outside, target), join(repo, 'linked'), 'junction')
+
+        expect(await scan()).toEqual(['package.json', 'packages/a/package.json'])
+        expect(linksOutside).toEqual(named)
+      })
+
+      it('needs nobody to name them to', async () => {
+        symlinkSync(outside, join(repo, 'linked'), 'junction')
+        expect(await findAllPackageJsonFilesAsync(repo)).toHaveLength(2)
+      })
+
+      it('follows those that stay inside, also below a root that is a link', async () => {
+        write('repo/build/generated/package.json')
+        symlinkSync(join(repo, 'build', 'generated'), join(repo, 'packages', 'z'), 'junction')
+        symlinkSync(repo, join(testDir, 'shortcut'), 'junction')
+        const found = ['package.json', 'packages/a/package.json', 'packages/z/package.json']
+
+        expect(await scan()).toEqual(found)
+        expect(await scan(join(testDir, 'shortcut'))).toEqual(found)
+        expect(linksOutside).toEqual([])
+      })
+
+      it('counts a package once, under its own path when that is scanned', async () => {
+        // Found before the folder that it leads to.
+        symlinkSync(join(repo, 'packages'), join(repo, 'all'), 'junction')
+        symlinkSync(join(repo, 'packages', 'a'), join(repo, 'a'), 'junction')
+        expect(await scan()).toEqual(['package.json', 'packages/a/package.json'])
+      })
+
+      // Windows lets only administrators link files.
+      it.skipIf(process.platform === 'win32')('treats a linked package.json alike', async () => {
+        for (const dir of ['copy', 'copy-2', 'theirs']) mkdirSync(join(repo, dir))
+        write('repo/build/package.json')
+        symlinkSync('../packages/a/package.json', join(repo, 'copy', 'package.json'))
+        symlinkSync('../build/package.json', join(repo, 'copy-2', 'package.json'))
+        symlinkSync(join(outside, 'package.json'), join(repo, 'theirs', 'package.json'))
+
+        expect(await scan()).toEqual([
+          'copy-2/package.json',
+          'package.json',
+          'packages/a/package.json',
+        ])
+        expect(linksOutside).toEqual(['theirs/package.json'])
+      })
     })
 
     it('resolves to an empty list for a vanished root (async)', async () => {
