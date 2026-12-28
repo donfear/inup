@@ -648,3 +648,70 @@ describe('render-pr-body release-age cooldown section', () => {
     expect(body).toContain('| `broken` | ^1.0.0 | 1.2.0 |')
   })
 })
+
+describe('render-pr-body with a failed audit', () => {
+  const entry = (name: string, overrides = {}) => ({
+    name,
+    current: '^1.0.0',
+    range: '1.1.0',
+    latest: '1.1.0',
+    type: 'dependencies',
+    packageJsonPath: '/repo/package.json',
+    hasMajorUpdate: false,
+    ...overrides,
+  })
+
+  it('names the packages that were not checked, next to those that were', async () => {
+    const vulnerability = {
+      count: 1,
+      highestSeverity: 'high',
+      fixedByRange: true,
+      fixedByLatest: true,
+      advisories: [],
+    }
+    const body = await renderPrBody({
+      schemaVersion: 2,
+      summary: { ...baseSummary, total: 4, outdated: 4, vulnerable: 1, auditFailed: 1 },
+      outdated: [
+        entry('axios', { vulnerability }),
+        entry('left-pad'),
+        entry('@acme/x', { auditFailed: true }),
+        entry('@acme/x', { auditFailed: true, packageJsonPath: '/repo/app/package.json' }),
+      ],
+    })
+
+    expect(body).toContain('1 with known vulnerabilities')
+    expect(body).toContain(
+      '> [!WARNING]\n> **1** package(s) could not be checked for known vulnerabilities, because the request to their registry failed: `@acme/x`.\n> They may have some.'
+    )
+    expect(body).toContain(
+      '| `@acme/x` | ^1.0.0 | ^1.1.0 | 1.1.0 | dependencies | ✅ | — | not checked |'
+    )
+    expect(body).toContain('| `left-pad` | ^1.0.0 | ^1.1.0 | 1.1.0 | dependencies | ✅ | — | — |')
+  })
+
+  it('does not count vulnerabilities when nothing was checked, and names five packages', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
+    const body = await renderPrBody({
+      schemaVersion: 2,
+      summary: { ...baseSummary, total: 7, outdated: 7, vulnerable: null, auditFailed: 7 },
+      outdated: names.map((name) => entry(name, { auditFailed: true })),
+    })
+
+    expect(body).toContain('(0 with a major available, not checked for known vulnerabilities)')
+    expect(body).not.toContain('with known vulnerabilities')
+    expect(body).toContain('**7** package(s)')
+    expect(body).toContain('`a`, `b`, `c`, `d`, `e` and 2 more.')
+  })
+
+  it('says nothing about a clean audit', async () => {
+    const body = await renderPrBody({
+      schemaVersion: 2,
+      summary: { ...baseSummary, total: 1, outdated: 1, auditFailed: 0 },
+      outdated: [entry('axios')],
+    })
+
+    expect(body).toContain('0 with known vulnerabilities')
+    expect(body).not.toContain('[!WARNING]')
+  })
+})

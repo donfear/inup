@@ -20,14 +20,18 @@ export function failedLookupNames(all: PackageInfo[]): string[] {
 
 /**
  * Build the machine-readable `--json` payload from the scanned + outdated package sets.
- * `vulnerabilities` is null when the audit was skipped (--no-audit).
+ * `vulnerabilities` is null when the audit was skipped (--no-audit). `unaudited` holds the
+ * outdated packages whose advisory request failed: they carry `auditFailed`, and when it is
+ * every outdated package the vulnerable count is null — nothing it counts was checked.
  */
 export function buildHeadlessReport(
   all: PackageInfo[],
   outdated: PackageInfo[],
   vulnerabilities: VulnerabilityMap | null,
-  cooldown?: HeadlessCooldownStatus | null
+  cooldown?: HeadlessCooldownStatus | null,
+  unaudited: ReadonlySet<PackageInfo> = new Set()
 ): HeadlessReport {
+  const nothingAudited = outdated.length > 0 && outdated.every((pkg) => unaudited.has(pkg))
   // Drawn from `all`, not `outdated`: a package whose only newer versions are inside the
   // cooldown window is not outdated, and is precisely the case that must stay visible.
   // One entry per location, matching `outdated` — the same package held in five workspaces
@@ -56,7 +60,9 @@ export function buildHeadlessReport(
       outdated: outdated.length,
       major: outdated.filter((pkg) => pkg.hasMajorUpdate).length,
       // null when nothing was checked: 0 would read as "no known advisories".
-      vulnerable: vulnerabilities === null ? null : vulnerabilities.size,
+      vulnerable: vulnerabilities === null || nothingAudited ? null : vulnerabilities.size,
+      // Unique names, like `failed`: outdated packages whose advisory request failed.
+      auditFailed: new Set([...unaudited].map((pkg) => pkg.name)).size,
       // Unique packages, NOT array length: this is a risk count, and one package
       // held across five workspaces is one thing to think about, not five.
       heldByCooldown: countHeldPackages(all),
@@ -83,6 +89,7 @@ export function buildHeadlessReport(
       if (pkg.revertedByVerify) entry.revertedByVerify = pkg.revertedByVerify
       const vulnerability = vulnerabilities?.get(pkg)
       if (vulnerability) entry.vulnerability = vulnerability
+      if (unaudited.has(pkg)) entry.auditFailed = true
       return entry
     }),
     heldByCooldown: held,

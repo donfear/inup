@@ -249,9 +249,13 @@ export function dispatchAction(action: InputAction, ctx: DispatchContext): boole
     case 'theme_confirm':
       stateManager.confirmTheme()
       break
-    case 'trigger_audit_scan':
-      auditOrToggleVulnerable()
+    case 'trigger_audit_scan': {
+      // Some registries failed: `s` asks those again, which leaves the filter to `v`.
+      const { failed, isRunning } = vulnerabilityAuditController.getProgress()
+      if (failed > 0 && !isRunning) vulnerabilityAuditController.start(states, requestRender)
+      else auditOrToggleVulnerable()
       break
+    }
     case 'toggle_vulnerable_filter':
       auditOrToggleVulnerable()
       break

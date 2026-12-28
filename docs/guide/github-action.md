@@ -46,6 +46,8 @@ With `minimum-release-age` set, the PR body also gets a **Held by release-age co
 
 If the registry returns no publish times, the cooldown cannot act at all — it fails open, so every version stays eligible. The PR body carries a prominent warning in that case rather than letting an inert guard look like a satisfied one.
 
+If a registry can't answer the request for security advisories, the PR body names its packages in a warning, and their **Security** column says `not checked`. A dash there means that no vulnerability is known.
+
 ## Commit as you, not the bot
 
 By default the upgrade commit is authored by `github-actions[bot]`. To attribute it to **you**, store your name/email as repo secrets and pass `committer`/`author`:
@@ -78,6 +80,10 @@ By default the upgrade commit is authored by `github-actions[bot]`. To attribute
 
 ## Outputs
 
-`outdated`, `vulnerable`, `pull-request-number`.
+| Output | Description |
+| --- | --- |
+| `outdated` | Number of outdated packages |
+| `vulnerable` | How many of them have a known vulnerability. Empty when none of them could be checked, so test for `== '0'` if a step needs to know that there are none |
+| `pull-request-number` | Number of the created or updated PR, empty if nothing changed |
 
 `@v1` floats to the latest `1.x` release; pin to a specific version or a SHA for reproducible runs. The action honors your [config file](configuration.md) (`ignore`, `only`, `exclude`, `scanDirs`, `verify`).

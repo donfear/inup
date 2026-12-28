@@ -5,6 +5,8 @@ import { ConsoleUtils } from '../../shared/terminal'
 import type { PackageInfo, PackageUpgradeChoice, UpgradeOptions } from '../../shared/types'
 import { applyVersionPrefix, findHighestPatchVersion } from '../../shared/versions'
 import {
+  type AuditFailure,
+  auditKey,
   auditVulnerabilities,
   fetchVulnerabilitiesPerVersion,
   type PackageVulnerabilities,
@@ -48,12 +50,14 @@ export class HeadlessRunner {
       // them, so each declaration gets its own advisories), which the detector knows
       // before it touches the registry. Start it from the `initial` event so it
       // overlaps the fetch instead of adding a round-trip at the end.
-      // Best-effort: a failure resolves to an empty map, and the run warns about it at the end.
+      // A registry that fails costs only its own packages' advisories: each failure is kept, the
+      // run warns about it at the end, and the report marks the packages it left unchecked.
       // The detector always emits `initial` before `complete`; the empty default only
       // gives the variable a value until then.
       let advisories: Promise<Map<string, PackageVulnerabilities>> = Promise.resolve(new Map())
-      // Why the audit could not be completed, if it could not: reported once the run is done.
-      let auditFailure: string | null = null
+      const auditFailures: AuditFailure[] = []
+      // Set when the audit threw outright (not one registry failing): nothing was checked.
+      let auditCrash: string | null = null
       let packages: PackageInfo[] = []
       await this.detector.streamOutdatedPackages((event) => {
         if (event.type === 'warning') {
@@ -83,9 +87,9 @@ export class HeadlessRunner {
           }
         } else if (event.type === 'initial' && audit) {
           advisories = fetchVulnerabilitiesPerVersion(event.payload.declaredVersions, {
-            rejectOnFailure: true,
+            onFailure: (failure) => auditFailures.push(failure),
           }).catch((error: unknown) => {
-            auditFailure = error instanceof Error ? error.message : String(error)
+            auditCrash = error instanceof Error ? error.message : String(error)
             return new Map()
           })
         } else if (event.type === 'complete') {
@@ -117,14 +121,9 @@ export class HeadlessRunner {
         )
       }
 
-      // An audit that failed reads like a clean one: no advisories. Say so, as for failed lookups.
-      if (auditFailure !== null) {
-        console.error(
-          chalk.yellow(
-            `Warning: vulnerabilities could not be checked — the advisory request failed: ${auditFailure}. The report lists none.`
-          )
-        )
-      }
+      // An audit that failed reads like a clean one: no advisories. Say so, as for failed lookups,
+      // naming each registry that failed, and mark exactly the packages it left unchecked.
+      const unaudited = this.reportAuditFailures(outdated, auditFailures, auditCrash)
 
       // A failed lookup is left out of `outdated` just like an up-to-date package, so without
       // this an expired registry token or an outage would read as a clean run.
@@ -151,7 +150,8 @@ export class HeadlessRunner {
           packages,
           outdated,
           audit ? vulnerabilities : null,
-          cooldown
+          cooldown,
+          unaudited
         )
         console.log(JSON.stringify(report, null, 2))
       } else if (!options.apply) {
@@ -169,6 +169,39 @@ export class HeadlessRunner {
       console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`))
       process.exit(2)
     }
+  }
+
+  /**
+   * Warn on stderr about each registry whose advisory request failed, and return the outdated
+   * packages that were therefore not audited. An audit that threw outright checked nothing, so
+   * then every outdated package is unaudited. Up to five names per registry, then a count.
+   */
+  private reportAuditFailures(
+    outdated: PackageInfo[],
+    failures: AuditFailure[],
+    crash: string | null
+  ): Set<PackageInfo> {
+    if (crash !== null) {
+      console.error(
+        chalk.yellow(
+          `Warning: vulnerabilities could not be checked — ${crash}. The report lists none.`
+        )
+      )
+      return new Set(outdated)
+    }
+
+    const failedKeys = new Set<string>()
+    for (const { registry, packages, message } of failures) {
+      const names = [...new Set(packages.map((pkg) => pkg.name))]
+      for (const pkg of packages) failedKeys.add(auditKey(pkg.name, pkg.version))
+      const more = names.length > 5 ? ` (+${names.length - 5} more)` : ''
+      console.error(
+        chalk.yellow(
+          `Warning: vulnerabilities could not be checked at ${registry} — ${message}. ${names.length} package(s) not audited: ${names.slice(0, 5).join(', ')}${more}`
+        )
+      )
+    }
+    return new Set(outdated.filter((pkg) => failedKeys.has(auditKey(pkg.name, pkg.currentVersion))))
   }
 
   /**

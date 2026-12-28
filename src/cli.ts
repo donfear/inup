@@ -7,6 +7,7 @@ import { Command, Option } from 'commander'
 import type { ApplyTarget } from './features/headless'
 import {
   findConfigFilesIn,
+  findProjectConfigDir,
   INIT_CONFIG_FILENAME,
   isValidConcurrency,
   isValidMinimumReleaseAge,
@@ -207,8 +208,11 @@ export async function runCli(options: CliOptions): Promise<void> {
   // Global packages live outside any repository, so there is no tree to check.
   const gitState = interactive && !options.global ? getGitWorkingTreeState(cwd) : undefined
 
-  // Merge CLI exclude patterns with config
-  const excludePatterns = [...splitList(options.exclude), ...(projectConfig.exclude || [])]
+  // Kept apart from --exclude: the config's patterns are paths from the config file, which may sit
+  // above the directory inup runs in.
+  const configExclude = projectConfig.exclude?.length
+    ? { dir: findProjectConfigDir(cwd) ?? cwd, patterns: projectConfig.exclude }
+    : undefined
 
   // Merge CLI ignore patterns with config (CLI takes precedence / adds to config)
   const ignorePackages = [
@@ -276,7 +280,8 @@ export async function runCli(options: CliOptions): Promise<void> {
 
   const runnerOptions: UpgradeOptions = {
     cwd: scanDir,
-    excludePatterns,
+    excludePatterns: splitList(options.exclude),
+    configExclude,
     scanDirs: projectConfig.scanDirs,
     maxDepth,
     ignorePackages,

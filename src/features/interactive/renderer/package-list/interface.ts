@@ -185,7 +185,11 @@ export function renderInterface(
     const auditLabel = auditProgress.isRunning
       ? getThemeColor('textSecondary')(`Audit ${auditProgress.completed}/${auditProgress.total}`)
       : auditProgress.failed > 0
-        ? getThemeColor('warning')('Audit failed')
+        ? getThemeColor('warning')(
+            auditProgress.failed < auditProgress.total
+              ? `Audit failed for ${auditProgress.failed} of ${auditProgress.total}`
+              : 'Audit failed'
+          )
         : getThemeColor('textSecondary')(`Audit ${auditProgress.total}/${auditProgress.total}`)
     details += `  ${auditLabel}`
   }
