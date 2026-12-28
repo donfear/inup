@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Hole } from '../helpers/advisory-endpoint'
 import {
@@ -355,6 +357,26 @@ describe('what is said about the vulnerabilities of a version', () => {
         const { report, stderr } = await json({ trap: '^1.0.0' }, setup)
         expect(report.vulnerableWithoutUpdate[0].vulnerability.heldFix.version).toBe('1.0.2')
         expect(stderr).toContain('add "trap@1.0.2" to minimumReleaseAgeExclude')
+      },
+      SLOW
+    )
+
+    it(
+      'is in the pull request that the GitHub Action opens for the others',
+      async () => {
+        const dependencies = { request: '^2.88.2', capped: '^1.0.0', fine: '^1.0.0' }
+        const { report } = await json(dependencies, {
+          files: { 'inup.config.json': '{ "ignoreMajor": ["capped"] }' },
+          flags: ['--apply'],
+        })
+        const action = pathToFileURL(join(process.cwd(), 'action/render-pr-body.mjs')).href
+        const body = (await import(action)).render(report)
+        expect(body).toContain('- `fine` `^1.0.0` → `^1.5.0` (dependencies)')
+        expect(body).toContain('**2** more with a known vulnerability, but no upgrade.')
+        expect(body).toMatch(/\| `request` \| \^2\.88\.2 \| .* \| no version fixes it \|/)
+        expect(body).toMatch(
+          /\| `capped` \| .* \| 2\.0\.0 fixes it, `ignoreMajor` holds it back \|/
+        )
       },
       SLOW
     )
