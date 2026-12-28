@@ -1224,6 +1224,27 @@ describe('PackageDetector edge paths', () => {
       expect(message).toContain('2 package.json-bearing directories')
       expect(message).toContain('- apps/ancient')
       expect(message).toContain('- apps/legacy')
+
+      // Hundreds are possible: five names, a count, and still what to do about it.
+      warn.mockClear()
+      mocks.findAllPackageJsonFilesAsync.mockImplementation(
+        async (
+          _cwd: string,
+          _exclude: string[],
+          _depth: number,
+          _onProgress: unknown,
+          options: { onSkippedPackageDir: (dir: string) => void }
+        ) => {
+          for (let i = 1; i <= 7; i++) options.onSkippedPackageDir(`apps/a${i}/lib`)
+          return ['/repo/package.json']
+        }
+      )
+      await new PackageDetector({ cwd: '/repo' }).streamOutdatedPackages(logWarnings)
+      expect(warn.mock.calls.flat().join('\n').split('\n').slice(1)).toEqual([
+        ...[1, 2, 3, 4, 5].map((i) => `   - apps/a${i}/lib`),
+        '   … and 2 more',
+        expect.stringContaining('"scanDirs"'),
+      ])
     } finally {
       warn.mockRestore()
     }
