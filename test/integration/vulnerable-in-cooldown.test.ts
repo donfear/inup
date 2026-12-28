@@ -139,8 +139,10 @@ describe('vulnerable packages without an update, under a release-age cooldown', 
   it('are left as they are by --apply, which says the same', async () => {
     setUp()
     const before = cli.read('package.json')
-    const { stderr } = await cli.inup(['--apply', '--target', 'latest'])
+    const { stdout, stderr } = await cli.inup(['--apply', '--target', 'latest'])
     expect(cli.read('package.json')).toBe(before)
-    expect(stderr).toContain(`Warning: ${WAITING}\n\n${FRESH}`)
+    // Once: nothing was written, so the report is on stdout, and stderr doesn't repeat it.
+    expect(stdout).toContain(`${WAITING}\n\n${FRESH}`)
+    expect(stderr).not.toContain('known vulnerability')
   }, 30_000)
 })

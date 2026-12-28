@@ -74,6 +74,11 @@ Registries set outside `.npmrc` (`.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.t
 - Upgrading a pnpm catalog entry changes only that version in `pnpm-workspace.yaml`. inup used to write the whole file out again, so one upgrade could re-indent every line, re-wrap long lists and turn CRLF line endings into LF.
 - Catalogs whose name YAML reads as a number (`catalogs: { 18: … }`, used as `catalog:18`) are upgraded. inup reported success for them but left the file unchanged.
 - A catalog entry removed from `pnpm-workspace.yaml` while inup runs is reported as skipped and no longer counted as upgraded.
+- `--check` exits 2 when a `package.json` could not be read, as it does for a package that could not be looked up. It used to exit 0 and say that everything was up to date. A file that is broken on purpose, such as a test fixture, now fails the check too: add its folder to `exclude` in the config file.
+- When the `package.json` of the directory inup runs in can't be read, one line names the file and the reason. It used to be a stack trace.
+- `--apply` always says what it did. When it had nothing to write, it printed nothing at all. Now it lists what is outdated and what keeps each package as it is: the `--target`, a peer range or a pnpm patch.
+- A value of the wrong type in the config file is reported, such as `"ignore": "react"` instead of a list, a list inside a list, or `"native": "false"`. It was dropped without a word, so `--apply` upgraded the packages it should have left alone. inup still goes on without it.
+- `--apply` upgrades a pnpm catalog entry that one package uses as a peer dependency and another as a regular one, and a warning names the packages whose peer range moved with it. Whether it did depended on which package it read first. An entry that is only a peer dependency is still never written.
 - A registry that stops in the middle of an answer no longer leaves inup loading forever. After 30 seconds without a byte the package is asked for again, and the security audit gives up after 10 seconds without an answer, or 30 when an answer has begun.
 - A registry that asks to be left alone for an hour no longer keeps inup waiting that long. It waits for up to two minutes; when the registry asks for more, the package is reported as failed at once.
 

@@ -21,12 +21,15 @@ import {
 import type { ReleaseHistory } from '../changelog'
 import { PackageDetector, PackageUpgrader, VerifiedUpgrade } from '../upgrade'
 import { renderAgentReport } from './agent-report'
+import { describeMovedPeerRanges } from './moved-peer-ranges'
 import {
   buildHeadlessReport,
   cooldownNotices,
   failedLookupNames,
   type HeadlessRunFindings,
+  renderNothingUpgraded,
   renderPlainReport,
+  upToFive,
 } from './report'
 import type { ApplyTarget, HeadlessOptions } from './types'
 import { upgradePaths } from './upgrade-paths'
@@ -146,32 +149,36 @@ export class HeadlessRunner {
       // this an expired registry token or an outage would read as a clean run.
       const failed = failedLookupNames(packages)
       if (failed.length > 0) {
-        const more = failed.length > 5 ? ` (+${failed.length - 5} more)` : ''
         console.error(
           chalk.yellow(
-            `Warning: ${failed.length} package(s) could not be checked — the registry lookup failed: ${failed.slice(0, 5).join(', ')}${more}`
+            `Warning: ${failed.length} package(s) could not be checked — the registry lookup failed: ${upToFive(failed)}`
           )
         )
       }
 
       // --apply writes the bumps + lockfile. The scan above already honored the config file
       // (ignore/exclude/scanDirs), so the set we write is exactly the set we report — never more.
+      const { target = 'minor' } = options
+      const choices = this.buildChoices(options.apply ? outdated : [], target)
+      // A run that writes nothing has nothing to say but the report.
+      const plain = !options.json && !options.agent && choices.size === 0
       let assessed: Assessed
       try {
-        if (options.apply) await this.applyUpgrades(outdated, options)
+        if (choices.size > 0) await this.applyUpgrades(choices, options)
       } finally {
         assessed = await this.assess(known, packages, outdated, options)
         // Last, below the install's own output, and also when the install failed. The plain report
         // says it on stdout.
-        if (options.apply || options.json || options.agent) {
-          this.warnAboutCooldownNotices(assessed.vulnerabilities)
-        }
+        if (!plain) this.warnAboutCooldownNotices(assessed.vulnerabilities)
+        const movedPeers = await describeMovedPeerRanges([...choices.keys()], this.options)
+        if (movedPeers) console.error(chalk.yellow(movedPeers))
       }
       const { vulnerabilities, installed } = assessed
+      const unreadable = this.detector.getUnreadableManifests()
       const findings: HeadlessRunFindings = {
         cooldown: cooldownResult,
         auditFailures,
-        unreadable: this.detector.getUnreadableManifests(),
+        unreadable,
         ignored: this.detector.getIgnoredPackages(),
         changelogs,
         known,
@@ -199,16 +206,27 @@ export class HeadlessRunner {
                 verify: this.options?.verify,
               })
         )
-      } else if (!options.apply) {
+      } else if (plain) {
         console.log(renderPlainReport(outdated, vulnerabilities, packages, findings))
+        if (options.apply && outdated.length > 0) {
+          console.log(`\n${renderNothingUpgraded(outdated, target)}`)
+        }
       }
 
+      if (options.check && unreadable.length > 0) {
+        console.error(
+          chalk.yellow(
+            `--check exits 2, because ${unreadable.length} package.json file(s) could not be read. If one is broken on purpose, such as a test fixture, add its folder to "exclude" in the config file.`
+          )
+        )
+      }
       // Exit 1 only means "there is something to do" (like `prettier --check`): an update, a fix to
       // take past the cooldown, or a vulnerable release to go back from that is so fresh that the
       // cooldown would not have let it in. Nobody would do these after a green check. Any other
       // vulnerability that no version fixes leaves nothing to do. 2 is reserved for errors. A failed
-      // lookup is one — the check could not be completed — so it wins over 1.
-      if (options.check && failed.length > 0) {
+      // lookup or an unreadable package.json is one — the check could not be completed — so it wins
+      // over 1.
+      if (options.check && (failed.length > 0 || unreadable.length > 0)) {
         process.exitCode = 2
       } else if (
         options.check &&
@@ -287,18 +305,15 @@ export class HeadlessRunner {
   }
 
   /**
-   * Apply upgrades to the already-filtered outdated set, by version policy. Reuses the interactive
-   * write path (`PackageUpgrader`) verbatim — we only build the choices programmatically instead of
-   * from a TUI selection. No path/package filtering happens here: `outdated` is config-filtered.
+   * Apply the upgrades that `buildChoices` picked from the already-filtered outdated set. Reuses the
+   * interactive write path (`PackageUpgrader`) verbatim — we only build the choices programmatically
+   * instead of from a TUI selection. No path/package filtering happens here.
    */
   private async applyUpgrades(
-    outdated: PackageInfo[],
-    { target = 'minor', json, agent = false }: HeadlessOptions
+    choices: Map<PackageInfo, PackageUpgradeChoice>,
+    { json, agent = false }: HeadlessOptions
   ): Promise<void> {
     const quiet = !!json || agent
-    const choices = this.buildChoices(outdated, target)
-    if (choices.size === 0) return
-
     const packageManager = PackageManagerDetector.resolve(this.options)
     // With --json or --agent, run the upgrader quietly: its own progress + the install child's
     // stdout go to stderr, leaving stdout for the report only.
@@ -448,10 +463,9 @@ async function auditDeclared(
 function warnAboutFailedAudit(what: string, failures: AuditFailure[]): void {
   for (const { registry, packages, message } of failures) {
     const names = [...new Set(packages.map((pkg) => pkg.name))]
-    const more = names.length > 5 ? ` (+${names.length - 5} more)` : ''
     console.error(
       chalk.yellow(
-        `Warning: ${what}${registry ? ` at ${registry}` : ''} — ${message}. ${names.length} package(s) not audited: ${names.slice(0, 5).join(', ')}${more}`
+        `Warning: ${what}${registry ? ` at ${registry}` : ''} — ${message}. ${names.length} package(s) not audited: ${upToFive(names)}`
       )
     )
   }

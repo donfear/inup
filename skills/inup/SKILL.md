@@ -84,7 +84,9 @@ takes every breaking update in the repo at once: only do that when asked to.
   declared version came out within the cooldown, it may be a bad release that got in. Say so first,
   and propose an older version until there is a fix: inup never goes back to one by itself.
 - **Peer ranges** say what a library supports. inup never writes them. Neither should you, unless
-  asked.
+  asked. One exception: a pnpm catalog entry that is a peer range in one package and a regular
+  dependency in another is upgraded, and a warning on stderr names the packages whose peer range moved.
+  Tell the user which.
 - **Not checked** is not up to date. Say which packages inup could not check, and why.
 
 ## What to tell the user

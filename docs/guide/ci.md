@@ -35,6 +35,8 @@ So an exact version stays exact and moves as far as `^` would take it. Anything 
 
 `--apply` never rewrites `peerDependencies`, at any target. A peer range says which versions of the host your package supports, and raising its floor would quietly drop support for everything below it. Outdated peer ranges still show up in the report so you can widen them yourself.
 
+There is one exception: a pnpm catalog entry that one package uses as a peer range (`"react": "catalog:"` under `peerDependencies`) and another as a regular dependency. It is one version for both, so `--apply` upgrades it, and a warning on stderr names the packages whose peer range moved with it. To keep such a range, write it in that `package.json` instead of `catalog:`. An entry that is only ever used as a peer range is left alone.
+
 With pnpm, `--apply` also skips a package whose patch in `patchedDependencies` is pinned to a version the upgrade would leave (`next@16.3.5`). pnpm refuses to install with an unused patch, so the upgrade is left to you: bump the package and re-create the patch with `pnpm patch`. The skipped packages are named in a warning on stderr and carry `heldByPatch` in the `--json` report. In the picker such a package has a `[PATCH]` badge (press `i` for the patch it is tied to), and `m` and `l` skip it; you can still select it by hand.
 
 With `--verify "npm test"`, or [`verify`](configuration.md#verify) in the config file, `--apply` keeps only the upgrades the command passes with and puts the rest back. An upgrade that can't even be installed is put back the same way. In the `--json` report, each upgrade it put back carries `revertedByVerify` with the command, and `installFailed: true` when it was the install that failed.
@@ -42,6 +44,8 @@ With `--verify "npm test"`, or [`verify`](configuration.md#verify) in the config
 It honors [the config file](configuration.md) exactly as the report does — a package the config excludes is never written. With `--apply --json`, the install output goes to stderr so stdout stays pure JSON.
 
 The install runs once in each project that changed: in its workspace root, or in the project's own directory when it isn't part of a workspace. If an install fails or the package manager isn't installed, `--apply` exits `2` and names each directory with the command to run there. The version bumps stay written.
+
+When there is nothing it can write, `--apply` prints the report and says what keeps each package as it is: the `--target`, a peer range or a pnpm patch.
 
 ## pnpm catalogs work in every mode
 
@@ -80,9 +84,11 @@ With `--json`, stdout carries **only** the JSON document; all progress and warni
 | --- | --- |
 | `0` | Up to date |
 | `1` | Updates exist, the cooldown holds back a security fix, or a vulnerable version without a fix is itself inside the cooldown (`--check`) |
-| `2` | Error, including an unknown flag or an invalid flag value, or a registry lookup failed (`--check`) |
+| `2` | Error, including an unknown flag or an invalid flag value, or a registry lookup failed or a `package.json` could not be read (`--check`) |
 | `130` / `143` | Cancelled (Ctrl+C / `SIGTERM`) |
 
 A package inup could not look up — registry down, token expired, or not published — is never counted as up to date. It is listed in the report's [`failed`](json-schema.md#failedlookup) array, named in a warning on stderr, and makes `--check` exit `2` even when updates also exist, since the check could not be completed.
+
+The same goes for a `package.json` that can't be read, because of a stray comma for example: it is in the report's [`unreadable`](json-schema.md#unreadablemanifest) array and in a warning on stderr, and `--check` exits `2`. If a file is broken on purpose, such as a test fixture, add its folder to [`exclude`](configuration.md#exclude) in the config file. When it is the `package.json` of the directory inup runs in, every run stops with exit code `2`.
 
 For scheduled upgrades with a rolling pull request, use the [GitHub Action](github-action.md).

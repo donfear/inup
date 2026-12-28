@@ -1,5 +1,6 @@
 import { promises as fsPromises, readFileSync } from 'node:fs'
 import { debugLog } from '../debug-logger'
+import { singleLine } from '../terminal/text'
 import type { PackageJson } from '../types'
 
 const BOM = '\uFEFF'
@@ -55,13 +56,28 @@ export function readOptionalFile<T>(
   }
 }
 
+/** Throws one line that names the file and the reason. */
 export function readPackageJson(path: string): PackageJson {
   try {
-    const content = readFileSync(path, 'utf-8')
-    return JSON.parse(stripBom(content))
+    return parseManifest(readFileSync(path, 'utf-8'))
   } catch (error) {
-    throw new Error(`Failed to read package.json: ${error}`)
+    throw new Error(`${path} could not be read: ${(error as Error).message}`)
   }
+}
+
+/** The package.json in `text`. Throws one line, though JSON.parse may quote the file in several. */
+function parseManifest(text: string): PackageJson {
+  let manifest: unknown
+  try {
+    manifest = JSON.parse(stripBom(text))
+  } catch (error) {
+    throw new Error(singleLine((error as Error).message))
+  }
+  // `null` and `[]` are valid JSON, but not a manifest.
+  if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) {
+    throw new Error('expected a JSON object')
+  }
+  return manifest as PackageJson
 }
 
 /** In a valid JSON document: a string, with the colon after it if it is a key, or a bracket. */
@@ -135,15 +151,9 @@ export async function collectDependenciesAsync(
 ): Promise<DeclaredDependency[]> {
   let packageJson: PackageJson
   try {
-    packageJson = JSON.parse(stripBom(await fsPromises.readFile(packageJsonPath, 'utf-8')))
+    packageJson = parseManifest(await fsPromises.readFile(packageJsonPath, 'utf-8'))
   } catch (error) {
-    // One line: the message may quote the file, line breaks included.
-    onUnreadable?.((error as Error).message.replace(/\s+/g, ' '))
-    return []
-  }
-  // `null` and `[]` are valid JSON, but not a manifest.
-  if (typeof packageJson !== 'object' || packageJson === null || Array.isArray(packageJson)) {
-    onUnreadable?.('expected a JSON object')
+    onUnreadable?.((error as Error).message)
     return []
   }
 

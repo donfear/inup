@@ -9,7 +9,7 @@ inup looks for its config from the working directory upward to the filesystem ro
 
 (`.inuprc` and `.inuprc.json`, which older versions of `--init` wrote, are still read, between the two. If you have one, run `inup --init` to replace it.)
 
-The first file found wins and inup stops looking: configs are never merged, and no other file stands in for a broken one. If a directory has more than one, inup warns and names the ones it ignores. If that file can't be parsed, inup exits with an error (code 2) naming the file and where parsing failed, instead of running without your settings. A field inup doesn't recognize, usually a typo, is ignored with a warning that names it.
+The first file found wins and inup stops looking: configs are never merged, and no other file stands in for a broken one. If a directory has more than one, inup warns and names the ones it ignores. If that file can't be parsed, inup exits with an error (code 2) naming the file and where parsing failed, instead of running without your settings. A field inup doesn't recognize, usually a typo, is ignored with a warning that names it. So is a value of the wrong type, such as `"ignore": "react"` instead of a list, and a list entry that isn't a string: the warning has the field and the value, and the run goes on without it.
 
 Every mode honors it — the interactive picker, `--json`, `--check` and `--apply`. A package the config excludes is never reported or written.
 
@@ -94,6 +94,8 @@ Packages whose **major** updates are suppressed — minor and patch updates stil
 ### `exclude`
 
 Directory patterns to skip while discovering `package.json` files, as regular expressions. They are matched against the path from the config file's directory, with forward slashes, so `^packages/legacy` means the same directory wherever in the repo you run inup. If you run inup inside a directory a pattern excludes, that directory is scanned anyway.
+
+It is also the way to leave out a `package.json` that is broken on purpose, such as a test fixture, which would make `--check` exit `2`: `"exclude": ["^test/fixtures/broken"]`.
 
 The `--exclude` flag takes the same patterns, matched from the directory inup runs in.
 

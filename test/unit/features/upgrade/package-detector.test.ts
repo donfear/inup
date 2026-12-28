@@ -527,6 +527,41 @@ describe('PackageDetector streaming', () => {
     ])
   })
 
+  it('treats a catalog entry as a peer only while nothing but peers refer to it', async () => {
+    const reference = (type: string, name: string) => ({
+      name: 'shared-lib',
+      version: 'catalog:',
+      type,
+      packageJsonPath: `/repo/packages/${name}/package.json`,
+    })
+    mocks.loadPnpmCatalogs.mockReturnValue({
+      path: '/repo/pnpm-workspace.yaml',
+      resolve: () => ({ catalog: 'default', range: '^1.0.0' }),
+      entriesOf: () => [{ name: 'shared-lib', range: '^1.0.0' }],
+    })
+    mocks.fetchPackageVersions.mockImplementation(
+      async (_names: string[], options: { onPackageReady: (result: any) => void }) => {
+        const data = { latestVersion: '1.2.0', allVersions: ['1.2.0', '1.0.0'] }
+        options.onPackageReady({ packageName: 'shared-lib', data })
+        return new Map([['shared-lib', data]])
+      }
+    )
+    const typeFor = async (...types: string[]) => {
+      mocks.declaredDependencies.mockResolvedValue(
+        types.map((type, index) => reference(type, String(index)))
+      )
+      const packages = await new PackageDetector({ cwd: '/repo' }).streamOutdatedPackages(
+        logWarnings
+      )
+      return packages.map((pkg) => pkg.type)
+    }
+
+    // --apply never writes a peer, so which package the scan met first must not decide.
+    expect(await typeFor('peerDependencies', 'devDependencies')).toEqual(['devDependencies'])
+    expect(await typeFor('devDependencies', 'peerDependencies')).toEqual(['devDependencies'])
+    expect(await typeFor('peerDependencies', 'peerDependencies')).toEqual(['peerDependencies'])
+  })
+
   it('applies the ignore list to catalog entries', async () => {
     const { isPackageIgnored } = await import('../../../../src/shared/config')
     vi.mocked(isPackageIgnored).mockImplementation((name: string) => name === 'react')

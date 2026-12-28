@@ -391,8 +391,8 @@ describe('a fix that is held back', () => {
       }
       const json = (await apply('--json')).stdout
       const agent = (await apply('--agent')).stdout
-      // What --apply says of vulnerabilities is on stderr. The report is for a run without it.
-      const plain = (await apply()).stderr
+      // What --apply says of vulnerabilities is on stderr, or in the report when it wrote nothing.
+      const plain = await apply().then(({ stdout, stderr }) => (written ? stderr : stdout))
       const reports = { plain, json, agent, body: bodyOf(json) }
       for (const says of after) {
         if ('fix' in says || 'part' in says || 'no' in says) expectSaid(name, says, reports)

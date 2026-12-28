@@ -18,7 +18,7 @@ import {
   POOL_CONNECTIONS,
   writeInitConfig,
 } from './shared/config'
-import { enableDebugLogging } from './shared/debug-logger'
+import { debugLog, enableDebugLogging } from './shared/debug-logger'
 import { type GitWorkingTreeState, getGitWorkingTreeState } from './shared/git'
 import { PACKAGE_MANAGER_NAMES, PackageManagerDetector } from './shared/package-manager'
 import { checkForUpdateAsync, type VersionCheckResult } from './shared/registry/version-checker'
@@ -521,7 +521,16 @@ Guide: https://github.com/donfear/inup/blob/main/docs/guide/agents.md`
   // Exit codes: 0 ok, 1 updates exist or a security fix is held back (--check), 2 error. Commander
   // exits 1 on a usage error, which --check would read as that; --help and --version keep their 0.
   .exitOverride((error) => process.exit(error.exitCode === 0 ? 0 : 2))
-  .action((packages: string[], options: CliOptions) => runCli({ ...options, packages }))
+  .action(async (packages: string[], options: CliOptions) => {
+    try {
+      await runCli({ ...options, packages })
+    } catch (error) {
+      // Such as a package.json that can't be read. The stack is for the debug log.
+      debugLog.error('cli', 'the run failed', error)
+      console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`))
+      process.exit(2)
+    }
+  })
 
 // Handle uncaught errors gracefully
 process.on('uncaughtException', (error) => {

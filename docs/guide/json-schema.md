@@ -161,7 +161,7 @@ One entry per outdated package.
 | `current` | `string` | Raw specifier from `package.json`, including the `^`/`~` prefix. |
 | `range` | `string` | The in-range target: the newest version `current`'s operator allows (`^0.2.3` → newest `0.2.x`, `~1.2.3` → newest `1.2.x`). An exact version and `>=` go as far as `^` would ([full rule](ci.md#--apply)). Equal to `current` when nothing newer is in range. |
 | `latest` | `string` | Absolute latest published version. |
-| `type` | `string` | One of `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`. `--apply` never writes `peerDependencies` entries; they are reported only. |
+| `type` | `string` | One of `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`. `--apply` never writes `peerDependencies` entries; they are reported only. A pnpm catalog entry is one only when every package that uses it has it there. |
 | `packageJsonPath` | `string` | Absolute path of the file the range is declared in — `pnpm-workspace.yaml` for catalog entries. |
 | `catalog` | `string?` | Present only for pnpm catalog entries: the catalog name (`default` or a named catalog). |
 | `hasMajorUpdate` | `boolean` | `true` when `latest` is newer than `range` — an update the in-range target doesn't reach: a new major, below `1.0.0` a new `0.y` (or `0.0.z`), or, for `~x.y.z` only, a new minor, which isn't breaking. |
@@ -421,5 +421,5 @@ With `--json`, stdout carries **only** the JSON document — all progress, warni
 | --- | --- |
 | `0` | Up to date |
 | `1` | Updates exist, the cooldown holds back a security fix, or a vulnerable version without a fix is itself inside the cooldown (with `--check`) |
-| `2` | Error, including an unknown flag or an invalid flag value, or (with `--check`) a registry lookup failed — even when updates also exist |
+| `2` | Error, including an unknown flag or an invalid flag value, or (with `--check`) a registry lookup failed or a `package.json` could not be read — even when updates also exist |
 | `130` / `143` | Cancelled (Ctrl+C / `SIGTERM`) |

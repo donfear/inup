@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { type HeadlessVulnerability, KnownAdvisories } from '../../../../src/features/audit'
-import { buildHeadlessReport, renderPlainReport } from '../../../../src/features/headless/report'
+import {
+  buildHeadlessReport,
+  renderNothingUpgraded,
+  renderPlainReport,
+} from '../../../../src/features/headless/report'
 import { HEADLESS_SCHEMA_VERSION } from '../../../../src/features/headless/types'
 import type { PackageInfo } from '../../../../src/shared/types'
 import { makePackageInfo } from '../../../fixtures/package-info-factory'
@@ -80,7 +84,39 @@ describe('buildHeadlessReport', () => {
   })
 })
 
+describe('renderNothingUpgraded', () => {
+  it('gives each reason once, with the first five packages it is for', () => {
+    const majors = [...'abcdefg'].map((name) => makePackageInfo({ name }))
+    const again = makePackageInfo({ name: 'a', packageJsonPath: '/repo/b/package.json' })
+    const peer = makePackageInfo({ name: 'react', type: 'peerDependencies' })
+    const patched = makePackageInfo({ name: 'next', heldByPatch: 'next@16.3.5' })
+    expect(renderNothingUpgraded([peer, ...majors, again, patched], 'patch')).toBe(
+      [
+        'Nothing was upgraded:',
+        '  a peer range, which --apply never writes: react',
+        '  outside --target patch: a, b, c, d, e (+2 more)',
+        '  tied to its version by a pnpm patch: next',
+      ].join('\n')
+    )
+  })
+})
+
 describe('renderPlainReport', () => {
+  it('does not call dependencies up to date that it could not see', () => {
+    const unreadable = ['a', 'b'].map((name) => ({ packageJsonPath: name, reason: 'bad JSON' }))
+    expect(renderPlainReport([], new Map(), [], { unreadable })).toBe(
+      'No updates found, but 2 package.json file(s) could not be read.'
+    )
+  })
+
+  it('says both when lookups failed as well', () => {
+    const failed = makePackageInfo({ name: 'gone', isOutdated: false, lookupFailed: true })
+    const unreadable = [{ packageJsonPath: 'a', reason: 'bad JSON' }]
+    expect(renderPlainReport([], new Map(), [failed], { unreadable })).toBe(
+      'No updates found, but 1 package(s) could not be checked and 1 package.json file(s) could not be read.'
+    )
+  })
+
   it('reports an up-to-date project in one line', () => {
     expect(renderPlainReport([], new Map())).toBe(
       'All dependencies are up to date — no upgrades needed.'
