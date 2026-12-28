@@ -557,11 +557,12 @@ describe('the version on offer is the one the author means', () => {
       version: '1.1.0',
       inCooldown: true,
     })
-    const exempt = {
-      'pnpm-workspace.yaml': `${cooldown['pnpm-workspace.yaml']}minimumReleaseAgeExclude:\n  - hasty\n`,
+    for (const exempt of ['hasty', 'hasty@1.1.0']) {
+      const text = `${cooldown['pnpm-workspace.yaml']}minimumReleaseAgeExclude:\n  - ${exempt}\n`
+      const files = { 'pnpm-workspace.yaml': text }
+      const taken = await run({ dependencies: { hasty: '^1.0.0' } }, { check: true }, files)
+      expect(taken.stdout).toContain("above the registry's latest tag (1.0.0)]")
     }
-    const taken = await run({ dependencies: { hasty: '^1.0.0' } }, { check: true }, exempt)
-    expect(taken.stdout).toContain("above the registry's latest tag (1.0.0)]")
   }, 30_000)
 
   it('has the release notes up to the tag, with those of the deprecated versions on the way', async () => {
