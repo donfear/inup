@@ -1419,6 +1419,34 @@ export const ROWS: Record<string, Row[]> = {
       { [COMPANY]: BOTH }
     ),
     projectOf(
+      '--registry of the user beats the one of the project',
+      'yarn@1.22.22',
+      {
+        'app/.yarnrc': `--registry "${PUBLIC}"\n`,
+        'home/.yarnrc': `--registry "${COMPANY}"\n`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      '--registry in a folder above beats the one of the machine, but not the one of the project',
+      'yarn@1.22.22',
+      {
+        'work/.yarnrc': `--registry "${COMPANY}"\n`,
+        'work/app/package.json': { ...APP, packageManager: 'yarn@1.22.22' },
+        '.yarnrc': `--registry "${OUTER}"\n`,
+        [`${NODE_PREFIX}/etc/yarnrc`]: `--registry "${PUBLIC}"\n`,
+      },
+      { [COMPANY]: BOTH },
+      { dir: 'work/app' }
+    ),
+    projectOf(
+      'npm_config_registry beats YARN_REGISTRY',
+      'yarn@1.22.22',
+      {},
+      { [COMPANY]: BOTH },
+      { env: { npm_config_registry: COMPANY, YARN_REGISTRY: PUBLIC } }
+    ),
+    projectOf(
       'a registry without quotes, which Yarn cannot read',
       'yarn@1.22.22',
       { 'app/.yarnrc': `env:\n  registry "${OUTER}"\n  registry ${OUTER}\nregistry ${COMPANY}\n` },

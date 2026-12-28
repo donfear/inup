@@ -146,7 +146,10 @@ const readYarnrc = (file: string): NpmrcSource =>
   }))
 
 export interface Yarn1Sources {
-  /** `--registry` in a .yarnrc, which Yarn takes as if it stood in the command line. */
+  /**
+   * `--registry` in a .yarnrc, which Yarn takes as if it stood in the command line. Other than with
+   * the settings, the user's one comes first, and the one of the machine last.
+   */
   flags: NpmrcSource[]
   /** `YARN_REGISTRY`. */
   variable: NpmrcSource
@@ -172,7 +175,7 @@ export function readYarn1Config(dir: string): Yarn1Sources {
     settings: new Map(value ? [['registry', { value }]] : []),
   })
   return {
-    flags: inOrder([own, ...users, machine, ...above]).map(({ name, settings }) =>
+    flags: inOrder([...users, own, ...above, machine]).map(({ name, settings }) =>
       naming(name, settings.get('--registry')?.value)
     ),
     variable: naming(ENVIRONMENT, environmentSettings('yarn_').registry),
