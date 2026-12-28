@@ -1,4 +1,4 @@
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { unescape as decodeText } from 'node:querystring'
 import { NPM_REGISTRY_URL } from '../config'
 import type { PackageManager } from '../types'
@@ -6,6 +6,7 @@ import { readNpmConfig } from './npm-config'
 import {
   basicAuth,
   ENVIRONMENT,
+  foldersFrom,
   type NpmConfigSources,
   type NpmrcOrder,
   type NpmrcSource,
@@ -270,26 +271,35 @@ function credentialsFor(registry: URL, orders: NpmrcOrder[]): NpmrcOverride {
     }
   }
 
-  // An unscoped `_auth` belongs to the default registry as the file that has it knows it: the one
-  // that it names itself, or a weaker file of the same user. The `_auth` of the user never goes to a
-  // registry that only the project or a variable names. registry-auth-token would offer it to every
+  // An unscoped `_auth` belongs to the default registry. registry-auth-token would offer it to every
   // registry it has nothing better for, which hands the credential to whoever runs them.
-  const sources = orders[0].groups.flat()
-  const place = sources.findIndex((source) => source.settings.has('_auth'))
-  if (place >= 0) {
-    const { name, owner, settings } = sources[place]
-    const auth = settings.get('_auth')
-    const known = sources
-      .slice(place)
-      .filter(
-        (source) =>
-          source.name === name ||
-          (owner === 'project' ? source.name !== ENVIRONMENT : source.owner === 'user')
-      )
-    const ownRegistry = registryIn([known], undefined)
-    if (auth && !auth.missing && ownRegistry.url?.href === registry.href) npmrc._auth = auth.value
-  }
+  const { groups } = orders[0]
+  const holders = groups.flat().filter(({ settings }) => settings.has('_auth'))
+  const holder = [holders[0], holders.find(({ name }) => name === ENVIRONMENT)].find(
+    (source) =>
+      source && registryIn(groupsKnownTo(source, groups), undefined).url?.href === registry.href
+  )
+  const auth = holder?.settings.get('_auth')
+  if (auth && !auth.missing) npmrc._auth = auth.value
   return npmrc
+}
+
+/**
+ * Where the default registry for an `_auth` may stand. One in a variable is set for this run, so it
+ * goes to the registry of this run, whoever names that. One in a file goes to a registry that the
+ * file names itself, or else a weaker file of the user. For a file of a project that may also be a
+ * weaker one in the same folder or further up. What stands further down may be somebody else's.
+ */
+function groupsKnownTo(holder: NpmrcSource, groups: NpmrcSource[][]): NpmrcSource[][] {
+  if (holder.name === ENVIRONMENT) return groups
+  const folders = foldersFrom(dirname(holder.name))
+  const isKnown = ({ name, owner }: NpmrcSource) => {
+    if (name === holder.name || owner === 'user') return true
+    if (holder.owner !== 'project' || name === ENVIRONMENT) return false
+    return owner !== 'project' || folders.includes(dirname(name))
+  }
+  const sources = groups.flat()
+  return [sources.slice(sources.indexOf(holder)).filter(isKnown)]
 }
 
 function resolveTarget(scope: string | undefined, npmConfig: NpmConfig): RegistryTarget | null {

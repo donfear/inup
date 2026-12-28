@@ -376,27 +376,74 @@ describe('credentials', () => {
       expect(credentials()).toEqual({ 'npm.company.example/theirs': [undefined] })
     })
 
-    it.each<{ name: string; files: Row['files'] }>([
-      { name: 'the project', files: { 'app/.npmrc': `registry=${THEIRS}` } },
-      {
-        name: 'a file that the project names as the one of the user',
-        files: { 'app/.npmrc': 'userconfig=./rc', 'app/rc': `registry=${THEIRS}` },
-      },
-      {
-        name: 'a global npmrc whose folder such a file names',
-        files: {
-          'app/.npmrc': 'userconfig=./rc',
-          'app/rc': 'prefix=./machine',
-          'app/machine/etc/npmrc': `registry=${THEIRS}`,
-        },
-      },
-    ])('in a variable does not go to a registry from $name', async ({ files }) => {
+    it('of a folder above does not go to a registry that only the project names', async () => {
       await run({
-        files: { 'app/package.json': APP, ...files },
-        env: { npm_config__auth: LOGIN.slice('Basic '.length) },
+        files: {
+          'app/package.json': { ...APP, packageManager: 'yarn@1.22.22' },
+          'app/.yarnrc': `registry "${THEIRS}"\n`,
+          '.npmrc': AUTH,
+        },
       })
 
       expect(credentials()).toEqual({ 'npm.company.example/theirs': [undefined] })
+    })
+
+    // A file of the user counts in every project they open. A variable is set for one run, often by a
+    // CI that has the registry in the .npmrc of the project. npm 8, pnpm up to 10.30 and Yarn 1 send
+    // the login there, and tokens in variables such as YARN_NPM_AUTH_TOKEN go the same way.
+    it.each<{ name: string; packageManager: string; files: Row['files'] }>([
+      {
+        name: 'the project',
+        packageManager: 'npm@12.2.3',
+        files: { 'app/.npmrc': `registry=${THEIRS}` },
+      },
+      {
+        name: 'the project, with pnpm 11 and newer',
+        packageManager: 'pnpm@12.31.0',
+        files: { 'app/.npmrc': `registry=${THEIRS}` },
+      },
+      {
+        name: 'the project, where the user has an _auth in a file',
+        packageManager: 'pnpm@12.31.0',
+        files: {
+          'app/.npmrc': `registry=${THEIRS}`,
+          'home/.npmrc': `_auth=${Buffer.from('user:s3cret-2').toString('base64')}`,
+        },
+      },
+      {
+        name: 'a .yarnrc of the project',
+        packageManager: 'yarn@1.22.22',
+        files: { 'app/.yarnrc': `registry "${THEIRS}"\n` },
+      },
+      {
+        name: 'a file that the project names as the one of the user',
+        packageManager: 'npm@12.2.3',
+        files: { 'app/.npmrc': 'userconfig=./rc', 'app/rc': `registry=${THEIRS}` },
+      },
+    ])('in a variable goes to the default registry from $name', async (row) => {
+      const { packageManager, files } = row
+      await run({
+        files: { 'app/package.json': { ...APP, packageManager }, ...files },
+        env: { npm_config__auth: LOGIN.slice('Basic '.length) },
+      })
+
+      expect(credentials()).toEqual({ 'npm.company.example/theirs': [LOGIN] })
+      expect([...stdout, ...stderr].join('\n')).not.toMatch(SECRETS)
+    })
+
+    it('in a variable does not go to the registry of a scope', async () => {
+      await run({
+        files: {
+          'app/package.json': APP,
+          'app/.npmrc': `registry=${OURS}\n@acme:registry=${THEIRS}`,
+        },
+        env: { npm_config__auth: LOGIN.slice('Basic '.length) },
+      })
+
+      expect(credentials()).toEqual({
+        'npm.company.example/ours': [LOGIN],
+        'npm.company.example/theirs': [undefined],
+      })
     })
 
     it.each<{ name: string; packageManager: string; files: Row['files']; env?: Row['env'] }>([
@@ -449,6 +496,26 @@ describe('credentials', () => {
         packageManager: 'npm@12.2.3',
         files: { 'app/.npmrc': AUTH, 'home/.npmrc': `registry=${OURS}` },
       },
+      {
+        name: 'the same folder above',
+        packageManager: 'yarn@1.22.22',
+        files: { '.npmrc': AUTH, '.yarnrc': `registry "${OURS}"\n` },
+      },
+      {
+        name: 'the .yarnrc of the user, for a folder above',
+        packageManager: 'yarn@1.22.22',
+        files: { '.npmrc': AUTH, 'home/.yarnrc': `registry "${OURS}"\n` },
+      },
+      ...['yarn@1.22.22', 'pnpm@10.34.10'].map((packageManager) => ({
+        name: `the root, for a member, ${packageManager}`,
+        packageManager,
+        files: {
+          'package.json': { private: true, workspaces: ['app'], packageManager },
+          ...(packageManager.startsWith('pnpm') && { 'pnpm-workspace.yaml': 'packages: [app]\n' }),
+          '.npmrc': `registry=${OURS}`,
+          'app/.npmrc': AUTH,
+        },
+      })),
     ])('goes to the registry from $name', async ({ packageManager, files, env }) => {
       await run({ files: { 'app/package.json': { ...APP, packageManager }, ...files }, env })
 
