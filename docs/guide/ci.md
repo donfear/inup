@@ -85,4 +85,6 @@ With `--json`, stdout carries **only** the JSON document; all progress and warni
 
 A package inup could not look up — registry down, token expired, or not published — is never counted as up to date. It is listed in the report's [`failed`](json-schema.md#failedlookup) array, named in a warning on stderr, and makes `--check` exit `2` even when updates also exist, since the check could not be completed.
 
+The same goes for a `package.json` that can't be read, because of a stray comma for example: it is in the report's [`unreadable`](json-schema.md#unreadablemanifest) array and in a warning on stderr, and `--check` exits `2`. If a file is broken on purpose, such as a test fixture, add its folder to [`exclude`](configuration.md#exclude) in the config file. When it is the `package.json` of the directory inup runs in, every run stops with exit code `2`.
+
 For scheduled upgrades with a rolling pull request, use the [GitHub Action](github-action.md).

@@ -209,6 +209,13 @@ export class HeadlessRunner {
         }
       }
 
+      if (options.check && unreadable.length > 0) {
+        console.error(
+          chalk.yellow(
+            `--check exits 2, because ${unreadable.length} package.json file(s) could not be read. If one is broken on purpose, such as a test fixture, add its folder to "exclude" in the config file.`
+          )
+        )
+      }
       // Exit 1 only means "there is something to do" (like `prettier --check`): an update, or a fix
       // to take past the cooldown, which nobody would do after a green check. A vulnerability that
       // no version fixes leaves nothing to do. 2 is reserved for errors. A failed lookup or an

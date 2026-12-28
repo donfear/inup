@@ -66,6 +66,56 @@ describe('a scripted run of the built CLI', () => {
   })
 
   describe('with a package.json that can’t be read', () => {
+    const BROKEN = '{ "name": "broken", }\n'
+    const HINT =
+      'If one is broken on purpose, such as a test fixture, add its folder to "exclude" in the config file.'
+
+    it(
+      '--check exits 2 and says how to leave out one that is broken on purpose',
+      async () => {
+        start({ dependencies: { same: '^1.0.0' } }, { 'fixtures/bad/package.json': BROKEN })
+        const { stdout, stderr, exitCode } = await project.inup(['--check'])
+        expect(exitCode).toBe(2)
+        expect(stdout).toBe('No updates found, but 1 package.json file(s) could not be read.\n')
+        expect(stderr).toContain('- fixtures/bad/package.json: ')
+        expect(stderr).toContain(HINT)
+
+        // Which is true.
+        project.write('inup.config.json', { exclude: ['^fixtures/bad'] })
+        const excluded = await project.inup(['--check'])
+        expect(excluded.exitCode).toBe(0)
+        expect(excluded.stdout).toBe('All dependencies are up to date — no upgrades needed.\n')
+        expect(excluded.stderr).not.toContain('could not be read')
+      },
+      SLOW
+    )
+
+    it(
+      '--check exits 2 when there are updates as well, and a run that only reports exits 0',
+      async () => {
+        start({ dependencies: { major: '^1.0.0' } }, { 'fixtures/bad/package.json': BROKEN })
+        expect((await project.inup(['--check'])).exitCode).toBe(2)
+        const { stdout, stderr, exitCode } = await project.inup(['--json'])
+        expect(exitCode).toBe(0)
+        expect(JSON.parse(stdout).summary.unreadable).toBe(1)
+        expect(stderr).not.toContain(HINT)
+      },
+      SLOW
+    )
+
+    it(
+      'says both when a package could not be looked up either',
+      async () => {
+        start({ dependencies: { unheard: '^1.0.0' } }, { 'fixtures/bad/package.json': BROKEN })
+        const { stdout, exitCode } = await project.inup(['--check'])
+        expect(exitCode).toBe(2)
+        expect(stdout).toBe(
+          'No updates found, but 1 package(s) could not be checked and 1 package.json file(s) could not be read.\n'
+        )
+      },
+      SLOW
+    )
+
     it.each([
       ['a comma too many', '{\n  "name": "root",\n}\n', /JSON at position \d+/],
       ['nothing in it', '', /Unexpected end of JSON input/],

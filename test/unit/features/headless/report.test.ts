@@ -88,6 +88,14 @@ describe('renderPlainReport', () => {
     )
   })
 
+  it('says both when lookups failed as well', () => {
+    const failed = makePackageInfo({ name: 'gone', isOutdated: false, lookupFailed: true })
+    const unreadable = [{ packageJsonPath: 'a', reason: 'bad JSON' }]
+    expect(renderPlainReport([], new Map(), [failed], { unreadable })).toBe(
+      'No updates found, but 1 package(s) could not be checked and 1 package.json file(s) could not be read.'
+    )
+  })
+
   it('reports an up-to-date project in one line', () => {
     expect(renderPlainReport([], new Map())).toBe(
       'All dependencies are up to date — no upgrades needed.'
