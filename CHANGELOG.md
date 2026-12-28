@@ -40,7 +40,7 @@ Registries set outside `.npmrc` (`.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.t
 
 ### Fixed
 
-- An upgrade is called a fix only when the new version has no known vulnerability itself. inup used to compare the new version with the advisories of the old one, so it offered swiper 6.8.4 as the fix for 6.5.0 although 6.8.4 has a critical one of its own. Now it asks npm about the versions it offers, in `--json`, the text report, the picker and the GitHub Action. If npm doesn't answer, they say that it wasn't checked.
+- An upgrade is called a fix only when the new version has no known vulnerability itself. inup used to compare the new version with the advisories of the old one, so it offered swiper 6.8.4 as the fix for 6.5.0 although 6.8.4 has a critical one of its own. Now it asks npm about the versions it offers, for `--json`, the text report and the GitHub Action. If npm doesn't answer, they say that it wasn't checked.
 - A known vulnerability no longer goes unmentioned when the version that fixes it is still held back by the release-age cooldown. inup used to call such a project up to date: `--check` exited 0 and `--json` counted no vulnerabilities. Now the report, `--apply`, the picker and the GitHub Action's pull request say which version fixes it, what holds it back and how to take it early, and `--check` exits 1. inup still doesn't install it by itself.
 - A held-back version within the declared range is reported when a newer major is on offer too, or when `ignoreMajor` rules that major out. Before, only versions newer than everything on offer were.
 - `ignoreMajor` holds back a new `0.y` (or `0.0.z`) for exact versions, `>=` and `~0.0.z` too, not only for `^`.
