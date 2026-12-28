@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The picker no longer crashes, losing your selection, when the details, help, theme or timings box is open in a terminal narrower than about 60 columns, or gets resized to that.
+- Boxes in the picker fit small windows: long lines wrap or are cut inside the border, and a box that is too tall scrolls. Before, the right border broke, the top of the screen scrolled away, and the end of the theme list couldn't be reached.
+- The picker draws each update at once. Closing the timings box (`!`) could leave a garbled header, boxes had patches in the wrong background color, and the last column of the list could go missing in xterm and Terminal.app.
+- Emoji in descriptions and release notes no longer push the border out or scroll the screen in terminals that show them wider, such as the one in VS Code.
+- In a narrow terminal the picker's status line gives up its key hint before the number of selected packages, failed lookups or the audit result.
+- Text from security advisories can't send escape codes to your terminal, and package text can't switch the direction in which a line is shown.
 - Upgrading a dependency changes only its version in `package.json`. inup used to write the whole file out again, which put `"workspaces": ["packages/*"]` on three lines, moved keys that look like numbers to the front, and turned `1.0` into `1`.
 - A dependency removed from `package.json` while inup runs is reported as skipped. inup used to add it back.
 - Upgrading a pnpm catalog entry changes only that version in `pnpm-workspace.yaml`. inup used to write the whole file out again, so one upgrade could re-indent every line, re-wrap long lists and turn CRLF line endings into LF.

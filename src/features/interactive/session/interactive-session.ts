@@ -1,8 +1,21 @@
 import type { Key } from 'node:readline'
 import chalk from 'chalk'
 import { configManager } from '../../../shared/config/user-config'
-import { ConsoleUtils, CursorUtils, TerminalInput } from '../../../shared/terminal'
-import { RAW_EXIT_ALT_SCREEN, RAW_SHOW_CURSOR } from '../../../shared/terminal/cursor'
+import {
+  ConsoleUtils,
+  CursorUtils,
+  TerminalInput,
+  truncatePlainText,
+} from '../../../shared/terminal'
+import {
+  RAW_BEGIN_FRAME,
+  RAW_CLEAR_SCREEN,
+  RAW_CLEAR_TO_LINE_END,
+  RAW_END_FRAME,
+  RAW_EXIT_ALT_SCREEN,
+  RAW_HIDE_CURSOR,
+  RAW_SHOW_CURSOR,
+} from '../../../shared/terminal/cursor'
 import type {
   CooldownRenderStatus,
   PackageLoadProgress,
@@ -22,6 +35,9 @@ import { StateManager } from '../state'
 import { getTerminalBgColorCode, getTerminalResetCode, inupLogo } from '../themes-colors'
 import { dispatchAction } from './action-dispatcher'
 import type { SelectionList } from './selection-list'
+
+/** The logo, the keys, and an empty line under each, above every box. */
+const MODAL_HEADER_ROWS = 4
 
 function getTerminalHeight(): number {
   if (process.stdout.isTTY && typeof process.stdout.rows === 'number' && process.stdout.rows > 0) {
@@ -76,7 +92,7 @@ export async function runInteractiveSession(
     let userInteracted = false
     let reconciledRevision = selection.revision
     // The last frame written, line by line, so the next one writes only what changed.
-    let lastFrame: string[] | null = null
+    let lastFrame: { lines: string[]; background: string } | null = null
     const cancelBackgroundRender = () => {
       if (backgroundRender !== undefined) {
         clearTimeout(backgroundRender)
@@ -88,8 +104,6 @@ export async function runInteractiveSession(
     let infoModalMaxScrollOffset = 0
     let debugModalMaxScrollOffset = 0
     let helpModalMaxScrollOffset = 0
-    let previousViewportMode: 'list' | 'info-modal' | 'theme-modal' | null = null
-    let previousModalViewportLineCount: number | null = null
 
     const claimInteractiveScreen = () => {
       // Claimed exactly once per session; the guard is a safety net in case a
@@ -139,80 +153,45 @@ export async function runInteractiveSession(
       '',
     ]
 
-    const buildRemainingViewport = (
-      terminalWidth: number,
-      terminalHeight: number,
-      usedLines: number
-    ): string[] => {
-      const remainingLines = Math.max(0, terminalHeight - usedLines)
-      const blankLine = ' '.repeat(terminalWidth)
-      return Array.from({ length: remainingLines }, () => blankLine)
-    }
-
     const applyBackgroundToLine = (line: string, bgCode: string): string =>
-      `${bgCode}${line.replace(resetAnsiPattern, (match) => `${match}${bgCode}`)}${getTerminalResetCode()}`
+      line.replace(resetAnsiPattern, (match) => `${match}${bgCode}`)
 
-    const writeFrame = (lines: string[], bgCode: string, full: boolean) => {
-      // Viewports are always padded to the terminal height, so an empty frame
-      // cannot occur today; guard kept so a future caller cannot emit garbage.
-      /* v8 ignore start */
-      if (lines.length === 0) return
-      /* v8 ignore stop */
-      const painted = lines.map((line) => applyBackgroundToLine(line, bgCode))
-      if (full || lastFrame === null || lastFrame.length !== painted.length) {
-        process.stdout.write(painted.join('\n'))
-      } else {
-        // Same viewport shape as the last frame: address only the lines that
-        // changed. Each is cleared to the end so a shorter line leaves nothing.
-        let output = ''
-        for (let row = 0; row < painted.length; row++) {
-          if (painted[row] !== lastFrame[row]) output += `\x1b[${row + 1};1H${painted[row]}\x1b[K`
+    // One write per frame, between the marks of a synchronized update (mode 2026): a terminal that
+    // knows them shows the frame at once, and the others ignore them. Written in pieces, a frame
+    // is on screen half cleared or half drawn for a moment, which reads as flicker.
+    const writeFrame = (viewport: string[], terminalHeight: number) => {
+      const bgCode = getTerminalBgColorCode()
+      const frame = Array.from({ length: terminalHeight }, (_, row) =>
+        applyBackgroundToLine(viewport[row] ?? '', bgCode)
+      )
+      const background = bgCode + RAW_CLEAR_TO_LINE_END
+      let output = ''
+      if (lastFrame?.background === background && lastFrame.lines.length === frame.length) {
+        // Address only the lines that changed. Each is cleared before it is written, not after:
+        // behind a line as wide as the terminal the cursor still stands on its last column, and
+        // clearing from there would erase it.
+        for (let row = 0; row < frame.length; row++) {
+          if (frame[row] === lastFrame.lines[row]) continue
+          output += `\x1b[${row + 1};1H${background}${frame[row]}${getTerminalResetCode()}`
         }
-        if (output) process.stdout.write(output)
+      } else {
+        output = `${RAW_HIDE_CURSOR}${bgCode}${RAW_CLEAR_SCREEN}${frame.join(`${getTerminalResetCode()}\n${bgCode}`)}${getTerminalResetCode()}`
       }
-      lastFrame = painted
+      if (output) process.stdout.write(`${RAW_BEGIN_FRAME}${output}${RAW_END_FRAME}`)
+      lastFrame = { lines: frame, background }
     }
 
-    const renderViewport = (
-      lines: string[],
-      terminalWidth: number,
-      terminalHeight: number,
-      bgCode: string,
-      full: boolean
-    ) => {
-      const viewportLines = [
-        ...lines,
-        ...buildRemainingViewport(terminalWidth, terminalHeight, lines.length),
-      ]
-      writeFrame(viewportLines, bgCode, full)
-    }
-
-    const renderModalViewport = (
-      mode: 'info-modal' | 'theme-modal',
+    const writeModalFrame = (
       shortcutLabel: string,
       modalLines: string[],
       terminalWidth: number,
-      terminalHeight: number,
-      bgCode: string
+      terminalHeight: number
     ) => {
-      const viewportLineCount = buildModalHeaderLines(shortcutLabel).length + modalLines.length
-      const shouldClearBeforeRender =
-        previousViewportMode !== mode || previousModalViewportLineCount !== viewportLineCount
-
-      if (shouldClearBeforeRender) {
-        CursorUtils.clearScreen()
-        CursorUtils.hide()
-      }
-
-      renderViewport(
-        [...buildModalHeaderLines(shortcutLabel), ...modalLines],
-        terminalWidth,
-        terminalHeight,
-        bgCode,
-        shouldClearBeforeRender
+      const lines = [...buildModalHeaderLines(shortcutLabel), ...modalLines]
+      writeFrame(
+        lines.map((line) => truncatePlainText(line, terminalWidth)),
+        terminalHeight
       )
-      previousViewportMode = mode
-      previousModalViewportLineCount = viewportLineCount
     }
 
     // Rows inserted since the last frame may sit above the focused package:
@@ -260,43 +239,25 @@ export async function runInteractiveSession(
       const filteredStates = stateManager.getFilteredStates(states, vulnerabilityDisplayOptions)
       const auditProgress = vulnerabilityAuditController.getProgress()
 
-      const bgCode = getTerminalBgColorCode()
-      process.stdout.write(bgCode)
+      const terminalWidth = process.stdout.columns || 80
+      const terminalHeight = getTerminalHeight()
+      const modalRows = terminalHeight - MODAL_HEADER_ROWS
 
-      if (uiState.forceFullRender) {
-        CursorUtils.clearScreen()
-        CursorUtils.hide()
-        lastFrame = null
-      }
+      if (uiState.forceFullRender) lastFrame = null
 
       if (uiState.showThemeModal) {
-        const terminalWidth = process.stdout.columns || 80
-        const terminalHeight = getTerminalHeight()
         const themeManager = stateManager.getThemeManager()
 
         const modalLines = renderer.renderThemeSelectorModal(
           themeManager.getCurrentTheme(),
           themeManager.getPreviewTheme(),
           terminalWidth,
-          Math.max(8, terminalHeight - 8)
+          modalRows
         )
 
-        renderModalViewport(
-          'theme-modal',
-          SHORTCUTS.closeTheme,
-          modalLines,
-          terminalWidth,
-          terminalHeight,
-          bgCode
-        )
+        writeModalFrame(SHORTCUTS.closeTheme, modalLines, terminalWidth, terminalHeight)
       } else if (uiState.showHelpModal) {
-        const terminalWidth = process.stdout.columns || 80
-        const terminalHeight = getTerminalHeight()
-        const result = renderHelpModal(
-          terminalWidth,
-          Math.max(8, terminalHeight - 4),
-          uiState.helpModalScrollOffset
-        )
+        const result = renderHelpModal(terminalWidth, modalRows, uiState.helpModalScrollOffset)
         helpModalMaxScrollOffset = result.maxScrollOffset
         stateManager.clampHelpModalScrollOffset(helpModalMaxScrollOffset)
         const helpHints = [
@@ -305,22 +266,13 @@ export async function runInteractiveSession(
         ]
           .filter(Boolean)
           .join(sep)
-        renderModalViewport(
-          'info-modal',
-          helpHints,
-          result.lines,
-          terminalWidth,
-          terminalHeight,
-          bgCode
-        )
+        writeModalFrame(helpHints, result.lines, terminalWidth, terminalHeight)
       } else if (uiState.showDebugModal) {
-        const terminalWidth = process.stdout.columns || 80
-        const terminalHeight = getTerminalHeight()
         const snapshot = getPerformanceTracker().snapshot()
         const result = renderPerformanceModal(
           snapshot,
           terminalWidth,
-          Math.max(8, terminalHeight - 4),
+          modalRows,
           uiState.debugModalScrollOffset
         )
         debugModalMaxScrollOffset = result.maxScrollOffset
@@ -331,44 +283,24 @@ export async function runInteractiveSession(
         ]
           .filter(Boolean)
           .join(sep)
-        renderModalViewport(
-          'info-modal',
-          debugHints,
-          result.lines,
-          terminalWidth,
-          terminalHeight,
-          bgCode
-        )
+        writeModalFrame(debugHints, result.lines, terminalWidth, terminalHeight)
       } else if (
         uiState.showInfoModal &&
         uiState.infoModalRow >= 0 &&
         uiState.infoModalRow < filteredStates.length
       ) {
         const selectedState = filteredStates[uiState.infoModalRow]
-        const terminalWidth = process.stdout.columns || 80
-        const terminalHeight = getTerminalHeight()
 
         if (uiState.isLoadingModalInfo) {
-          const result = renderer.renderPackageInfoLoading(
-            selectedState,
-            terminalWidth,
-            Math.max(8, terminalHeight - 8)
-          )
+          const result = renderer.renderPackageInfoLoading(selectedState, terminalWidth, modalRows)
           infoModalMaxScrollOffset = result.maxScrollOffset
-          renderModalViewport(
-            'info-modal',
-            SHORTCUTS.closeInfo,
-            result.lines,
-            terminalWidth,
-            terminalHeight,
-            bgCode
-          )
+          writeModalFrame(SHORTCUTS.closeInfo, result.lines, terminalWidth, terminalHeight)
         } else {
           const activeTab = uiState.infoModalTab
           const result = renderer.renderPackageInfoModal(
             selectedState,
             terminalWidth,
-            Math.max(8, terminalHeight - 4),
+            modalRows,
             uiState.infoModalScrollOffset,
             activeTab
           )
@@ -382,18 +314,9 @@ export async function runInteractiveSession(
           ]
             .filter(Boolean)
             .join(sep)
-          renderModalViewport(
-            'info-modal',
-            hints,
-            result.lines,
-            terminalWidth,
-            terminalHeight,
-            bgCode
-          )
+          writeModalFrame(hints, result.lines, terminalWidth, terminalHeight)
         }
       } else {
-        const terminalWidth = process.stdout.columns || 80
-        const terminalHeight = getTerminalHeight()
         const activeFilterLabel = stateManager.getActiveFilterLabel()
         const lines = renderer.renderInterface(
           filteredStates,
@@ -417,15 +340,7 @@ export async function runInteractiveSession(
           uiState.notice
         )
 
-        renderViewport(
-          lines,
-          terminalWidth,
-          terminalHeight,
-          bgCode,
-          uiState.forceFullRender || previousViewportMode !== 'list'
-        )
-        previousViewportMode = 'list'
-        previousModalViewportLineCount = null
+        writeFrame(lines, terminalHeight)
         focusedState = filteredStates[uiState.currentRow]
       }
 
