@@ -24,6 +24,7 @@
         "outdated",
         "major",
         "vulnerable",
+        "heldFixes",
         "auditFailed",
         "heldByCooldown",
         "failed",
@@ -52,12 +53,20 @@
             "null"
           ],
           "minimum": 0,
-          "description": "Of the outdated, how many have a known advisory. null when nothing was checked: with --no-audit, or when no outdated package could be audited."
+          "description": "Of the outdated and the held-back packages, how many have a known advisory. null when nothing was checked: with --no-audit, or when none of them could be audited."
+        },
+        "heldFixes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Unique packages with a known advisory whose fix the release-age cooldown holds back. null when `vulnerable` is."
         },
         "auditFailed": {
           "type": "integer",
           "minimum": 0,
-          "description": "Unique outdated packages whose registry did not answer the advisory request."
+          "description": "Unique outdated or held-back packages whose registry did not answer the advisory request."
         },
         "heldByCooldown": {
           "type": "integer",
@@ -357,6 +366,7 @@
       "description": "A version the release-age cooldown withheld, for one file that declares the package.",
       "required": [
         "name",
+        "current",
         "type",
         "packageJsonPath",
         "version",
@@ -369,6 +379,10 @@
         "name": {
           "type": "string",
           "description": "Package name."
+        },
+        "current": {
+          "type": "string",
+          "description": "The specifier as declared, including its ^ or ~ prefix."
         },
         "type": {
           "type": "string",
@@ -406,6 +420,13 @@
           "type": "integer",
           "minimum": 1,
           "description": "How many versions were withheld in total."
+        },
+        "vulnerability": {
+          "$ref": "#/definitions/vulnerability"
+        },
+        "auditFailed": {
+          "const": true,
+          "description": "The advisory request for this package failed, so a missing `vulnerability` means unknown, not clean."
         }
       }
     },
@@ -481,6 +502,47 @@
         "fixedByLatest": {
           "type": "boolean",
           "description": "true when upgrading to `latest` clears every advisory."
+        },
+        "heldFix": {
+          "type": "object",
+          "description": "A version the release-age cooldown holds back that fixes what no upgrade on offer does: of those that clear the most advisories, the lowest.",
+          "required": [
+            "version",
+            "publishedAt",
+            "ageMinutes",
+            "eligibleInMinutes",
+            "takeEarly",
+            "clears"
+          ],
+          "properties": {
+            "version": {
+              "type": "string",
+              "description": "The version with the fix. Not necessarily the newest one held."
+            },
+            "publishedAt": {
+              "type": "string",
+              "description": "When it was published (ISO 8601)."
+            },
+            "ageMinutes": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How old it was when the scan ran."
+            },
+            "eligibleInMinutes": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Minutes until it clears the cooldown, as of the scan."
+            },
+            "takeEarly": {
+              "type": "string",
+              "description": "What to change to get it now, in words that may change."
+            },
+            "clears": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "How many of the advisories it fixes."
+            }
+          }
         },
         "advisories": {
           "type": "array",

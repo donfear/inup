@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import chalk from 'chalk'
 import { findUp } from './fs/find-up'
-import { readPackageJson } from './fs/io'
+import { readOptionalText, readPackageJson } from './fs/io'
 import type { PackageManager, PackageManagerInfo, UpgradeOptions } from './types'
 
 /**
@@ -73,6 +73,43 @@ export class PackageManagerDetector {
    * nearest parent that has either — a workspace member has no lockfile of its own.
    */
   static detect(cwd: string = process.cwd()): PackageManagerInfo {
+    const detected = PackageManagerDetector.find(cwd)
+    if (detected) {
+      return detected
+    }
+
+    // Fallback to npm. Warn on stderr so it never corrupts --json output on stdout.
+    console.error(
+      chalk.yellow(
+        '⚠️  No package manager detected. Defaulting to npm. Consider adding a "packageManager" field to your package.json.'
+      )
+    )
+    return PACKAGE_MANAGERS.npm
+  }
+
+  /** The same answer as `detect`, npm fallback included, without its warnings: for reading config. */
+  static detectQuietly(cwd: string): PackageManager {
+    return (PackageManagerDetector.find(cwd, { quiet: true }) ?? PACKAGE_MANAGERS.npm).name
+  }
+
+  /**
+   * The major version of `name` that the project in `dir` uses, where it can be told without running
+   * it: from `packageManager`, and for Yarn also from the format of the lockfile.
+   */
+  static majorVersion(dir: string, name: PackageManager): number | undefined {
+    try {
+      const { packageManager } = readPackageJson(join(dir, 'package.json'))
+      const declared = /^(\w+)@(\d+)/.exec(packageManager ?? '')
+      if (declared?.[1] === name) return Number(declared[2])
+    } catch {
+      // No package.json, or an invalid one: the lockfile may still tell.
+    }
+    const lockfile = name === 'yarn' && readOptionalText(join(dir, 'yarn.lock'))
+    if (!lockfile) return undefined
+    return lockfile.includes('# yarn lockfile v1') ? 1 : 2
+  }
+
+  private static find(cwd: string, { quiet = false } = {}): PackageManagerInfo | null {
     const start = resolve(cwd)
     const home = homedir()
     const detected = findUp<PackageManagerInfo | null>(start, (dir) => {
@@ -82,23 +119,13 @@ export class PackageManagerDetector {
       // 1. packageManager field in package.json, 2. lock files
       const found =
         PackageManagerDetector.detectFromPackageJson(dir) ??
-        PackageManagerDetector.detectFromLockFiles(dir)
+        PackageManagerDetector.detectFromLockFiles(dir, quiet)
       if (found) return found
 
       // Never look above the repository root (`.git` is a file in worktrees and submodules).
       return existsSync(join(dir, '.git')) ? null : undefined
     })
-    if (detected) {
-      return detected
-    }
-
-    // 3. Fallback to npm. Warn on stderr so it never corrupts --json output on stdout.
-    console.error(
-      chalk.yellow(
-        '⚠️  No package manager detected. Defaulting to npm. Consider adding a "packageManager" field to your package.json.'
-      )
-    )
-    return PACKAGE_MANAGERS.npm
+    return detected ?? null
   }
 
   /**
@@ -131,7 +158,7 @@ export class PackageManagerDetector {
   /**
    * Detect from lock files (with priority and recency)
    */
-  private static detectFromLockFiles(cwd: string): PackageManagerInfo | null {
+  private static detectFromLockFiles(cwd: string, quiet: boolean): PackageManagerInfo | null {
     const existingLocks = LOCK_FILES.map(({ file, pm }) => ({
       pm: PACKAGE_MANAGERS[pm],
       path: join(cwd, file),
@@ -150,11 +177,13 @@ export class PackageManagerDetector {
     // If multiple lock files, use most recently modified
     if (existingLocks.length > 1) {
       // stderr so it never corrupts --json output on stdout.
-      console.error(
-        chalk.yellow(
-          '⚠️  Multiple lock files detected. Using most recently modified. Consider cleaning up unused lock files.'
+      if (!quiet) {
+        console.error(
+          chalk.yellow(
+            '⚠️  Multiple lock files detected. Using most recently modified. Consider cleaning up unused lock files.'
+          )
         )
-      )
+      }
       existingLocks.sort((a, b) => b.mtime - a.mtime)
     }
 

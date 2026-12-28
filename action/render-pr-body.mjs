@@ -23,8 +23,15 @@ export function readInput(argv = process.argv, stdin = 0) {
 export function vulnVerdict(vuln) {
   if (!vuln) return ''
   if (vuln.fixedByRange) return `🟢 fixed by in-range bump`
-  if (vuln.fixedByLatest) return `🟠 fixed only by major (latest)`
-  return `🔴 not fixed by any upgrade`
+  const held = vuln.heldFix ? `, ${vuln.heldFix.version} has a fix but is held by the cooldown` : ''
+  if (vuln.fixedByLatest) return `🟠 fixed only by major (latest)${held}`
+  return `🔴 not fixed by any upgrade${held}`
+}
+
+/** What a table says about a package's security. A dash means that no vulnerability is known. */
+function securityCell(entry) {
+  if (entry.vulnerability) return vulnVerdict(entry.vulnerability)
+  return entry.auditFailed ? 'not checked' : '—'
 }
 
 export function severityBadge(sev) {
@@ -100,13 +107,43 @@ export function formatAge(minutes) {
   return `${Math.floor(minutes / (60 * 24))}d`
 }
 
+/** The cooldown in force and who set it: it may be the package manager's, not this Action's input. */
+export function cooldownLabel({ cooldown } = {}) {
+  if (!cooldown) return 'release-age cooldown'
+  const source = cooldown.source ? `, from \`${cooldown.source}\`` : ''
+  return `release-age cooldown (${formatAge(cooldown.minimumReleaseAge)}${source})`
+}
+
 /**
- * The release-age cooldown section: versions that exist but were deliberately withheld.
- *
- * Rendered even when nothing else was upgraded. A cooldown that silently skips a version is
- * indistinguishable from being up to date, which would let a reviewer conclude there is
- * nothing newer — the opposite of what a supply-chain control should communicate.
+ * Known vulnerabilities whose fix exists and only waits for the cooldown. Above everything else:
+ * inup did not apply these, and nothing in the diff says so.
  */
+export function heldFixSection(report) {
+  const seen = new Map()
+  for (const h of report.heldByCooldown ?? []) {
+    if (h.vulnerability?.heldFix) seen.set(`${h.name}@${h.current}`, h)
+  }
+  if (seen.size === 0) return []
+
+  const lines = ['> [!CAUTION]']
+  lines.push(
+    `> The ${cooldownLabel(report)} holds back the fix for a known vulnerability. It is **not applied**.`,
+    '>'
+  )
+  for (const { name, current, vulnerability } of seen.values()) {
+    const { count, highestSeverity, heldFix } = vulnerability
+    const fixes = heldFix.clears < count ? `, fixes ${heldFix.clears}` : ''
+    const left =
+      heldFix.eligibleInMinutes > 0 ? `, ${formatAge(heldFix.eligibleInMinutes)} left` : ''
+    // The hint has `@scope/name` in it, which GitHub would take for a mention outside of code.
+    lines.push(
+      `> - \`${name}\` \`${current}\` → **${heldFix.version}** — ${count} advisory(ies)${fixes}, highest ${severityBadge(highestSeverity)}, published ${formatAge(heldFix.ageMinutes)} ago${left}. To take it now: \`${heldFix.takeEarly}\`.`
+    )
+  }
+  lines.push('')
+  return lines
+}
+
 /**
  * A warning when the configured cooldown could not act at all.
  *
@@ -120,8 +157,8 @@ export function cooldownWarningSection(report) {
   if (!cooldown || cooldown.publishTimesAvailable) return []
   return [
     `> [!WARNING]`,
-    `> \`minimum-release-age\` is set to **${cooldown.minimumReleaseAge}** minutes, but the registry returned no publish times.`,
-    `> The cooldown had **no effect** on this run — every version was treated as eligible.`,
+    `> The ${cooldownLabel(report)} had **no effect** on this run: the registry returned no publish times.`,
+    `> Every version was treated as eligible.`,
     '',
   ]
 }
@@ -133,7 +170,8 @@ export function cooldownWarningSection(report) {
  * reviewer has to be told which of the two it is.
  */
 export function auditWarningSection(report) {
-  const names = [...new Set(report.outdated.filter((e) => e.auditFailed).map((e) => e.name))]
+  const entries = [...report.outdated, ...(report.heldByCooldown ?? [])]
+  const names = [...new Set(entries.filter((e) => e.auditFailed).map((e) => e.name))]
   if (names.length === 0) return []
   const shown = names
     .slice(0, 5)
@@ -148,6 +186,13 @@ export function auditWarningSection(report) {
   ]
 }
 
+/**
+ * The release-age cooldown section: versions that exist but were deliberately withheld.
+ *
+ * Rendered even when nothing else was upgraded. A cooldown that silently skips a version is
+ * indistinguishable from being up to date, which would let a reviewer conclude there is
+ * nothing newer — the opposite of what a supply-chain control should communicate.
+ */
 export function heldSection(report) {
   const held = report.heldByCooldown ?? []
   if (held.length === 0) return []
@@ -161,15 +206,15 @@ export function heldSection(report) {
 
   const lines = ['### ⏳ Held by release-age cooldown', '']
   lines.push(
-    'A newer version exists but is younger than the configured `minimum-release-age`, so it was **not** applied. ' +
+    `A newer version exists but is still inside the ${cooldownLabel(report)}, so it was **not** applied. ` +
       'Freshly published versions are the ones most likely to be a compromised release nobody has caught yet.'
   )
   lines.push('')
-  lines.push('| Package | Held version | Published | Clears in | Versions held |')
-  lines.push('|---|---|---|---|---|')
+  lines.push('| Package | Held version | Published | Clears in | Versions held | Security |')
+  lines.push('|---|---|---|---|---|---|')
   for (const h of seen.values()) {
     lines.push(
-      `| \`${escapeCell(h.name)}\` | ${escapeCell(h.version)} | ${formatAge(h.ageMinutes)} ago | ${h.eligibleInMinutes > 0 ? formatAge(h.eligibleInMinutes) : 'next run'} | ${h.count} |`
+      `| \`${escapeCell(h.name)}\` | ${escapeCell(h.version)} | ${formatAge(h.ageMinutes)} ago | ${h.eligibleInMinutes > 0 ? formatAge(h.eligibleInMinutes) : 'next run'} | ${h.count} | ${securityCell(h)} |`
     )
   }
   lines.push('')
@@ -272,6 +317,7 @@ export function render(report) {
   lines.push('')
 
   lines.push(...cooldownWarningSection(report))
+  lines.push(...heldFixSection(report))
   lines.push(...auditWarningSection(report))
 
   if (outdated.length === 0) {
@@ -311,8 +357,7 @@ export function render(report) {
   lines.push('|---|---|---|---|---|---|---|---|')
   for (const e of outdated) {
     const major = e.hasMajorUpdate ? '⚠️ yes' : '—'
-    const unknown = e.auditFailed ? 'not checked' : '—'
-    const security = e.vulnerability ? vulnVerdict(e.vulnerability) : unknown
+    const security = securityCell(e)
     const appliedCell = wasApplied(e) ? '✅' : '—'
     lines.push(
       `| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${escapeCell(applyVersionPrefix(e.current, e.range))} | ` +

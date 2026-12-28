@@ -1,13 +1,14 @@
-import * as semver from 'semver'
 import type { PackageInfo, VulnerabilitySeverity } from '../../shared/types'
-import { toComparableVersion } from '../../shared/versions'
+import { findHeldFix } from './held-fix'
 import { auditKey } from './per-version-audit'
 import type { HeadlessAdvisory, HeadlessVulnerability } from './types'
+import { upgradeClears } from './upgrade-clears'
 import type { PackageVulnerabilities, VulnerabilityInfo } from './vulnerability-checker'
 
 /**
- * Cross-reference the advisories for the outdated packages' currently-installed versions against
- * the upgrade targets — so callers can state whether upgrading actually *fixes* the issue.
+ * Cross-reference the advisories for the currently-installed versions of `packages` against the
+ * upgrade targets, and the versions the release-age cooldown holds back — so callers can state
+ * whether upgrading actually *fixes* the issue, and never miss a fix that only has to wait.
  *
  * `prefetched` is the bulk advisory request (`fetchVulnerabilitiesPerVersion`, keyed by
  * `auditKey`), started by the caller from the dependency set before the registry fetch so it
@@ -17,16 +18,16 @@ import type { PackageVulnerabilities, VulnerabilityInfo } from './vulnerability-
  * report. Returns only the vulnerable packages, keyed by package.
  */
 export async function auditVulnerabilities(
-  outdated: PackageInfo[],
+  packages: PackageInfo[],
   prefetched: Promise<Map<string, PackageVulnerabilities>>
 ): Promise<Map<PackageInfo, HeadlessVulnerability>> {
   const result = new Map<PackageInfo, HeadlessVulnerability>()
-  if (outdated.length === 0) return result
+  if (packages.length === 0) return result
 
   const advisories = await prefetched
   if (advisories.size === 0) return result
 
-  for (const pkg of outdated) {
+  for (const pkg of packages) {
     const found = advisories.get(auditKey(pkg.name, pkg.currentVersion))
     if (!found || found.vulnerabilities.length === 0 || !found.highestSeverity) continue
     result.set(pkg, summarizeVulnerability(pkg, found.vulnerabilities, found.highestSeverity))
@@ -49,25 +50,17 @@ function summarizeVulnerability(
     fixedByLatest: upgradeClears(pkg.latestVersion, vuln.vulnerable_versions),
   }))
 
+  const heldFix = findHeldFix(
+    pkg,
+    vulnerabilities.map((vuln) => vuln.vulnerable_versions)
+  )
+
   return {
     count: advisories.length,
     highestSeverity,
     fixedByRange: advisories.every((advisory) => advisory.fixedByRange),
     fixedByLatest: advisories.every((advisory) => advisory.fixedByLatest),
+    ...(heldFix ? { heldFix } : {}),
     advisories,
   }
-}
-
-/**
- * True when upgrading to `target` escapes an advisory's affected range. Conservative: if either
- * the target or the advisory range can't be parsed, we do NOT claim a fix — `semver.satisfies`
- * treats an invalid range as "matches nothing", which would otherwise read as a false "fixed".
- */
-export function upgradeClears(target: string, vulnerableVersions: string): boolean {
-  const comparable = toComparableVersion(target)
-  if (!comparable) return false
-  // validRange rejects unparseable ranges above and comparable is a concrete
-  // version, so satisfies() has valid inputs and never throws here.
-  if (semver.validRange(vulnerableVersions) === null) return false
-  return !semver.satisfies(comparable, vulnerableVersions, { includePrerelease: true })
 }

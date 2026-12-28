@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import type { HeadlessVulnerability } from '../../../../src/features/audit'
 import {
   type AgentReportContext,
   type HeadlessReport,
@@ -32,6 +33,12 @@ const hold = {
   ageMinutes: 1,
   eligibleInMinutes: 60,
   count: 1,
+}
+const { count: _, ...heldVersion } = hold
+const heldFix = {
+  ...heldVersion,
+  takeEarly: 'add "young@3.0.0" to minimumReleaseAgeExclude in pnpm-workspace.yaml',
+  clears: 1,
 }
 const entry = (overrides: Partial<HeadlessReportEntry> = {}): HeadlessReportEntry => ({
   name: 'zod',
@@ -65,6 +72,7 @@ const full = (): HeadlessReport =>
       outdated: 7,
       major: 7,
       vulnerable: 7,
+      heldFixes: 1,
       auditFailed: 1,
       heldByCooldown: 1,
       failed: 1,
@@ -84,7 +92,14 @@ const full = (): HeadlessReport =>
       entry({ name: 'fixable', vulnerability: undefined }),
     ],
     heldByCooldown: [
-      { ...hold, name: 'young', type: 'dependencies', packageJsonPath: '/repo/package.json' },
+      {
+        ...hold,
+        name: 'young',
+        current: '^1.0.0',
+        type: 'dependencies',
+        packageJsonPath: '/repo/package.json',
+        vulnerability: { ...(entry().vulnerability as HeadlessVulnerability), heldFix },
+      },
     ],
     failed: [
       {

@@ -7,8 +7,21 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- One bad line in an `.npmrc` no longer sends the names of private packages to the public registry. A variable that isn't set (often `${NPM_TOKEN}` on a developer's machine), a `tokenHelper` with a variable, a token with broken quotes or a `cafile` that is a folder made inup ignore the whole file, its `@scope:registry` lines included, and look those packages up on registry.npmjs.org. So did a line like `cache=${CI_PROJECT_DIR}/.npm` when inup was started with `npm run` or `npx`. Now the rest of the file counts.
+- When your npm config names a registry that inup can't use, the packages it is for are not looked up, and a warning names the file and the reason. That is an address with a variable that isn't set, one that is empty, or one that is no web address, for `registry` as well as for `@scope:registry`. The same goes for a config file that can't be read. Before, inup asked the public registry.
+- Started in a package of a workspace, inup uses the `.npmrc` in the workspace root. Before, it missed the registries set there and asked the public one. As in npm, pnpm and Bun, that goes only for packages that the workspace lists as its members, not for every project in its folder.
+- An `_auth` without a registry is sent only to the default registry of the file it is in. Before, every registry without credentials of its own received it.
+
+Registries set outside `.npmrc` (`.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.toml`) are still not read. [The guide](docs/guide/faq.md#do-private-registries-and-npmrc-work) says when a private name can still reach the public registry, and what to do about it.
+
 ### Added
 
+- inup uses the release-age cooldown your package manager is already configured with: `minimumReleaseAge` in `pnpm-workspace.yaml`, `npmMinimalAgeGate` in `.yarnrc.yml`, `min-release-age` in `.npmrc` and `minimumReleaseAge` in `bunfig.toml`, together with their exclusion lists, durations such as `"7d"` in Bun and variables such as `"${AGE:-1d}"` in Yarn. Before, inup could write a version that was too new and the install then refused it. `--minimum-release-age` and `minimumReleaseAge` in the inup config still take precedence, and `0` turns the cooldown off. ([#214](https://github.com/donfear/inup/issues/214))
+- `minimumReleaseAgeExclude` accepts versions (`"webpack@4.47.0 || 5.102.1"`), to take one vetted release early, and exceptions (`"!@myco/legacy"`).
+- The `--json` report has the held-back version that fixes a known vulnerability in `vulnerability.heldFix`, with what to change to get it now, and counts them in `summary.heldFixes`. The entries of `heldByCooldown` have `current`, `vulnerability` and `auditFailed` too.
+- Scripted runs print the cooldown in effect and where it was set, and the `--json` report has it in `cooldown.source`.
 - `--apply --json` says what it wrote: each upgraded entry has the new specifier in `applied`, and `summary.applied` counts them. Before, only a second run could tell.
 - The `--json` report lists every `package.json` it couldn't read, with the reason, in `unreadable`.
 - `inup --agent` prints a report made for AI agents: one line per package however many files declare it, vulnerable ones first, with the commands to run next. In a monorepo with 1,400 outdated entries it is 50 times shorter than `--json`. With `--apply` it says what was written and what is left. Text written by packages is quoted, so it can't pass for the report's own, and the suggested commands leave out names that a shell could run.
@@ -19,10 +32,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The `.npmrc` of a workspace member no longer counts when inup is started there, because npm, Bun and pnpm 11 and newer ignore it as well. A warning says so when it names a registry or a token: move those lines to the `.npmrc` in the workspace root. With pnpm 10 and older and with Yarn 1, which do read it, it still counts. If the two files disagree and inup can't tell the version, it doesn't look the packages up until `packageManager` in package.json names it.
 - An exact version below 1.0.0 no longer jumps to a breaking version by default. `"0.2.3"` now goes to the newest `0.2.x` instead of to `0.9.0`, and `"0.0.3"` stays, as with `^`; the same holds for `=0.2.3` and `>=0.2.3`. The newer version is still listed as the latest, in the picker's last column and in every report, and `--target latest` takes it. So `--save-exact` run twice changes nothing the second time.
 
 ### Fixed
 
+- A known vulnerability no longer goes unmentioned when the version that fixes it is still held back by the release-age cooldown. inup used to call such a project up to date: `--check` exited 0 and `--json` counted no vulnerabilities. Now the report, `--apply`, the picker and the GitHub Action's pull request say which version fixes it, what holds it back and how to take it early, and `--check` exits 1. inup still doesn't install it by itself.
+- A held-back version within the declared range is reported when a newer major is on offer too, or when `ignoreMajor` rules that major out. Before, only versions newer than everything on offer were.
 - `ignoreMajor` holds back a new `0.y` (or `0.0.z`) for exact versions, `>=` and `~0.0.z` too, not only for `^`.
 - The text report and the summary after an upgrade call an update major only when it is one by its version number. `~1.2.3` to 1.9.0, which `~` leaves out but which breaks nothing, is now "outside its range".
 - With `--verify`, an upgrade that can't be installed is reported as that, with `installFailed: true` in the `--json` report and a list of its own in the GitHub Action's pull request. It used to be blamed on the verify command, which never ran with it.
@@ -35,7 +51,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A `package.json` holding `null` or a list no longer stops the whole run.
 - `exclude` patterns in the config file are matched from the config file's directory. When inup ran in a subdirectory of the repo, a pattern such as `^packages/legacy` matched nothing and the excluded packages were reported and upgraded. A directory you run inup in is still scanned, even if a pattern excludes it or everything in it (`^packages/legacy/.+`).
 - One registry that can't answer the security-advisory request no longer wipes out the audit for every package. Before, a scoped registry that was down or had no advisory endpoint (common for private registries) made inup report no vulnerabilities at all, even for public packages. Now only that registry's packages go unchecked: one warning names the registry and its packages, and `--json` flags each one with `auditFailed: true` and counts them in `summary.auditFailed`. The picker keeps the badges it has, says "Audit failed for 2 of 40", and asks the failed registry again when you press `s`.
-- `--json` reports `summary.vulnerable` as `null`, not `0`, when none of the outdated packages could be audited, so a failed audit no longer reads as a clean one. The GitHub Action leaves its `vulnerable` output empty then, and the pull request names the packages that were not checked.
+- `--json` reports `summary.vulnerable` as `null`, not `0`, when none of the outdated or held-back packages could be audited, so a failed audit no longer reads as a clean one. The GitHub Action leaves its `vulnerable` output empty then, and the pull request names the packages that were not checked.
 - A registry token with a line break or another character that can't be sent, as a badly pasted secret may have, was printed in full in the warning about the failed audit and in the `--debug` log. The warning now says what is wrong with the token without repeating it.
 - The picker no longer crashes, losing your selection, when the details, help, theme or timings box is open in a terminal narrower than about 60 columns, or gets resized to that.
 - Boxes in the picker fit small windows: long lines wrap or are cut inside the border, and a box that is too tall scrolls. Before, the right border broke, the top of the screen scrolled away, and the end of the theme list couldn't be reached.

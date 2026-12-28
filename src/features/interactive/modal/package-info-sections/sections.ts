@@ -258,6 +258,16 @@ export function buildPackageInfoSections(
       vulnerabilityRows.push(chalk.gray(` ... and ${state.vulnerability.count - 1} more`))
     }
 
+    const { heldFix } = state.vulnerability
+    if (heldFix) {
+      const fixes =
+        heldFix.clears < state.vulnerability.count ? `fixes ${heldFix.clears}` : 'fixes it'
+      const text = `${heldFix.version} ${fixes}, but the cooldown holds it back. To take it now, ${heldFix.takeEarly}.`
+      for (const line of wrapPlainText(text, warningContentWidth)) {
+        vulnerabilityRows.push(getThemeColor('warning')(line))
+      }
+    }
+
     sections.push({
       key: 'vulnerability',
       rows: vulnerabilityRows,

@@ -6,7 +6,7 @@ import {
 
 /** A registry whose advisory request failed, with the (name, declared version) pairs it held. */
 export interface AuditFailure {
-  registry: string
+  registry: string | null
   packages: AuditPackageInput[]
   message: string
 }

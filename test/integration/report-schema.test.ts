@@ -143,7 +143,11 @@ describe('report-schema.json', () => {
         url: 'https://github.com/advisories/GHSA-0000-0000-0000',
         vulnerable_versions: '<1.5.0',
       }
-      return Response.json(body.fine ? { fine: [advisory] } : {})
+      return Response.json({
+        ...(body.fine ? { fine: [advisory] } : {}),
+        // Fixed by the version the cooldown holds back, and by none on offer.
+        ...(body.young ? { young: [{ ...advisory, id: 2, vulnerable_versions: '<1.6.0' }] } : {}),
+      })
     })
   })
 
@@ -164,6 +168,7 @@ describe('report-schema.json', () => {
         outdated: 0,
         major: 0,
         vulnerable: 0,
+        heldFixes: 0,
         auditFailed: 0,
         heldByCooldown: 0,
         failed: 0,

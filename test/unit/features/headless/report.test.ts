@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { HeadlessVulnerability } from '../../../../src/features/audit'
-import { buildHeadlessReport, renderPlainReport } from '../../../../src/features/headless/report'
+import {
+  buildHeadlessReport,
+  packagesToAudit,
+  renderPlainReport,
+} from '../../../../src/features/headless/report'
 import { HEADLESS_SCHEMA_VERSION } from '../../../../src/features/headless/types'
 import type { PackageInfo } from '../../../../src/shared/types'
 import { makePackageInfo } from '../../../fixtures/package-info-factory'
@@ -28,6 +32,7 @@ describe('buildHeadlessReport', () => {
       outdated: 1,
       major: 1,
       vulnerable: 1,
+      heldFixes: 0,
       heldByCooldown: 0,
       failed: 0,
       auditFailed: 0,
@@ -175,6 +180,7 @@ describe('release-age cooldown reporting', () => {
     expect(report.heldByCooldown).toEqual([
       {
         name: 'held-only',
+        current: '^1.0.0',
         type: 'dependencies',
         packageJsonPath: '/repo/package.json',
         version: '2.1.0',
@@ -302,6 +308,91 @@ describe('release-age cooldown reporting', () => {
     expect(renderPlainReport([], new Map(), [makePackageInfo({ isOutdated: false })])).toBe(
       'All dependencies are up to date — no upgrades needed.'
     )
+  })
+})
+
+describe('vulnerabilities behind the cooldown', () => {
+  const cooldown = {
+    minimumReleaseAge: 10080,
+    source: 'pnpm-workspace.yaml',
+    publishTimesAvailable: true,
+  }
+  const heldAt = (version: string) => ({
+    version,
+    publishedAt: '2026-08-09T11:00:00Z',
+    ageMinutes: 60,
+    eligibleInMinutes: 60,
+  })
+  const onHold = (overrides?: Partial<PackageInfo>) =>
+    makePackageInfo({
+      name: 'vuln',
+      isOutdated: false,
+      heldByCooldown: { ...heldAt('1.0.1'), count: 1 },
+      ...overrides,
+    })
+  const heldFix = { ...heldAt('1.0.1'), takeEarly: 'exempt it', clears: 2 }
+  const fixIsHeld = vulnerability({ heldFix })
+
+  it('audits what is outdated and what the cooldown holds, each once', () => {
+    const outdated = onHold({ isOutdated: true })
+    const held = onHold()
+    const current = makePackageInfo({ name: 'fresh', isOutdated: false })
+
+    expect(packagesToAudit([current, held, outdated], [outdated])).toEqual([outdated, held])
+  })
+
+  it('counts a package once, however many files declare it', () => {
+    const all = [onHold(), onHold({ packageJsonPath: '/repo/b/package.json' })]
+    const report = buildHeadlessReport(all, [], new Map(all.map((pkg) => [pkg, fixIsHeld])))
+
+    expect(report.summary).toMatchObject({ vulnerable: 2, heldFixes: 1, heldByCooldown: 1 })
+    expect(report.heldByCooldown.map((entry) => entry.vulnerability)).toEqual([
+      fixIsHeld,
+      fixIsHeld,
+    ])
+  })
+
+  it('knows of no held fix without an audit', () => {
+    expect(buildHeadlessReport([onHold()], [], null).summary).toMatchObject({
+      vulnerable: null,
+      heldFixes: null,
+    })
+  })
+
+  it('puts the held fix under the recap, and leaves held packages out of its count', () => {
+    const outdated = makePackageInfo({ name: 'stale' })
+    const held = onHold()
+    const text = renderPlainReport(
+      [outdated],
+      new Map([[held, fixIsHeld]]),
+      [outdated, held],
+      cooldown
+    )
+
+    expect(text.split('\n\n')).toEqual([
+      expect.stringMatching(/^stale /),
+      '1 package(s) outdated across 1 file(s).',
+      expect.stringMatching(/^1 package\(s\) have a known vulnerability .* exempt it\.$/s),
+      expect.stringMatching(/^Held by release-age cooldown \(1\):/),
+    ])
+  })
+
+  it('keeps the failed lookups in the headline', () => {
+    const held = onHold()
+    const failed = makePackageInfo({ name: 'gone', isOutdated: false, lookupFailed: true })
+    const text = renderPlainReport([], new Map([[held, fixIsHeld]]), [held, failed], cooldown)
+
+    expect(text).toMatch(
+      /^No updates found, but 1 package\(s\) could not be checked\.\n\n1 package\(s\) have/
+    )
+  })
+
+  it('marks a held package that no version fixes, in whichever file it is', () => {
+    const all = [onHold({ currentVersion: '^1.0.1-rc.1' }), onHold(), onHold()]
+    const text = renderPlainReport([], new Map([[all[1], vulnerability()]]), all, cooldown)
+
+    expect(text).toContain('Held by release-age cooldown (1):')
+    expect(text).toContain('1h left  [vuln: 2 high → not fixed by 1.0.1]')
   })
 })
 

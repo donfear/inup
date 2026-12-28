@@ -15,8 +15,9 @@ The same contract as a JSON Schema: [`report-schema.json`](../../report-schema.j
     total: number         // packages scanned
     outdated: number      // packages with an available update
     major: number         // of the outdated, how many have a `latest` beyond the in-range target
-    vulnerable: number | null // of the outdated, how many have ≥1 known advisory on the declared version; null with --no-audit, or when no outdated package could be audited (not checked)
-    auditFailed: number   // of the outdated, UNIQUE packages whose registry did not answer the advisory request
+    vulnerable: number | null // of the outdated and the held, how many have ≥1 known advisory on the declared version; null with --no-audit, or when none of them could be audited (not checked)
+    heldFixes: number | null  // UNIQUE packages with a known advisory whose fix the cooldown holds back; null whenever `vulnerable` is
+    auditFailed: number   // of the outdated and the held, UNIQUE packages whose registry did not answer the advisory request
     heldByCooldown: number // UNIQUE packages with a withheld version (0 when the cooldown is off)
     failed: number        // UNIQUE packages whose registry lookup failed
     unreadable: number    // package.json files that could not be read
@@ -28,6 +29,7 @@ The same contract as a JSON Schema: [`report-schema.json`](../../report-schema.j
   unreadable: UnreadableManifest[] // every package.json inup could not read
   cooldown?: {                    // present only when a cooldown was configured
     minimumReleaseAge: number     // the window in effect, in minutes
+    source: string                // where it was set: "--minimum-release-age", "the inup config file", or the package manager's file (e.g. "pnpm-workspace.yaml")
     publishTimesAvailable: boolean // false = the registry exposed no `time`; the cooldown did nothing
   }
   changelogs?: ReleaseHistory[]   // present only with --changelog
@@ -54,8 +56,11 @@ and the optional `cooldown` block were added, along with the optional `heldByCoo
 
 `summary.failed` and the top-level `failed` array were added later without a bump, because they
 are additions only. So were `summary.auditFailed` and the optional `auditFailed` field on
-`PackageEntry`, the `unreadable` array with `summary.unreadable`, and `applied` with
-`summary.applied`, `installFailed`, and `changelogs`.
+`PackageEntry`, the `unreadable` array with `summary.unreadable`, `applied` with
+`summary.applied`, `installFailed` and `changelogs`, and then `summary.heldFixes`, `heldFix` on
+`Vulnerability`, and `current`, `vulnerability` and `auditFailed` on the top-level `heldByCooldown`
+entries. Since those, `summary.vulnerable` and `summary.auditFailed` cover the held packages too,
+not only the outdated.
 
 ### With `--apply`
 
@@ -71,14 +76,26 @@ inup --apply --json | jq -r '.outdated[] | select(.applied) | "\(.name) \(.curre
 When the install fails, inup prints no report: it exits `2` and names the directories that still
 need an install.
 
+### Security fixes held back by the cooldown
+
+A package whose only fix is still inside the cooldown is not in `outdated`: there is nothing to
+upgrade to yet. It is in the top-level `heldByCooldown`, with its `vulnerability`, and the version
+that fixes it is in `vulnerability.heldFix`. inup never applies that version by itself.
+`heldFix.takeEarly` says what to change to get it now, and `--check` exits `1` until the fix is in.
+
+```bash
+inup --json | jq -r '.heldByCooldown[] | select(.vulnerability.heldFix)
+  | "\(.name) \(.current): \(.vulnerability.heldFix | .version + ", " + .takeEarly)"'
+```
+
 ### When the advisory request fails
 
 Advisories are requested from the registry that serves each package. If one registry can't
 answer (it is down, or has no advisory endpoint, like many private registries), only its own
-packages go unaudited: every outdated package it serves carries `auditFailed: true`, and the
+packages go unaudited: every outdated or held package it serves carries `auditFailed: true`, and the
 other registries' advisories are kept. A package with `auditFailed` and no `vulnerability` was
 **not checked** — it is not known to be clean. `summary.vulnerable` counts the packages that were
-checked, and is `null` when none of the outdated packages could be. inup also writes a warning to
+checked, and is `null` when none of them could be. inup also writes a warning to
 stderr naming each registry that failed.
 
 ## `PackageEntry`
@@ -118,8 +135,11 @@ Note the deliberate asymmetry with `summary.heldByCooldown`: the **array** carri
 | Field | Type | Notes |
 | --- | --- | --- |
 | `name` | `string` | Package name. Top-level entries only. |
+| `current` | `string` | Raw specifier from `package.json`, including the `^`/`~` prefix. Top-level entries only. |
 | `type` | `string` | Dependency type. Top-level entries only. |
 | `packageJsonPath` | `string` | File the range is declared in. Top-level entries only. |
+| `vulnerability` | `Vulnerability?` | Present only when the installed version has ≥1 known advisory. Top-level entries only. |
+| `auditFailed` | `true?` | As on `PackageEntry`: the package was not checked. Top-level entries only. |
 | `version` | `string` | Newest withheld version — what you would otherwise have been offered. |
 | `publishedAt` | `string` | ISO publish timestamp of that version. |
 | `ageMinutes` | `number` | How old it was when the scan ran. |
@@ -177,7 +197,19 @@ Advisories affecting the **declared** version (the lowest one `current` allows, 
 | `highestSeverity` | `string` | Highest of `info`, `low`, `moderate`, `high`, `critical`. |
 | `fixedByRange` | `boolean` | `true` when the in-range target (`range`) clears **every** advisory. |
 | `fixedByLatest` | `boolean` | `true` when upgrading to `latest` clears **every** advisory. |
+| `heldFix` | `HeldFix?` | Present when the release-age cooldown holds back a version that fixes what no upgrade on offer does. A newer major that has the fix too doesn't count, so this can be present along with `fixedByLatest`. |
 | `advisories` | `Advisory[]` | The individual advisories. |
+
+### `HeldFix`
+
+The lowest held version that clears the most advisories.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `version` | `string` | The version with the fix. Not necessarily the newest one held. |
+| `publishedAt`, `ageMinutes`, `eligibleInMinutes` | | As on [`CooldownHold`](#cooldownhold), for this version. |
+| `clears` | `number` | How many of the advisories it fixes. Less than `count` when it doesn't fix them all. |
+| `takeEarly` | `string` | What to do to get it now, for example `add "undici@7.10.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`. For people and agents: the wording may change. |
 
 ### `Advisory`
 
@@ -201,6 +233,7 @@ Advisories affecting the **declared** version (the lowest one `current` allows, 
     "outdated": 2,
     "major": 1,
     "vulnerable": 1,
+    "heldFixes": 0,
     "auditFailed": 0,
     "heldByCooldown": 1,
     "failed": 0,
@@ -248,6 +281,7 @@ Advisories affecting the **declared** version (the lowest one `current` allows, 
   "heldByCooldown": [
     {
       "name": "vite",
+      "current": "^7.2.0",
       "type": "devDependencies",
       "packageJsonPath": "/home/me/project/package.json",
       "version": "7.2.1",
@@ -274,6 +308,6 @@ With `--json`, stdout carries **only** the JSON document — all progress, warni
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Up to date |
-| `1` | Updates exist (with `--check`) |
+| `1` | Updates exist, or the cooldown holds back a security fix (with `--check`) |
 | `2` | Error, including an unknown flag or an invalid flag value, or (with `--check`) a registry lookup failed — even when updates also exist |
 | `130` / `143` | Cancelled (Ctrl+C / `SIGTERM`) |

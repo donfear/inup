@@ -272,6 +272,34 @@ describe('buildPackageInfoSections (info tab)', () => {
     expect(text).not.toContain('0m left')
   })
 
+  it('says which version fixes the vulnerability, what holds it and how to take it', () => {
+    const heldFix = {
+      version: '1.0.1',
+      publishedAt: '2026-07-26T14:51:07.269Z',
+      ageMinutes: 30,
+      eligibleInMinutes: 1410,
+      takeEarly: 'add "demo@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml',
+      clears: 1,
+    }
+    const fixText = (count: number) => {
+      const vulnerability = {
+        count,
+        highestSeverity: 'critical' as const,
+        advisories: [
+          { id: 1, title: 'Hole', severity: 'critical' as const, url: 'https://a.example' },
+        ],
+        heldFix,
+      }
+      const state = makeSelectionState({ vulnerability })
+      return plain(buildPackageInfoSections(state, MODAL_WIDTH, 'info')).replace(/\s+/g, ' ')
+    }
+
+    expect(fixText(1)).toContain(
+      '1.0.1 fixes it, but the cooldown holds it back. To take it now, add "demo@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml.'
+    )
+    expect(fixText(3)).toContain('1.0.1 fixes 1, but the cooldown')
+  })
+
   it('omits the cooldown line entirely when nothing was held', () => {
     const text = plain(buildPackageInfoSections(makeSelectionState(), MODAL_WIDTH, 'info'))
 

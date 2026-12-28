@@ -9,6 +9,7 @@ import {
   findConfigFilesIn,
   findProjectConfigDir,
   INIT_CONFIG_FILENAME,
+  type InupProjectConfig,
   isValidConcurrency,
   isValidMinimumReleaseAge,
   loadProjectConfig,
@@ -19,8 +20,9 @@ import {
 } from './shared/config'
 import { enableDebugLogging } from './shared/debug-logger'
 import { type GitWorkingTreeState, getGitWorkingTreeState } from './shared/git'
-import { PACKAGE_MANAGER_NAMES } from './shared/package-manager'
+import { PACKAGE_MANAGER_NAMES, PackageManagerDetector } from './shared/package-manager'
 import { checkForUpdateAsync, type VersionCheckResult } from './shared/registry/version-checker'
+import { readPackageManagerReleaseAge } from './shared/release-age-config'
 import { applyColorSetting, isInteractiveTerminal, TerminalInput } from './shared/terminal'
 import type { PackageManager, UpgradeOptions } from './shared/types'
 
@@ -131,6 +133,49 @@ function loadProjectConfigOrExit(cwd: string) {
   } catch (error) {
     console.error(chalk.red((error as Error).message))
     process.exit(2)
+  }
+}
+
+/**
+ * The release-age cooldown for this run: flag > inup's config file > the package manager's own
+ * setting, so a project that already asks pnpm, Yarn, npm or Bun for one gets it here too. Whatever
+ * inup offered past it, the install would refuse. An explicit 0 in either of the first two turns
+ * it off.
+ */
+function resolveReleaseAge(
+  flag: number | undefined,
+  config: InupProjectConfig,
+  packageManager: () => PackageManager,
+  projectDir: string | null
+): Pick<
+  UpgradeOptions,
+  | 'minimumReleaseAge'
+  | 'minimumReleaseAgeExclude'
+  | 'minimumReleaseAgeSource'
+  | 'minimumReleaseAgeExcludeSetting'
+> {
+  const exclude = config.minimumReleaseAgeExclude
+  if (flag !== undefined) {
+    return {
+      minimumReleaseAge: flag,
+      minimumReleaseAgeExclude: exclude,
+      minimumReleaseAgeSource: '--minimum-release-age',
+    }
+  }
+  if (config.minimumReleaseAge !== undefined) {
+    return {
+      minimumReleaseAge: config.minimumReleaseAge,
+      minimumReleaseAgeExclude: exclude,
+      minimumReleaseAgeSource: 'the inup config file',
+    }
+  }
+  const native = readPackageManagerReleaseAge(packageManager(), projectDir)
+  if (!native) return { minimumReleaseAge: 0, minimumReleaseAgeExclude: exclude }
+  return {
+    minimumReleaseAge: native.minutes,
+    minimumReleaseAgeExclude: [...native.exclude, ...(exclude ?? [])],
+    minimumReleaseAgeSource: native.source,
+    minimumReleaseAgeExcludeSetting: native.excludeSetting,
   }
 }
 
@@ -312,9 +357,13 @@ export async function runCli(options: CliOptions): Promise<void> {
     showOptionalDependencyVulnerabilities:
       projectConfig.showOptionalDependencyVulnerabilities ?? false,
     saveExact: options.saveExact ?? false,
-    // CLI wins over the config file for the scalar; the exclusion list only comes from config.
-    minimumReleaseAge: cliMinimumReleaseAge ?? projectConfig.minimumReleaseAge ?? 0,
-    minimumReleaseAgeExclude: projectConfig.minimumReleaseAgeExclude,
+    ...resolveReleaseAge(
+      cliMinimumReleaseAge,
+      projectConfig,
+      () => packageManager ?? PackageManagerDetector.detectQuietly(cwd),
+      // Global installs answer to the user's own config, not to the directory inup runs in.
+      options.global ? null : cwd
+    ),
     // Pinned parallelism: flag > the config file; undefined lets the controller adapt.
     concurrency: concurrency ?? projectConfig.concurrency,
     // Commander sets false for --no-audit; a caller that builds CliOptions itself may omit it.
@@ -433,7 +482,10 @@ program
     '--changelog',
     'with --agent or --json: add the release notes between the declared and the latest version of the packages named'
   )
-  .option('-c, --check', 'exit non-zero if updates exist, without writing (for CI; read-only)')
+  .option(
+    '-c, --check',
+    'exit non-zero if updates exist or a security fix is held back, without writing (for CI; read-only)'
+  )
   .option(
     '--apply',
     'non-interactively write upgrades to package.json and run install (honors config file ignore/exclude)'
@@ -463,13 +515,13 @@ Examples:
   $ inup --check                         fail when updates exist, for CI
   $ inup --apply --verify "npm test"     upgrade in range, put back what the tests fail with
 
-Exit codes: 0 done, 1 updates exist (with --check), 2 error.
+Exit codes: 0 done, 1 updates exist or a security fix is held back (with --check), 2 error.
 
 AI agents: \`inup --agent\` prints a short report with the commands to run next.
 Guide: https://github.com/donfear/inup/blob/main/docs/guide/agents.md`
   )
-  // Exit codes: 0 ok, 1 updates exist (--check), 2 error. Commander exits 1 on a usage error,
-  // which --check would read as "updates exist"; --help and --version keep their 0.
+  // Exit codes: 0 ok, 1 updates exist or a security fix is held back (--check), 2 error. Commander
+  // exits 1 on a usage error, which --check would read as that; --help and --version keep their 0.
   .exitOverride((error) => process.exit(error.exitCode === 0 ? 0 : 2))
   .action((packages: string[], options: CliOptions) => runCli({ ...options, packages }))
 

@@ -23,7 +23,7 @@ import type {
   PackageSelectionState,
   VulnerabilityDisplayOptions,
 } from '../../../shared/types'
-import type { VulnerabilityAuditController } from '../../audit'
+import { showsVulnerability, type VulnerabilityAuditController } from '../../audit'
 import { getPerformanceTracker } from '../../debug'
 import type { PackageInfoModalController } from '../controllers'
 import { InputHandler } from '../input-handler'
@@ -91,6 +91,7 @@ export async function runInteractiveSession(
     let focusedState: PackageSelectionState | undefined
     let userInteracted = false
     let reconciledRevision = selection.revision
+    const vulnerabilityDisplayOptions: VulnerabilityDisplayOptions = options
     // The last frame written, line by line, so the next one writes only what changed.
     let lastFrame: { lines: string[]; background: string } | null = null
     const cancelBackgroundRender = () => {
@@ -99,7 +100,6 @@ export async function runInteractiveSession(
         backgroundRender = undefined
       }
     }
-    const vulnerabilityDisplayOptions: VulnerabilityDisplayOptions = options
 
     let infoModalMaxScrollOffset = 0
     let debugModalMaxScrollOffset = 0
@@ -194,11 +194,29 @@ export async function runInteractiveSession(
       )
     }
 
-    // Rows inserted since the last frame may sit above the focused package:
-    // move the cursor with it before anything reads an index.
+    /** Held-only rows that are on the list without `c`, for a known vulnerability. */
+    const listedHolds = (): PackageSelectionState[] =>
+      states.filter(
+        (state) => state.heldOnly && showsVulnerability(state, vulnerabilityDisplayOptions)
+      )
+
+    /** Packages (the header counts names, not rows) that have all their held-only rows listed. */
+    const countListedHolds = (): number => {
+      const listed = new Set(listedHolds())
+      const hidden = new Set(
+        states.filter((state) => state.heldOnly && !listed.has(state)).map((state) => state.name)
+      )
+      return new Set([...listed].map((state) => state.name).filter((name) => !hidden.has(name)))
+        .size
+    }
+
+    // Rows inserted since the last frame, or listed by what the audit found, may sit above the
+    // focused package: move the cursor with it before anything reads an index.
     const syncCursorToList = () => {
-      if (selection.revision === reconciledRevision) return
-      reconciledRevision = selection.revision
+      // Both only ever grow, so the sum changes with either.
+      const revision = selection.revision + listedHolds().length
+      if (revision === reconciledRevision) return
+      reconciledRevision = revision
       if (!userInteracted || !focusedState) return
       // focusedState came from the last rendered filtered list and inserts are
       // the only change since, so it is still present; shiftRows clamps anyway.
@@ -210,7 +228,8 @@ export async function runInteractiveSession(
     // A scan that finished without one upgradable row leaves nothing to pick, so the session
     // ends itself and the runner prints its "up to date" summary, rather than parking on an
     // empty list until q. Held-only rows don't keep it open (the summary counts them) unless
-    // the user is looking at them with `c`. Rows a filter or search merely hides still count,
+    // the user is looking at them with `c`, or they have a known vulnerability — so with any of
+    // them it waits for the audit. Rows a filter or search merely hides still count,
     // and an open modal or search box is the user's to close: the next list frame ends it.
     const nothingLeftToShow = (): boolean => {
       if (!loadingProgress || loadingProgress.isLoading) return false
@@ -224,8 +243,13 @@ export async function runInteractiveSession(
       ) {
         return false
       }
-      const heldRowsShown = stateManager.isCooldownHeldFilterActive()
-      return states.every((state) => state.heldOnly && !heldRowsShown)
+      if (states.length === 0) return true
+      return (
+        states.every((state) => state.heldOnly) &&
+        !stateManager.isCooldownHeldFilterActive() &&
+        !vulnerabilityAuditController.getProgress().isRunning &&
+        listedHolds().length === 0
+      )
     }
 
     const renderInterface = () => {
@@ -334,6 +358,7 @@ export async function runInteractiveSession(
           {
             ...packageListRenderOptions,
             cooldownHeldShown: stateManager.isCooldownHeldFilterActive(),
+            cooldownHeldListed: countListedHolds(),
             columnWidths: columnLayout.get(selection.arrivals, terminalWidth),
             selectedCount: states.filter((state) => state.selectedOption !== 'none').length,
           },

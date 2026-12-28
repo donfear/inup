@@ -2,7 +2,7 @@ import { dirname, relative } from 'node:path'
 import * as semver from 'semver'
 import { isPackageIgnored } from '../../shared/config'
 import { configManager } from '../../shared/config/user-config'
-import { applyReleaseAgeCooldown } from '../../shared/cooldown'
+import { applyReleaseAgeCooldown, releaseAgeExemption, takeEarlyHint } from '../../shared/cooldown'
 import { debugLog } from '../../shared/debug-logger'
 import {
   collectDependenciesAsync,
@@ -20,15 +20,17 @@ import {
   type RegistryAccessDenial,
   startPackageVersionFetch,
 } from '../../shared/registry/npm-registry'
-import { useNpmConfigFrom } from '../../shared/registry/registry-config'
+import { npmConfigIssues, useNpmConfigFrom } from '../../shared/registry/registry-config'
 import type {
   CooldownHold,
   DependencyEntry,
+  HeldUpgrade,
   NetworkProfile,
   OnPackageReadyCallback,
   PackageInfo,
   PackageLoadProgress,
   RegistryPackageResult,
+  ReleaseAgeExcludeSetting,
   StreamOutdatedPackagesCallback,
   StreamOutdatedPackagesInitialPayload,
   UpgradeOptions,
@@ -104,6 +106,8 @@ export class PackageDetector {
   private maxDepth: number
   private minimumReleaseAge: number
   private minimumReleaseAgeExclude: string[]
+  private minimumReleaseAgeSource: string
+  private minimumReleaseAgeExcludeSetting: ReleaseAgeExcludeSetting
 
   /** Pinned parallelism (flag / the config file); undefined lets the controller adapt. */
   private readonly concurrency?: number
@@ -118,8 +122,8 @@ export class PackageDetector {
   constructor(options?: UpgradeOptions) {
     this.cwd = options?.cwd || process.cwd()
     // Registry lookups for this run (fetches, the audit, changelogs, the native core download)
-    // read the scanned project's .npmrc, as npm would when run from there.
-    useNpmConfigFrom(this.cwd)
+    // read the npm config of the scanned project, as its package manager would when run from there.
+    useNpmConfigFrom(this.cwd, options?.packageManager)
     this.excludePatterns = options?.excludePatterns || []
     this.configExclude = options?.configExclude
     this.scanDirs = options?.scanDirs || []
@@ -131,6 +135,12 @@ export class PackageDetector {
     this.networkProfile = configManager.getNetworkProfile()
     this.minimumReleaseAge = options?.minimumReleaseAge ?? 0
     this.minimumReleaseAgeExclude = options?.minimumReleaseAgeExclude ?? []
+    this.minimumReleaseAgeSource = options?.minimumReleaseAgeSource ?? 'minimumReleaseAge'
+    this.minimumReleaseAgeExcludeSetting = options?.minimumReleaseAgeExcludeSetting ?? {
+      key: 'minimumReleaseAgeExclude',
+      file: 'the inup config file',
+      takesVersions: true,
+    }
     this.packageJsonPath = findPackageJson(this.cwd)
     if (this.packageJsonPath) {
       this.packageJson = readPackageJson(this.packageJsonPath)
@@ -255,6 +265,9 @@ export class PackageDetector {
     )
     performanceTracker.recordPhaseDuration('registryFetch', Date.now() - tFetch)
     this.warnRefusedRegistries(denials, onEvent)
+    for (const issue of npmConfigIssues()) {
+      onEvent({ type: 'warning', payload: { message: `Warning: npm config: ${issue}` } })
+    }
 
     const finalPackages = prepared.uniquePackages.flatMap(
       (packageName) => packageLookup.get(packageName) ?? []
@@ -533,7 +546,11 @@ export class PackageDetector {
 
         // Versions still inside the release-age window are never offered, on
         // either channel, and the pools below are the gated ones.
-        const { data: gated, held } = this.applyReleaseAgePolicy(dep, packageData, installed)
+        const {
+          data: gated,
+          held,
+          heldUpgrades,
+        } = this.applyReleaseAgePolicy(dep, packageData, installed)
         const gatedStable = gated.allVersions
         const gatedPrereleases = gated.prereleaseVersions
 
@@ -541,13 +558,10 @@ export class PackageDetector {
         // also see prereleases on their own major.minor.patch tuple (npm range
         // semantics: ^1.0.0-beta.2 satisfies 1.0.0-rc.3).
         const candidateVersions = buildRangeCandidates(installed, gatedStable, gatedPrereleases)
-        const holdBreaking =
-          this.ignoreMajorPackages.length > 0 &&
-          isPackageIgnored(dep.name, this.ignoreMajorPackages)
         const rangeTargetVersion = findRangeTargetVersion(
           dep.version,
           candidateVersions,
-          holdBreaking
+          this.ignoresMajor(dep.name)
         )
         // On the prerelease channel "latest" is the newest publish on any
         // channel — a beta user is told about the rc and about the final.
@@ -579,7 +593,7 @@ export class PackageDetector {
         // latest the range doesn't reach (a new minor past ~x.y.z, a same-major
         // prerelease on the prerelease channel).
         let majorIgnored = false
-        if (hasMajorUpdate && holdBreaking && isBreakingUpdate(installed, latestClean)) {
+        if (hasMajorUpdate && this.isIgnoredMajor(dep.name, installed, latestClean)) {
           majorIgnored = true
           hasMajorUpdate = false
         }
@@ -610,6 +624,7 @@ export class PackageDetector {
           deprecated: gated.deprecated,
           enginesNode: gated.enginesNode,
           heldByCooldown: held,
+          heldUpgrades,
         }
         resolvedBySpecifier.set(dep.version, info)
         return info
@@ -618,6 +633,16 @@ export class PackageDetector {
         return this.createFailedPackageInfo(dep)
       }
     })
+  }
+
+  /** Whether the config file's `ignoreMajor` names the package. */
+  private ignoresMajor(name: string): boolean {
+    return this.ignoreMajorPackages.length > 0 && isPackageIgnored(name, this.ignoreMajorPackages)
+  }
+
+  /** Whether `ignoreMajor` rules the version out, be it on offer or held by the cooldown. */
+  private isIgnoredMajor(name: string, installed: semver.SemVer, version: string): boolean {
+    return isBreakingUpdate(installed, version) && this.ignoresMajor(name)
   }
 
   /**
@@ -634,20 +659,18 @@ export class PackageDetector {
   private applyReleaseAgePolicy(
     dep: DependencyEntry,
     packageData: PackageVersionData,
-    installed: semver.SemVer | null
-  ): { data: PackageVersionData; held?: CooldownHold } {
+    installed: semver.SemVer
+  ): { data: PackageVersionData; held?: CooldownHold; heldUpgrades?: HeldUpgrade[] } {
     if (this.minimumReleaseAge <= 0) return { data: packageData }
-    if (
-      this.minimumReleaseAgeExclude.length > 0 &&
-      isPackageIgnored(dep.name, this.minimumReleaseAgeExclude)
-    ) {
-      return { data: packageData }
-    }
+    const exemption = releaseAgeExemption(dep.name, this.minimumReleaseAgeExclude)
+    if (exemption === 'all') return { data: packageData }
 
-    const { data, held, withheldTotal } = applyReleaseAgeCooldown(packageData, {
+    const { data, held, heldUpgrades, withheldTotal } = applyReleaseAgeCooldown(packageData, {
       minimumReleaseAgeMinutes: this.minimumReleaseAge,
       installed,
       specifier: dep.version,
+      exemptRanges: exemption,
+      neverOffered: (version) => this.isIgnoredMajor(dep.name, installed, version),
     })
     if (withheldTotal === 0) return { data }
 
@@ -659,7 +682,14 @@ export class PackageDetector {
       `release-age gate: ${withheldTotal} version(s) of ${dep.name} younger than ${this.minimumReleaseAge}min withheld (effective latest: ${data.latestVersion})`
     )
 
-    return { data, held }
+    return {
+      data,
+      held,
+      heldUpgrades: heldUpgrades?.map((upgrade) => ({
+        ...upgrade,
+        takeEarly: takeEarlyHint(dep.name, upgrade.version, this.minimumReleaseAgeExcludeSetting),
+      })),
+    }
   }
 
   /** Cooldown support probe: packages whose data arrived, and whether any carried `time`. */
@@ -694,11 +724,13 @@ export class PackageDetector {
    */
   public getCooldownDiagnostics(): {
     minimumReleaseAge: number
+    source: string
     publishTimesAvailable: boolean
   } | null {
     if (this.minimumReleaseAge <= 0) return null
     return {
       minimumReleaseAge: this.minimumReleaseAge,
+      source: this.minimumReleaseAgeSource,
       // No packages resolved at all (empty project, total fetch failure) is not evidence
       // the registry lacks publish times, so it is not reported as unsupported.
       publishTimesAvailable: this.cooldownPackagesResolved === 0 || this.cooldownPublishTimesSeen,

@@ -1,4 +1,4 @@
-import type { VulnerabilitySeverity } from '../../shared/types'
+import type { HeldFix, VulnerabilitySeverity } from '../../shared/types'
 
 export interface HeadlessAdvisory {
   id: number
@@ -15,5 +15,6 @@ export interface HeadlessVulnerability {
   highestSeverity: VulnerabilitySeverity
   fixedByRange: boolean // Every advisory is cleared by upgrading within the current range
   fixedByLatest: boolean // Every advisory is cleared by upgrading to latest
+  heldFix?: HeldFix // The release-age cooldown holds back a version that fixes what no upgrade on offer does
   advisories: HeadlessAdvisory[]
 }

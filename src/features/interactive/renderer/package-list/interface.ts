@@ -58,13 +58,14 @@ export function renderInterface(
   // "fully held" because rows in the list carry `[HELD]` too, and those are a different
   // thing: they have an upgrade you can take AND something newer that was withheld. These
   // have nothing left to take at all. Without the word, the count reads as a claim that
-  // held packages are not listed, which every badge on screen contradicts.
+  // held packages are not listed, which every badge on screen contradicts. The ones with a
+  // known vulnerability are listed without `c`, so they don't count here.
   //
   // It disappears once they ARE listed. Its job is done at that point, and it counts unique
   // package NAMES while the list counts rows — one per (name, specifier, dependency type),
   // so a package declared twice is two rows. Both numbers are right and side by side they
   // look like a bug.
-  const heldCount = options.cooldown?.heldCount ?? 0
+  const heldCount = (options.cooldown?.heldCount ?? 0) - (options.cooldownHeldListed ?? 0)
   const heldSuffix = options.cooldown?.unsupported
     ? getThemeColor('warning')('  cooldown inactive: registry has no publish times')
     : heldCount > 0 && !options.cooldownHeldShown

@@ -28,12 +28,12 @@ To limit every run, set [`only`](configuration.md#only) in the config file. Pack
 | `--json` | Print a machine-readable JSON report and exit (read-only) |
 | `--agent` | Print a short Markdown report for [AI agents](agents.md) and exit: one line per package, vulnerable ones first, with the commands to run next (read-only). With `--apply`: what was written and what is left |
 | `--changelog` | With `--agent` or `--json`: add the release notes of every version between the declared and the latest one, for the packages you name (`inup vite react --agent --changelog`). [Details](json-schema.md#releasehistory) |
-| `-c, --check` | Exit non-zero if updates exist, without writing (for CI; read-only) |
+| `-c, --check` | Exit non-zero if updates exist, or the cooldown holds back a security fix, without writing (for CI; read-only) |
 | `--apply` | Non-interactively write upgrades and install (for CI/automation). Never rewrites `peerDependencies` |
 | `--verify <command>` | Run the command (for example `"npm test"`) before and after upgrading, in the picker or with `--apply`. If it fails after, inup puts every file back and retries one package at a time, keeping the upgrades the command passes with and reverting the rest. Refuses to start if the command already fails. Also via [the config file](configuration.md#verify) |
 | `--no-verify` | Skip the `verify` command set in the config file for this run |
 | `--target <level>` | With `--apply`: `minor` (default, in-range), `patch`, or `latest` |
-| `--minimum-release-age <minutes>` | Supply-chain cooldown: only offer versions published at least this many minutes ago (also via the config file) |
+| `--minimum-release-age <minutes>` | Supply-chain cooldown: only offer versions published at least this many minutes ago. Also via [the config file](configuration.md#minimumreleaseage); when neither is set, inup uses the cooldown set in your package manager's config. `0` turns it off |
 | `--save-exact` | Write exact versions instead of preserving the range prefix (`^`/`~`) |
 | `--no-color` | Disable colored output (also respects `NO_COLOR` / `FORCE_COLOR`) |
 | `--debug` | Write a verbose debug log to `inup/inup-debug-YYYY-MM-DD.log` in your system temp directory (the exact path is printed when the run starts) |
@@ -43,7 +43,7 @@ To limit every run, set [`only`](configuration.md#only) in the config file. Pack
 | Code | Meaning |
 | --- | --- |
 | `0` | Success (with `--check`: everything up to date). Quitting the picker with `q` exits 0 too |
-| `1` | Updates exist (with `--check`) |
+| `1` | With `--check`: updates exist, or the [release-age cooldown](configuration.md#minimumreleaseage) holds back the fix for a known vulnerability |
 | `2` | Error, including an unknown flag or an invalid flag value, or (with `--check`) a package could not be looked up on the registry — this wins over `1` |
 | `130` | Cancelled with Ctrl+C |
 | `143` | Stopped with `SIGTERM` |

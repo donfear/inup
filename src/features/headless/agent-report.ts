@@ -430,7 +430,7 @@ function upgradedLines(entries: HeadlessReportEntry[]): string[] {
 
 function cooldownLines({ cooldown, heldByCooldown }: HeadlessReport): [string, string[]] {
   if (!cooldown) return ['', []]
-  const title = `Too new: held back by the release-age cooldown (${formatAge(cooldown.minimumReleaseAge)})`
+  const title = `Too new: held back by the release-age cooldown (${formatAge(cooldown.minimumReleaseAge)}, from ${cooldown.source})`
   if (!cooldown.publishTimesAvailable) {
     return [title, ['The registry returned no publish times, so nothing was held back.']]
   }

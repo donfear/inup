@@ -27,6 +27,10 @@ describe('upgradeClears', () => {
   it('coerces loose target versions (prefixes) before comparing', () => {
     expect(upgradeClears('^1.16.1', '<1.0.0')).toBe(true)
   })
+
+  it('does not take a declared prerelease for its release', () => {
+    expect(upgradeClears('^1.0.0-beta.2', '<1.0.0')).toBe(false)
+  })
 })
 
 describe('auditVulnerabilities', () => {
@@ -114,6 +118,45 @@ describe('auditVulnerabilities', () => {
 
     expect(result.get(pkg)?.count).toBe(1)
     expect(result.get(pkg)?.fixedByLatest).toBe(true)
+  })
+
+  it('names the fix that the cooldown holds back, for a package with nothing on offer', async () => {
+    const heldUpgrades = [{ version: '1.0.1', takeEarly: 'add it' }]
+    const onHold = {
+      ...pkg,
+      name: 'vuln',
+      currentVersion: '^1.0.0',
+      rangeVersion: '^1.0.0',
+      latestVersion: '1.0.0',
+      isOutdated: false,
+      hasRangeUpdate: false,
+      hasMajorUpdate: false,
+      heldUpgrades,
+    }
+    const vulnerable = (vulnerable_versions: string) =>
+      Promise.resolve(
+        new Map([
+          [
+            'vuln@^1.0.0',
+            {
+              packageName: 'vuln',
+              highestSeverity: 'critical',
+              vulnerabilities: [
+                { id: 1, title: 'A', severity: 'critical', url: 'u1', vulnerable_versions },
+              ],
+            },
+          ],
+        ])
+      ) as any
+
+    const fixed = await auditVulnerabilities([onHold], vulnerable('<1.0.1'))
+    expect(fixed.get(onHold)).toMatchObject({
+      fixedByRange: false,
+      fixedByLatest: false,
+      heldFix: { version: '1.0.1', clears: 1 },
+    })
+    const open = await auditVulnerabilities([onHold], vulnerable('<2.0.0'))
+    expect(open.get(onHold)).not.toHaveProperty('heldFix')
   })
 
   it('omits packages with no advisories', async () => {

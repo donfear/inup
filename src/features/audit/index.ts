@@ -1,5 +1,6 @@
 export { type AuditBatch, BackgroundAuditTracker } from './background-audit'
-export { auditVulnerabilities, upgradeClears } from './headless-audit'
+export { auditVulnerabilities } from './headless-audit'
+export { describeHeldFixes, findHeldFix, type HeldFixNotice } from './held-fix'
 export {
   type AuditFailure,
   type AuditPackageInput,
@@ -13,8 +14,10 @@ export {
   getVulnerabilitySeverityColor,
   selectRepresentativeAdvisory,
   shouldDisplayVulnerabilityForDependency,
+  showsVulnerability,
 } from './presenter'
 export * from './types'
+export { upgradeClears } from './upgrade-clears'
 export { VulnerabilityAuditController } from './vulnerability-audit-controller'
 export {
   fetchVulnerabilities,

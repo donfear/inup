@@ -2182,6 +2182,40 @@ describe('PackageDetector release-age cooldown', () => {
     expect(packages[0].heldByCooldown).toMatchObject({ version: '7.0.0-dev.2', count: 1 })
   })
 
+  it.each([
+    ['0.2.3', '0.2.9'],
+    ['>=0.2.3', '0.2.9'],
+    ['^0.2.3', '0.2.9'],
+    ['~0.0.3', undefined],
+    ['0.0.3', undefined],
+  ])('reports what ignoreMajor would let %s have: %s', async (specifier, held) => {
+    const { isPackageIgnored } = await import('../../../../src/shared/config')
+    vi.mocked(isPackageIgnored).mockImplementation((name: string, patterns: string[]) =>
+      patterns.includes(name)
+    )
+    mocks.declaredDependencies.mockResolvedValue([dep('early', specifier)])
+    const fresh = ['0.3.0', '0.2.9', '0.0.5']
+    mockRegistry({
+      early: {
+        latestVersion: '0.3.0',
+        allVersions: ['0.3.0', '0.2.9', '0.2.3', '0.0.5', '0.0.3'],
+        publishTimes: Object.fromEntries(fresh.map((version) => [version, minutesAgo(5)])),
+      },
+    })
+    const find = (ignoreMajorPackages: string[]) =>
+      new PackageDetector({
+        cwd: '/repo',
+        minimumReleaseAge: 60,
+        ignoreMajorPackages,
+      }).streamOutdatedPackages(logWarnings)
+
+    const [pkg] = await find(['early'])
+    expect(pkg.heldByCooldown?.version).toBe(held)
+    expect(pkg.heldUpgrades?.map(({ version }) => version) ?? []).toEqual(held ? [held] : [])
+    // Without ignoreMajor the breaking one is held back too, and said to be.
+    expect((await find([]))[0].heldByCooldown?.version).toBe('0.3.0')
+  })
+
   it('exempts packages matching minimumReleaseAgeExclude', async () => {
     // The suite-wide mock stubs isPackageIgnored to false; this case is entirely
     // about the matcher firing, so restore the real implementation.
@@ -2327,6 +2361,7 @@ describe('PackageDetector release-age cooldown', () => {
       expect(packages[0].heldByCooldown).toBeUndefined()
       expect(detector.getCooldownDiagnostics()).toEqual({
         minimumReleaseAge: 60,
+        source: 'minimumReleaseAge',
         publishTimesAvailable: false,
       })
     })

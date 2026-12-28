@@ -202,6 +202,7 @@ describe('HeadlessRunner.run', () => {
       outdated: 1,
       major: 1,
       vulnerable: 0,
+      heldFixes: 0,
       heldByCooldown: 0,
       failed: 0,
       auditFailed: 0,
@@ -423,6 +424,7 @@ describe('HeadlessRunner.run', () => {
     // An inert cooldown must never read as a satisfied one — this is the path CI gates on.
     mocks.getCooldownDiagnostics.mockReturnValue({
       minimumReleaseAge: 10080,
+      source: 'pnpm-workspace.yaml',
       publishTimesAvailable: false,
     })
     mocks.scanResult.mockResolvedValue([])
@@ -434,9 +436,18 @@ describe('HeadlessRunner.run', () => {
     await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
 
     const report = JSON.parse(logSpy.mock.calls[0][0] as string)
-    expect(report.cooldown).toEqual({ minimumReleaseAge: 10080, publishTimesAvailable: false })
+    expect(report.cooldown).toEqual({
+      minimumReleaseAge: 10080,
+      source: 'pnpm-workspace.yaml',
+      publishTimesAvailable: false,
+    })
     expect(errSpy).toHaveBeenCalledWith(
-      expect.stringContaining('--minimum-release-age 10080 had no effect')
+      expect.stringContaining('Release-age cooldown: 7d, from pnpm-workspace.yaml')
+    )
+    expect(errSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'the release-age cooldown (10080 minutes, from pnpm-workspace.yaml) had no effect'
+      )
     )
 
     logSpy.mockRestore()
@@ -478,7 +489,7 @@ describe('HeadlessRunner.run', () => {
 
   /** Make the advisory request fail for the registry that serves `failing(name)`. */
   function failRegistry(
-    registry: string,
+    registry: string | null,
     message: string,
     failing: (name: string) => boolean,
     answer: (name: string) => unknown = () => undefined
@@ -569,6 +580,23 @@ describe('HeadlessRunner.run', () => {
     expect(byName.get('axios')).not.toHaveProperty('auditFailed')
     expect(byName.get('@acme/client')).toMatchObject({ auditFailed: true })
     expect(byName.get('@acme/client')).not.toHaveProperty('vulnerability')
+    logSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it('says that packages without a usable registry were not checked', async () => {
+    mocks.scanResult.mockResolvedValue([OUTDATED, SCOPED_OUTDATED])
+    failRegistry(null, 'the npm config names no usable registry for them', (name) =>
+      name.startsWith('@acme/')
+    )
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await new HeadlessRunner({ cwd: '/repo' }).run({ json: true })
+
+    expect(errSpy).toHaveBeenCalledWith(
+      'Warning: vulnerabilities could not be checked — the npm config names no usable registry for them. 1 package(s) not audited: @acme/client'
+    )
     logSpy.mockRestore()
     errSpy.mockRestore()
   })

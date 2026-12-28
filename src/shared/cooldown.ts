@@ -1,6 +1,9 @@
 import semver from 'semver'
-import type { CooldownHold } from './types/domain'
+import { isPackageIgnored } from './config'
+import type { CooldownHold, HeldVersion, ReleaseAgeExcludeSetting } from './types/domain'
 import {
+  buildRangeCandidates,
+  findRangeTargetVersion,
   type ParsedVersions,
   partitionVersionsByReleaseAge,
   type WithheldVersion,
@@ -74,18 +77,75 @@ export function buildCooldownHold(
 ): CooldownHold | undefined {
   const newest = withheld[0]
   if (!newest) return undefined
+  return {
+    ...describeHeldVersion(newest, now, minimumReleaseAgeMinutes),
+    count: withheld.length,
+  }
+}
+
+function describeHeldVersion(
+  { version, publishedAt }: WithheldVersion,
+  now: number,
+  minimumReleaseAgeMinutes: number
+): HeldVersion {
   // Clamped: a registry clock ahead of ours yields a future publish time, which is
   // withheld correctly but would otherwise report a negative age.
-  const ageMinutes = Math.max(0, Math.floor((now - Date.parse(newest.publishedAt)) / 60_000))
+  const ageMinutes = Math.max(0, Math.floor((now - Date.parse(publishedAt)) / 60_000))
   return {
-    version: newest.version,
-    publishedAt: newest.publishedAt,
+    version,
+    publishedAt,
     ageMinutes,
     // Rounded UP: reporting "0m left" for something still being withheld would contradict
     // the hold it is attached to.
     eligibleInMinutes: Math.max(0, Math.ceil(minimumReleaseAgeMinutes - ageMinutes)),
-    count: withheld.length,
   }
+}
+
+/** What a user has to add, and where, to get `version` before the cooldown lets it through. */
+export function takeEarlyHint(
+  name: string,
+  version: string,
+  { key, file, takesVersions }: ReleaseAgeExcludeSetting
+): string {
+  return `add "${takesVersions ? `${name}@${version}` : name}" to ${key} in ${file}`
+}
+
+/**
+ * What a `minimumReleaseAgeExclude` list exempts of package `name`: every version (`'all'`), or
+ * only those in the semver ranges returned (none: an empty list). An entry is a name or glob, on
+ * its own or followed by versions, as pnpm, Yarn and Bun write them: `webpack@4.47.0 || 5.102.1`.
+ * `!name` takes a package back out, whatever else in the list matches it.
+ */
+export function releaseAgeExemption(name: string, entries: readonly string[]): 'all' | string[] {
+  const ranges: string[] = []
+  let all = false
+  for (const entry of entries) {
+    if (entry.startsWith('!')) {
+      if (isPackageIgnored(name, [entry.slice(1)])) return []
+      continue
+    }
+    // Past index 0, where an `@` only starts a scope.
+    const at = entry.lastIndexOf('@')
+    const [pattern, range] = at > 0 ? [entry.slice(0, at), entry.slice(at + 1)] : [entry, null]
+    if (!isPackageIgnored(name, [pattern])) continue
+    if (range === null) all = true
+    // `name@` lost its version. As a semver range, '' would be every version.
+    else if (range.trim() !== '') ranges.push(range)
+  }
+  return all ? 'all' : ranges
+}
+
+/** Publish times without the exempt versions: a version with no known time is never withheld. */
+function withoutExempt(
+  publishTimes: ParsedVersions['publishTimes'],
+  exemptRanges: readonly string[]
+): ParsedVersions['publishTimes'] {
+  if (!publishTimes || exemptRanges.length === 0) return publishTimes
+  return Object.fromEntries(
+    Object.entries(publishTimes).filter(
+      ([version]) => !exemptRanges.some((range) => semver.satisfies(version, range))
+    )
+  )
 }
 
 /** Inputs the cooldown needs about the dependency the packument is being resolved for. */
@@ -96,6 +156,10 @@ export interface CooldownContext {
   installed: semver.SemVer | null
   /** Raw specifier, used as the effective latest when nothing at all is old enough. */
   specifier: string
+  /** Semver ranges of versions exempt from the policy (see `releaseAgeExemption`). */
+  exemptRanges?: readonly string[]
+  /** Versions the config rules out (ignoreMajor), even where the range has them: not a hold. */
+  neverOffered?: (version: string) => boolean
   /** Injected for determinism in tests. */
   now?: number
 }
@@ -105,6 +169,8 @@ export interface CooldownDecision {
   data: ParsedVersions
   /** What to tell the user, or undefined when nothing reachable was withheld. */
   held?: CooldownHold
+  /** Every version `held` counts, the lowest first. */
+  heldUpgrades?: HeldVersion[]
   /** Versions withheld across BOTH channels — the gate's own count, for diagnostics. */
   withheldTotal: number
 }
@@ -134,11 +200,18 @@ export interface CooldownDecision {
  */
 export function applyReleaseAgeCooldown(
   parsed: ParsedVersions,
-  { minimumReleaseAgeMinutes, installed, specifier, now = Date.now() }: CooldownContext
+  {
+    minimumReleaseAgeMinutes,
+    installed,
+    specifier,
+    exemptRanges = [],
+    neverOffered = () => false,
+    now = Date.now(),
+  }: CooldownContext
 ): CooldownDecision {
   if (minimumReleaseAgeMinutes <= 0) return { data: parsed, withheldTotal: 0 }
 
-  const { publishTimes } = parsed
+  const publishTimes = withoutExempt(parsed.publishTimes, exemptRanges)
   const stable = partitionVersionsByReleaseAge(
     parsed.allVersions,
     publishTimes,
@@ -167,11 +240,21 @@ export function applyReleaseAgeCooldown(
       : (stable.eligible[0] ?? installedFallback)
   const latestUnchanged = effectiveLatest === parsed.latestVersion
 
+  // What the range column would offer now, and what it would offer without the cooldown.
+  const rangeTarget = (versions: string[], prereleases?: string[]) =>
+    findRangeTargetVersion(
+      specifier,
+      buildRangeCandidates(installed, versions, prereleases).filter((one) => !neverOffered(one))
+    )
+  const rangeOffer = rangeTarget(stable.eligible, prerelease?.eligible)
+  const rangeWithoutCooldown = rangeTarget(parsed.allVersions, parsed.prereleaseVersions)
+
   // Only channels this dependency can reach are REPORTED (gating above covers both), and
-  // only versions NEWER than what is already on offer. A fresh backport on an older line —
-  // 8.57.1 published today while the project is on ^9.11.0 — was withheld, but it was never
-  // going to be offered, and announcing it as held back raises a false alarm on a control
-  // whose whole value is that its alarms mean something.
+  // only versions that would be offered: newer than the latest on offer, or newer than what
+  // the declared range gets. A fresh backport on an older line — 8.57.1 published today while
+  // the project is on ^9.11.0 — was withheld, but it was never going to be offered, and
+  // announcing it as held back raises a false alarm on a control whose whole value is that its
+  // alarms mean something. For a project on ^8.57.0 the same release is its next upgrade.
   const reachable =
     (installed?.prerelease.length ?? 0) > 0
       ? [...stable.withheld, ...withheldPrerelease]
@@ -179,11 +262,14 @@ export function applyReleaseAgeCooldown(
   // An unparsable effective latest (a tag like `latest` as the fallback) gives nothing to
   // compare against, so nothing is filtered out rather than silently dropping every hold.
   const floor = semver.valid(effectiveLatest)
-  const reportable = (
-    floor === null
-      ? reachable.slice()
-      : reachable.filter((entry) => semver.gt(entry.version, floor))
-  ).sort((a, b) => semver.rcompare(a.version, b.version))
+  const reportable = reachable
+    .filter(({ version }) => {
+      if (rangeWithoutCooldown !== null && semver.lte(version, rangeWithoutCooldown)) {
+        return semver.gt(version, rangeOffer ?? (installed as semver.SemVer))
+      }
+      return (floor === null || semver.gt(version, floor)) && !neverOffered(version)
+    })
+    .sort((a, b) => semver.rcompare(a.version, b.version))
 
   return {
     data: {
@@ -195,6 +281,9 @@ export function applyReleaseAgeCooldown(
       enginesNode: latestUnchanged ? parsed.enginesNode : undefined,
     },
     held: buildCooldownHold(reportable, now, minimumReleaseAgeMinutes),
+    heldUpgrades: reportable
+      .map((entry) => describeHeldVersion(entry, now, minimumReleaseAgeMinutes))
+      .reverse(),
     withheldTotal,
   }
 }

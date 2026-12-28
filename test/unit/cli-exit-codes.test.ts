@@ -74,7 +74,9 @@ describe('CLI exit codes', () => {
   it('tells agents which report is theirs in --help', () => {
     expect(() => program.parse(['--help'], { from: 'user' })).toThrow('process.exit(0)')
     expect(out).toContain('AI agents: `inup --agent`')
-    expect(out).toContain('Exit codes: 0 done, 1 updates exist (with --check), 2 error.')
+    expect(out).toContain(
+      'Exit codes: 0 done, 1 updates exist or a security fix is held back (with --check), 2 error.'
+    )
   })
 
   it.each([

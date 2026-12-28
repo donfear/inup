@@ -114,6 +114,14 @@ describe('NpmRegistryClient.fetchDownloadStats', () => {
     expect(headers.authorization).toBeUndefined()
   })
 
+  it('asks nobody when the npm config leaves the registry open', async () => {
+    client = new NpmRegistryClient(() => null)
+
+    expect(await client.fetchPackageManifest('@acme/secret', '1.0.0')).toBeNull()
+    expect(await client.fetchDownloadStats('@acme/secret')).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('returns null for unknown packages and network errors', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(null, false))
     expect(await client.fetchDownloadStats('demo')).toBeNull()
