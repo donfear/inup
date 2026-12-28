@@ -30,6 +30,7 @@ test/
 │   ├── apply-config-invariant.test.ts
 │   ├── held-vulnerability.test.ts     # what a cooldown leaves open, options to exit code
 │   ├── vulnerable-versions.test.ts    # the built CLI against a local registry
+│   ├── vulnerable-in-cooldown.test.ts # the same CLI: each vulnerable package in one place, with its reason
 │   ├── private-registry-names.test.ts     # which registry may learn which package name
 │   └── private-registry-names-cli.test.ts # the same table with the built CLI
 ├── e2e/                     # Real npm, pnpm, Yarn and Bun, on a build (`pnpm build` first); run in CI
