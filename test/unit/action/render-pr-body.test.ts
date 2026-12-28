@@ -867,3 +867,151 @@ describe('render-pr-body with a failed audit', () => {
     expect(body).not.toContain('[!WARNING]')
   })
 })
+
+describe('render-pr-body with vulnerabilities that no upgrade on offer fixes', () => {
+  const advisory = (ghsa: string, overrides = {}) => ({
+    id: 1,
+    title: `[merge](https://evil.example) ${ghsa}`,
+    severity: 'high',
+    url: `https://github.com/advisories/${ghsa}`,
+    vulnerableVersions: '<9.0.0',
+    fixedByRange: false,
+    fixedByLatest: false,
+    ...overrides,
+  })
+  const open = (name: string, reason: string, overrides: object = {}, vulnerability = {}) => ({
+    name,
+    current: '^1.0.0',
+    latest: '1.0.0',
+    type: 'dependencies',
+    packageJsonPath: '/repo/package.json',
+    reason,
+    vulnerability: {
+      count: 1,
+      highestSeverity: 'high',
+      fixedByRange: false,
+      fixedByLatest: false,
+      advisories: [advisory('GHSA-aaaa-bbbb-cccc')],
+      ...vulnerability,
+    },
+    ...overrides,
+  })
+  const report = (vulnerableWithoutUpdate: object[], more = {}) => ({
+    schemaVersion: 2,
+    summary: { ...baseSummary, total: 4, vulnerable: vulnerableWithoutUpdate.length },
+    outdated: [],
+    heldByCooldown: [],
+    vulnerableWithoutUpdate,
+    unaudited: [],
+    ignored: [],
+    ...more,
+  })
+  const SECTION = '### 🔓 Known vulnerabilities without an upgrade'
+
+  it('names them, with what keeps the fix away, and is never "up to date"', async () => {
+    const body = await renderPrBody(
+      report([
+        open('request', 'noFix'),
+        open('request', 'noFix', { packageJsonPath: '/repo/app/package.json' }),
+        open('capped', 'ignoreMajor', { latest: '2.0.0' }),
+        open('worse', 'noFix', { latest: '2.0.0', heldByCooldown: { version: '1.0.1' } }),
+        open('lost', 'notChecked'),
+      ])
+    )
+    expect(body).not.toContain('up to date')
+    expect(body).toContain(
+      '0 with known vulnerabilities). **4** more with a known vulnerability, but no upgrade.'
+    )
+    expect(body).toContain(SECTION)
+    const row = (name: string, why: string) =>
+      `| \`${name}\` | ^1.0.0 | 1 advisory(ies), highest 🔴 high: [GHSA-aaaa-bbbb-cccc](https://github.com/advisories/GHSA-aaaa-bbbb-cccc) | ${why} |`
+    expect(body.split(row('request', 'no version fixes it'))).toHaveLength(2)
+    expect(body).toContain(row('capped', '2.0.0 fixes it, `ignoreMajor` holds it back'))
+    expect(body).toContain(row('worse', 'no version fixes it'))
+    expect(body).toContain(row('lost', 'not checked whether a version fixes it'))
+  })
+
+  it('links only to advisories, and shows nothing else the registry wrote', async () => {
+    const advisories = [
+      advisory('GHSA-aaaa-bbbb-cccc'),
+      advisory('GHSA-dddd-eeee-ffff', { url: 'https://evil.example/GHSA-dddd-eeee-ffff' }),
+      advisory('x', { url: 'https://github.com/advisories/x) [y](https://evil.example' }),
+    ]
+    const body = await renderPrBody(
+      report([open('request', 'noFix', {}, { count: 3, advisories })])
+    )
+    expect(body).toContain('3 advisory(ies), highest 🔴 high: [GHSA-aaaa-bbbb-cccc](https://')
+    expect(body).not.toContain('evil.example')
+
+    const without = await renderPrBody(report([open('request', 'noFix', {}, { advisories: [] })]))
+    expect(without).toContain('| 1 advisory(ies), highest 🔴 high | no version fixes it |')
+  })
+
+  it('has them next to the upgrades', async () => {
+    const outdated = [
+      {
+        name: 'zod',
+        current: '^1.0.0',
+        range: '1.1.0',
+        latest: '1.1.0',
+        type: 'dependencies',
+        packageJsonPath: '/repo/package.json',
+        hasMajorUpdate: false,
+      },
+    ]
+    const summary = { ...baseSummary, total: 2, outdated: 1, vulnerable: 1 }
+    const body = await renderPrBody(report([open('request', 'noFix')], { outdated, summary }))
+    expect(body).toContain(' **1** more with a known vulnerability, but no upgrade.')
+    expect(body.indexOf(SECTION)).toBeGreaterThan(body.indexOf('### Updates'))
+  })
+
+  it('leaves a fix that the cooldown holds back to the warning about it', async () => {
+    const heldFix = { version: '1.0.1', clears: 1, ageMinutes: 60, eligibleInMinutes: 60 }
+    const { vulnerability } = open('waiting', 'heldByCooldown', {}, { heldFix })
+    const held = {
+      name: 'waiting',
+      current: '^1.0.0',
+      version: '1.0.1',
+      ageMinutes: 60,
+      eligibleInMinutes: 60,
+      count: 1,
+      vulnerability,
+    }
+    const body = await renderPrBody(
+      report([open('waiting', 'heldByCooldown', {}, { heldFix })], { heldByCooldown: [held] })
+    )
+    expect(body).toContain('holds back the fix for a known vulnerability')
+    expect(body).toContain(' **1** more with a known vulnerability, but no upgrade.')
+    expect(body).not.toContain(SECTION)
+  })
+
+  it('does not say that an upgrade fixes nothing when nobody was asked', async () => {
+    const vulnerability = {
+      count: 1,
+      highestSeverity: 'high',
+      fixedByRange: false,
+      fixedByLatest: false,
+      fixUnknown: true,
+      advisories: [advisory('GHSA-aaaa-bbbb-cccc')],
+    }
+    const { vulnVerdict } = await import(actionModuleUrl)
+    expect(vulnVerdict(vulnerability)).toBe('⚪ not checked whether an upgrade fixes it')
+    const entry = { ...open('zod', ''), range: '1.1.0', latest: '1.1.0', vulnerability }
+    const body = await renderPrBody(report([], { outdated: [entry] }))
+    expect(body).toContain(' — not checked whether an upgrade clears it\n')
+    expect(body).not.toContain('not cleared by upgrade')
+    expect(body).not.toContain('not fixed by any upgrade')
+  })
+
+  it('names packages that were not audited when there is nothing to upgrade', async () => {
+    const unaudited = [
+      { registry: 'https://npm.acme.dev', reason: 'HTTP 503', packages: ['@acme/x', '@acme/y'] },
+      { registry: null, reason: 'no registry', packages: ['@acme/x'] },
+    ]
+    const body = await renderPrBody(report([], { unaudited }))
+    expect(body).toContain('**2** package(s) could not be checked for known vulnerabilities')
+    expect(body).toContain('`@acme/x`, `@acme/y`.')
+    expect(body).not.toContain('Everything is up to date')
+    expect(body).toContain('No upgrades were found.')
+  })
+})

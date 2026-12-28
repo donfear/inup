@@ -74,7 +74,7 @@ outputs:
     description: 'Number of outdated packages found.'
     value: ${{ steps.inup.outputs.outdated }}
   vulnerable:
-    description: 'Number of packages with known vulnerabilities that are outdated or held back by the release-age cooldown. Empty when none of them could be checked.'
+    description: 'Number of dependencies with a known vulnerability, with an upgrade or without one. Empty when none of them could be checked.'
     value: ${{ steps.inup.outputs.vulnerable }}
   pull-request-number:
     description: 'The number of the created/updated PR (empty if no changes).'

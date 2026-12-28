@@ -25,6 +25,7 @@ export function vulnVerdict(vuln) {
   if (vuln.fixedByRange) return `🟢 fixed by in-range bump`
   const held = vuln.heldFix ? `, ${vuln.heldFix.version} has a fix but is held by the cooldown` : ''
   if (vuln.fixedByLatest) return `🟠 fixed only by major (latest)${held}`
+  if (vuln.fixUnknown) return `⚪ not checked whether an upgrade fixes it${held}`
   return `🔴 not fixed by any upgrade${held}`
 }
 
@@ -170,8 +171,11 @@ export function cooldownWarningSection(report) {
  * reviewer has to be told which of the two it is.
  */
 export function auditWarningSection(report) {
+  // Older versions of inup, which `inup-version` can ask for, only mark the entries.
   const entries = [...report.outdated, ...(report.heldByCooldown ?? [])]
-  const names = [...new Set(entries.filter((e) => e.auditFailed).map((e) => e.name))]
+  const marked = entries.filter((e) => e.auditFailed).map((e) => e.name)
+  const listed = (report.unaudited ?? []).flatMap(({ packages }) => packages)
+  const names = [...new Set([...marked, ...listed])]
   if (names.length === 0) return []
   const shown = names
     .slice(0, 5)
@@ -182,6 +186,47 @@ export function auditWarningSection(report) {
     `> [!WARNING]`,
     `> **${names.length}** package(s) could not be checked for known vulnerabilities, because the request to their registry failed: ${shown}${more}.`,
     `> They may have some. The log of the workflow run has the reason.`,
+    '',
+  ]
+}
+
+/** The vulnerable packages without an upgrade, once for each range that is declared. */
+function vulnerableWithoutUpgrade(report) {
+  const entries = report.vulnerableWithoutUpdate ?? []
+  return [...new Map(entries.map((e) => [`${e.name}@${e.current}`, e])).values()]
+}
+
+/** Links to the advisories. An address that is not GitHub's could be anything, and is left out. */
+function advisoryLinks({ advisories }) {
+  const links = advisories.flatMap(({ url }) => {
+    const id = /^https:\/\/github\.com\/advisories\/(GHSA-[\w-]+)$/.exec(url)?.[1]
+    return id ? [`[${id}](${url})`] : []
+  })
+  return links.length > 0 ? `: ${links.join(', ')}` : ''
+}
+
+/**
+ * Known vulnerabilities that stay, because there is nothing to upgrade to. A fix that waits for the
+ * cooldown is in the warning at the top.
+ */
+export function unfixedSection(report) {
+  const open = vulnerableWithoutUpgrade(report).filter((e) => !e.vulnerability.heldFix)
+  if (open.length === 0) return []
+  const why = {
+    ignoreMajor: (e) => `${escapeCell(e.latest)} fixes it, \`ignoreMajor\` holds it back`,
+    notChecked: () => 'not checked whether a version fixes it',
+  }
+  return [
+    '### 🔓 Known vulnerabilities without an upgrade',
+    '',
+    '| Package | Current | Vulnerability | Why |',
+    '|---|---|---|---|',
+    ...open.map((e) => {
+      const { count, highestSeverity } = e.vulnerability
+      const found = `${count} advisory(ies), highest ${severityBadge(highestSeverity)}${advisoryLinks(e.vulnerability)}`
+      const reason = why[e.reason]?.(e) ?? 'no version fixes it'
+      return `| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${found} | ${reason} |`
+    }),
     '',
   ]
 }
@@ -308,27 +353,35 @@ export function render(report) {
     summary.vulnerable === null
       ? 'not checked for known vulnerabilities'
       : `${outdated.filter((e) => e.vulnerability).length} with known vulnerabilities`
+  const withoutUpgrade = vulnerableWithoutUpgrade(report).length
+  const openNote =
+    withoutUpgrade > 0
+      ? ` **${withoutUpgrade}** more with a known vulnerability, but no upgrade.`
+      : ''
   const uniqueNote =
     outdated.length !== summary.outdated ? ` (${summary.outdated} across workspaces)` : ''
   lines.push(
     `Scanned **${summary.total}** packages — **${outdated.length}** unique upgrade(s)${uniqueNote} ` +
-      `(${majorOnly.length} with a major available, ${vulnerableNote}).`
+      `(${majorOnly.length} with a major available, ${vulnerableNote}).${openNote}`
   )
   lines.push('')
 
   lines.push(...cooldownWarningSection(report))
   lines.push(...heldFixSection(report))
-  lines.push(...auditWarningSection(report))
+  const notAudited = auditWarningSection(report)
+  lines.push(...notAudited)
 
   if (outdated.length === 0) {
     const held = heldSection(report)
-    if (held.length === 0) {
+    if (held.length > 0) {
+      lines.push('No upgrades were applied, but the cooldown is holding versions back.')
+    } else if (withoutUpgrade > 0 || notAudited.length > 0) {
+      lines.push('No upgrades were found.')
+    } else {
       lines.push('Everything is up to date. 🎉')
-      return lines.join('\n')
     }
-    lines.push('No upgrades were applied, but the cooldown is holding versions back.')
-    lines.push('')
-    lines.push(...held)
+    const rest = [...unfixedSection(report), ...held]
+    if (rest.length > 0) lines.push('', ...rest)
     return lines.join('\n')
   }
 
@@ -381,7 +434,9 @@ export function render(report) {
           ? 'cleared by in-range bump'
           : adv.fixedByLatest
             ? 'cleared only by major'
-            : 'not cleared by upgrade'
+            : v.fixUnknown
+              ? 'not checked whether an upgrade clears it'
+              : 'not cleared by upgrade'
         lines.push(
           `  - [${escapeCell(adv.title)}](${adv.url}) (${severityBadge(adv.severity)}, affects \`${escapeCell(adv.vulnerableVersions)}\`) — ${fix}`
         )
@@ -389,6 +444,8 @@ export function render(report) {
     }
     lines.push('')
   }
+
+  lines.push(...unfixedSection(report))
 
   // ---- Skipped majors ----
   if (majorOnly.length > 0) {
