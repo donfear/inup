@@ -194,6 +194,8 @@ describe('render-pr-body action helper', () => {
           type: 'dependencies',
           packageJsonPath: '/repo/package.json',
           hasMajorUpdate: false,
+          installed: '1.0.1',
+          advisoriesByVersion: { '1.0.1': [] },
           vulnerability: {
             count: 1,
             highestSeverity: 'critical',
@@ -321,7 +323,7 @@ describe('render-pr-body action helper', () => {
     })
 
     expect(body).toContain(
-      '| `pkg\\|name` | `^1.0.0` | `1.0.1` | `1.0.1` | dependencies | ✅ `^1.0.1` | — | 🟢 fixed in this PR |'
+      '| `pkg\\|name` | `^1.0.0` | `1.0.1` | `1.0.1` | dependencies | ✅ `^1.0.1` | — | 🟡 declared version raised to one without it, installed version not checked |'
     )
     // Outside of a table the backslash would be shown.
     expect(body).toContain('  - `bad | title` (`https://example.com/pipe`, 🟠 moderate, ')
@@ -936,7 +938,7 @@ describe('render-pr-body with a failed audit', () => {
       schemaVersion: 2,
       summary: { ...baseSummary, total: 4, outdated: 4, vulnerable: 1, auditFailed: 1 },
       outdated: [
-        entry('axios', { vulnerability }),
+        entry('axios', { vulnerability, installed: '1.1.0', advisoriesByVersion: { '1.1.0': [] } }),
         entry('left-pad'),
         entry('@acme/x', { auditFailed: true }),
         entry('@acme/x', { auditFailed: true, packageJsonPath: '/repo/app/package.json' }),

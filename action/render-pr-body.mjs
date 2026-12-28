@@ -259,26 +259,32 @@ function placeOf({ entries }) {
 
 /** From the best to the worst. */
 const FIXED = 0
-const IN_RANGE = 1
-const BEYOND = 2
-const UNKNOWN = 3
-const OPEN = 4
+const RAISED = 1
+const IN_RANGE = 2
+const BEYOND = 3
+const UNKNOWN = 4
+const OPEN = 5
+const STUCK = 6
+
+const NOT_CONFIRMED = md`declared version raised to one without it, installed version not checked`
 
 /**
  * What this pull request does about a vulnerability of an entry, or else an upgrade on offer. `gone`
  * tells it from the advisories of a version, and `fixedBy` has what the report says of the offers.
+ *
+ * Only the installed version can say that it is fixed: `overrides`, `resolutions` and a lockfile can
+ * keep another one than package.json asks for.
  */
 function outcomeOf(entry, { fixedByRange, fixedByLatest }, gone) {
   const { written, installed, range, advisoriesByVersion: known } = entry
   if (written !== undefined) {
     const version = bareVersion(written)
-    // After an upgrade the lockfile can still hold a newer version than the one that is written.
-    const isFixed = known
-      ? [version, installed ?? version].every((one) => known[one] && gone(known[one]))
-      : version === range
-        ? fixedByRange
-        : fixedByLatest
-    if (isFixed) return FIXED
+    const isWithout = (one) => known[one] !== undefined && gone(known[one])
+    const offered = version === range ? fixedByRange : fixedByLatest
+    if (known ? isWithout(version) : offered) {
+      if (known?.[installed] === undefined) return RAISED
+      return isWithout(installed) ? FIXED : STUCK
+    }
   }
   if (fixedByRange) return IN_RANGE
   if (fixedByLatest) return BEYOND
@@ -299,11 +305,13 @@ const major = ({ current, latest }) => (isBreaking(current, latest) ? md` (major
 
 /** Whether an entry's vulnerability is gone with this pull request, and if not, what would do it. */
 function verdict(entry) {
-  const { range, latest, vulnerability } = entry
+  const { range, latest, installed, vulnerability } = entry
   const isIgnored = entry.majorIgnored || entry.reason === 'ignoreMajor'
   const { heldFix, ignoredFix, count } = vulnerability
   const outcome = packageOutcome(entry)
   if (outcome === FIXED) return md`🟢 fixed in this PR`
+  if (outcome === RAISED) return md`🟡 ${NOT_CONFIRMED}`
+  if (outcome === STUCK) return md`🔴 not fixed, the installed ${installed} has it`
   if (outcome === IN_RANGE) return md`🟠 ${range} would fix it`
   const found = {
     [BEYOND]: md`🟠 only ${latest} would fix it${major(entry)}${isIgnored ? md`, but \`ignoreMajor\` holds it back` : NOTHING}`,
@@ -584,6 +592,8 @@ function securitySection(outdated, limit) {
 function advisoryVerdict({ outcome, entry }) {
   return {
     [FIXED]: md`cleared in this PR`,
+    [RAISED]: NOT_CONFIRMED,
+    [STUCK]: md`not cleared, the installed ${entry.installed} has it`,
     [IN_RANGE]: md`${entry.range} would clear it`,
     [BEYOND]: md`only ${entry.latest} would clear it${major(entry)}`,
     [UNKNOWN]: md`not checked whether an upgrade clears it`,

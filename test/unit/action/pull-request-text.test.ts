@@ -257,6 +257,7 @@ describe('entries that say the same are one row, and none speaks for the others'
         ...(rarely(1) ? { auditFailed: true } : {}),
         ...(advisories.length > 0 ? { vulnerability: vulnerability(advisories) } : {}),
         ...(rarely(1) ? {} : { advisoriesByVersion: known }),
+        installed: pick([undefined, '1.3.0', range, latest]),
       })
     })
     return JSON.parse(JSON.stringify(reportOf(outdated))) as HeadlessReport
@@ -280,7 +281,9 @@ describe('entries that say the same are one row, and none speaks for the others'
       for (const one of report.outdated) {
         const why = `seed ${seed}: ${JSON.stringify(one)}`
         const written = one.applied && `\`${one.applied}\``
-        const known = one.advisoriesByVersion?.[String(one.applied).slice(1)]
+        const isFixed = [String(one.applied).slice(1), String(one.installed)].every(
+          (version) => one.advisoriesByVersion?.[version]?.length === 0
+        )
         // Two that differ in what the table doesn't show, such as a patch, are two rows that look alike.
         const isShown = ([name, current, , latest, type, applied, , security]: string[]) =>
           name === `\`${one.name}\`` &&
@@ -292,7 +295,7 @@ describe('entries that say the same are one row, and none speaks for the others'
           (!one.auditFailed || security.includes('not checked')) &&
           (!one.vulnerability || security !== '—') &&
           // Green only when it is true for each of them.
-          !(one.vulnerability && known && known.length > 0 && security.includes('🟢'))
+          !(one.vulnerability && !isFixed && security.includes('🟢'))
         expect(rows.some(isShown), why).toBe(true)
         if (one.applied) {
           const lines = applied.filter((line) => line.startsWith(`${one.name} `))
@@ -312,7 +315,8 @@ describe('entries that say the same are one row, and none speaks for the others'
   })
 
   it('shows the worst of what happens to them', () => {
-    const fixed = { advisoriesByVersion: { '1.5.0': [] }, applied: '^1.5.0' }
+    const clean = { advisoriesByVersion: { '1.5.0': [] }, applied: '^1.5.0' }
+    const fixed = { ...clean, installed: '1.5.0' }
     const open = vulnerability([advisory(2, { fixedByRange: false, fixedByLatest: false })])
     // The lockfile of one of them still has a newer version than the one that was written.
     const kept = {
@@ -327,20 +331,34 @@ describe('entries that say the same are one row, and none speaks for the others'
     ])
     const body = render(report)
     expect(cellsIn(body, 'Updates').map((cells) => cells.at(-1))).toEqual([
-      '🔴 not fixed by any upgrade, `^1.3.0` not checked',
+      '🔴 not fixed, the installed `1.6.0` has it, `^1.3.0` not checked',
     ])
     expect(countsIn(body)).toMatchObject({ 'with a known vulnerability': 2, 'fixed in this PR': 1 })
     expect(sectionIn(body, '🔒 Security')).toEqual([
       expect.stringMatching(/^- `a` `\^1\.0\.0`, `\^1\.2\.0` — 2 advisory\(ies\), .*🔴 not fixed/),
       expect.stringMatching(/^ {2}- `Hole 1` .+ — cleared in this PR$/),
-      expect.stringMatching(/^ {2}- `Hole 2` .+ — not cleared by any upgrade$/),
+      expect.stringMatching(/^ {2}- `Hole 2` .+ — not cleared, the installed `1\.6\.0` has it$/),
     ])
+  })
+
+  it('calls nothing fixed that it cannot tell', () => {
+    const fixed = { applied: '^1.5.0', vulnerability: vulnerability([advisory(1)]) }
+    const verdictOn = (more: object) =>
+      cellsIn(render(reportOf([entry({ ...fixed, ...more })])), 'Updates')[0].at(-1)
+    const raised = '🟡 declared version raised to one without it, installed version not checked'
+    const known = { '1.5.0': [], '1.6.0': [] }
+    expect(verdictOn({ advisoriesByVersion: known, installed: '1.6.0' })).toBe(
+      '🟢 fixed in this PR'
+    )
+    expect(verdictOn({ advisoriesByVersion: known })).toBe(raised)
+    // Installed, but the registry said nothing about that version.
+    expect(verdictOn({ advisoriesByVersion: known, installed: '1.7.0' })).toBe(raised)
   })
 
   it('says of a held version what became of the same declaration', () => {
     const found = vulnerability([advisory(1)])
     const written = entry({
-      applied: '^1.5.0',
+      ...{ applied: '^1.5.0', installed: '1.5.0' },
       vulnerability: found,
       advisoriesByVersion: { '1.5.0': [] },
     })
@@ -359,6 +377,27 @@ describe('entries that say the same are one row, and none speaks for the others'
       ['`a`', '`1.6.0`', '1h ago', '1h', '3', '🟢 fixed in this PR'],
     ])
   })
+})
+
+it('counts the vulnerabilities that a held fix is for where there are most of them', () => {
+  const heldFix = {
+    version: '1.6.0',
+    ageMinutes: 60,
+    eligibleInMinutes: 60,
+    takeEarly: 'x',
+    adds: 0,
+  }
+  const held = [1, 2, 1].map((count, i) => ({
+    ...{ name: 'a', current: `^1.0.${i}`, type: 'dependencies', version: '1.6.0', count: 1 },
+    ...{ packageJsonPath: `/repo/${i}/package.json`, ageMinutes: 60, eligibleInMinutes: 60 },
+    vulnerability: vulnerability(
+      Array.from({ length: count }, (_, id) => advisory(id)),
+      { heldFix: { ...heldFix, clears: count } }
+    ),
+  }))
+  expect(render(reportOf([], { heldByCooldown: held }))).toContain(
+    '> - `a` `^1.0.0`, `^1.0.1`, `^1.0.2` → **`1.6.0`** — 2 advisory(ies), highest 🔴 high, '
+  )
 })
 
 describe('with a version of inup that does not say what it wrote', () => {
@@ -403,7 +442,9 @@ describe('with a version of inup that does not say what it wrote', () => {
     const [both] = outdated
     const report = oldReportOf([{ ...both, vulnerability: found }])
     expect(render(report)).toContain('| 🟠 only `2.0.0` would fix it (major) |')
-    expect(render(report, { target: 'latest' })).toContain('| 🟢 fixed in this PR |')
+    expect(render(report, { target: 'latest' })).toContain(
+      '| 🟡 declared version raised to one without it, installed version not checked |'
+    )
   })
 })
 

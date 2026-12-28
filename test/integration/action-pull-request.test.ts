@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { HeadlessReport } from '../../src/features/headless'
-import type { Hole } from '../helpers/advisory-endpoint'
+import type { AdvisoryEndpointOptions, Hole } from '../helpers/advisory-endpoint'
 import { MARK } from '../helpers/agent-report'
 import { type CliProject, createCliProject, type RegistryPackage } from '../helpers/cli-project'
 import {
@@ -27,7 +27,7 @@ const MANY = Array.from({ length: 700 }, (_, i) => `many-package-${String(i).pad
 const PACKAGES: Record<string, RegistryPackage> = {
   all: { '2.0.0': {}, '1.1.0': {}, '1.0.1': {}, '1.0.0': {} },
   major: { '2.0.0': {}, '1.0.0': {} },
-  tilde: { '1.9.0': {}, '1.2.9': {}, '1.2.3': {} },
+  tilde: { '1.9.0': {}, '1.2.9': {}, '1.2.3': {}, '0.9.0': {} },
   below: { '0.3.0': {}, '0.2.5': {}, '0.2.3': {} },
   left: { '2.0.0': {}, '1.3.0': {}, '1.2.0': {}, '1.0.0': {} },
   stuck: { '1.0.0': {} },
@@ -82,11 +82,15 @@ describe('the pull request of the GitHub Action', () => {
   /** The run of the Action, and the checks that hold for every pull request. */
   const upgrade = async (
     files: Record<string, unknown>,
-    { target = 'minor', flags = [] as string[] } = {}
+    {
+      target = 'minor',
+      flags = [],
+      ...endpoint
+    }: AdvisoryEndpointOptions & { target?: string; flags?: string[] } = {}
   ) => {
     project.reset(files)
     const args = ['--apply', '--target', target, '--json', ...flags]
-    const { stdout, stderr, exitCode } = await project.inup(args)
+    const { stdout, stderr, exitCode } = await project.inup(args, endpoint)
     expect(exitCode, stderr).toBe(0)
     const report = JSON.parse(stdout) as HeadlessReport
     const body = render(report, target)
@@ -215,6 +219,13 @@ describe('the pull request of the GitHub Action', () => {
           '- `all` `^1.0.0`, `>=1.1.0` → `^2.0.0`, `>=2.0.0` (dependencies) — ⚠️ **major**',
           '- `below` `^0.2.3` → `^0.3.0` (dependencies) — ⚠️ **major**',
         ])
+
+        const one = await upgrade(workspace({ a: { tilde: '~1.2.3' }, b: { tilde: '^0.9.0' } }), {
+          target: 'latest',
+        })
+        expect(sectionIn(one.body, '✅ Applied in this PR')).toEqual([
+          '- `tilde` `^0.9.0`, `~1.2.3` → `^1.9.0`, `~1.9.0` (dependencies) — ⚠️ **major** for `^0.9.0`',
+        ])
       },
       SLOW
     )
@@ -243,6 +254,86 @@ describe('the pull request of the GitHub Action', () => {
     },
     SLOW
   )
+
+  describe('calls a vulnerability fixed only when the installed version is without it', () => {
+    const OVERRIDES = (version: string) =>
+      workspace({ m: { half: '^1.0.0' } }, { overrides: { half: version } })
+    const verdictsIn = (body: string) =>
+      sectionIn(body, '🔒 Security').map((line) => line.split(' — ').at(-1))
+
+    it.each([
+      ['1.0.0', ['1005', '1006', '1007']],
+      ['1.1.0', ['1007']],
+    ])(
+      'not when overrides keep %s, and says so',
+      async (version, open) => {
+        const { body, report } = await upgrade(OVERRIDES(version), { target: 'latest' })
+        expect(appliedIn(body)).toEqual(['half ^1.0.0 → ^2.0.0'])
+        expect(report.outdated).toMatchObject([{ applied: '^2.0.0', installed: version }])
+        expect(sectionIn(body, 'Updates').at(-1)).toMatch(
+          new RegExp(`\\| 🔴 not fixed, the installed \`${version}\` has it \\|$`)
+        )
+        expect(verdictsIn(body)).toEqual([
+          `🔴 not fixed, the installed \`${version}\` has it`,
+          ...['1005', '1006', '1007'].map((id) =>
+            open.includes(id)
+              ? `not cleared, the installed \`${version}\` has it`
+              : 'cleared in this PR'
+          ),
+        ])
+        expect(countsIn(body)).not.toHaveProperty('fixed in this PR')
+      },
+      SLOW
+    )
+
+    it(
+      "not when yarn.lock says that Plug'n'Play has another version",
+      async () => {
+        const { body, report } = await upgrade(
+          {
+            ...workspace({ m: { half: '^1.0.0' } }, { resolutions: { half: '1.0.0' } }),
+            'npm-locked.json': { half: null },
+            '.pnp.cjs': '',
+            'yarn.lock':
+              '"half@npm:1.0.0":\n  version: 1.0.0\n  resolution: "half@npm:1.0.0"\n\n' +
+              '"m@workspace:packages/m":\n  dependencies:\n    half: "npm:^2.0.0"\n',
+          },
+          { target: 'latest', flags: ['--package-manager', 'npm'] }
+        )
+        expect(report.outdated).toMatchObject([{ applied: '^2.0.0', installed: '1.0.0' }])
+        expect(verdictsIn(body)[0]).toBe('🔴 not fixed, the installed `1.0.0` has it')
+      },
+      SLOW
+    )
+
+    it(
+      'not when nothing says which version is installed',
+      async () => {
+        const files = { ...OVERRIDES('1.0.0'), 'npm-locked.json': { half: null } }
+        const { body, report } = await upgrade(files, { target: 'latest' })
+        expect(report.outdated[0]).not.toHaveProperty('installed')
+        const raised = 'declared version raised to one without it, installed version not checked'
+        expect(sectionIn(body, 'Updates').at(-1)).toContain(`| 🟡 ${raised} |`)
+        expect(verdictsIn(body)).toEqual([`🟡 ${raised}`, raised, raised, raised])
+        expect(countsIn(body)).not.toHaveProperty('fixed in this PR')
+      },
+      SLOW
+    )
+
+    it(
+      'not when the registry did not answer about the version that was written',
+      async () => {
+        const { body, report } = await upgrade(
+          { 'package.json': { name: 'app', dependencies: { half: '^1.0.0' } } },
+          { target: 'latest', status: (request) => (request === 0 ? 200 : 503) }
+        )
+        expect(report.outdated[0].advisoriesByVersion?.['2.0.0']).toBeUndefined()
+        expect(verdictsIn(body)[0]).toBe('⚪ not checked whether an upgrade fixes it')
+        expect(countsIn(body)).not.toHaveProperty('fixed in this PR')
+      },
+      SLOW
+    )
+  })
 
   it(
     'counts a vulnerable package that has no upgrade, or whose fix is held back',
