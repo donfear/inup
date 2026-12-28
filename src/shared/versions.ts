@@ -135,6 +135,15 @@ export function parseCurrentVersion(specifier: string): semver.SemVer | null {
 }
 
 /**
+ * `range` on one line, or undefined when it isn't one. Ranges come from strangers, and semver's loose
+ * reading drops every word it doesn't know: a whole paragraph after `>=18` would pass for a range.
+ */
+export function cleanRange(range: string): string | undefined {
+  const line = range.replace(/\s+/g, ' ').trim()
+  return line !== '' && semver.validRange(line) !== null ? line : undefined
+}
+
+/**
  * Build the pool of upgrade candidates for one dependency.
  * Stable current version: the stable list, untouched — prereleases stay invisible.
  * Prerelease current version: stable list plus prereleases sharing the current

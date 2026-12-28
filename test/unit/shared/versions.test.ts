@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyVersionPrefix,
   buildRangeCandidates,
+  cleanRange,
   findHighestPatchVersion,
   findRangeTargetVersion,
   highestOverallVersion,
@@ -692,6 +693,16 @@ describe('version identity helpers', () => {
 
   it('toComparableVersion returns null for garbage', () => {
     expect(toComparableVersion('workspace:*')).toBeNull()
+  })
+})
+
+describe('cleanRange()', () => {
+  it('gives a range back on one line, and nothing else', () => {
+    expect(cleanRange(' >=18\n  ||  ^16.4.0 ')).toBe('>=18 || ^16.4.0')
+    expect(cleanRange('<1.2.0')).toBe('<1.2.0')
+    for (const text of ['', ' ', 'node >=18', '>=18 # run x', '>=18 `x`', '>=18\u200b', 'latest']) {
+      expect(cleanRange(text), text).toBeUndefined()
+    }
   })
 })
 
