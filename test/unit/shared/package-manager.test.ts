@@ -357,6 +357,29 @@ describe('PackageManagerDetector', () => {
     })
   })
 
+  it('keeps its warnings to itself on request', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      // Stops at the .git, so the machine's own files can't answer.
+      mkdirSync(join(testDir, '.git'))
+      const said = (quiet?: boolean) => {
+        errorSpy.mockClear()
+        const { name } = PackageManagerDetector.resolve({ cwd: testDir }, { quiet })
+        return [name, errorSpy.mock.calls.length]
+      }
+      expect(said()).toEqual(['npm', 1])
+      expect(said(true)).toEqual(['npm', 0])
+
+      writeFileSync(join(testDir, 'yarn.lock'), '')
+      writeFileSync(join(testDir, 'package-lock.json'), '')
+      utimesSync(join(testDir, 'package-lock.json'), 1, 1)
+      expect(said()).toEqual(['yarn', 1])
+      expect(said(true)).toEqual(['yarn', 0])
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
   describe('detectQuietly', () => {
     it('answers like detect, without its warnings', () => {
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})

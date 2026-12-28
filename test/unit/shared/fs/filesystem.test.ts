@@ -551,6 +551,20 @@ describe('filesystem utils', () => {
         expect(await scan()).toEqual(['package.json', 'packages/a/package.json'])
       })
 
+      it('names a package that only links lead to by the first of them', async () => {
+        write('repo/build/generated/package.json')
+        // Found long after the other.
+        mkdirSync(join(repo, 'apps', 'web', 'src'), { recursive: true })
+        const target = join(repo, 'build', 'generated')
+        symlinkSync(target, join(repo, 'apps', 'web', 'src', 'z'), 'junction')
+        symlinkSync(target, join(repo, 'b'), 'junction')
+        expect(await scan()).toEqual([
+          'apps/web/src/z/package.json',
+          'package.json',
+          'packages/a/package.json',
+        ])
+      })
+
       // Windows lets only administrators link files.
       it.skipIf(process.platform === 'win32')('treats a linked package.json alike', async () => {
         for (const dir of ['copy', 'copy-2', 'theirs']) mkdirSync(join(repo, dir))
