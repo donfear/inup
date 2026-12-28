@@ -73,9 +73,10 @@ have to change and how, runs inup, and compares all of them, together with the i
 the report and a second run. It uses semver and none of inup's code. When the guide changes, change
 `upgradeOf` and its table in `test/unit/lab/upgrades.test.ts` too.
 
-`known.mts` lists the bugs it finds that nobody has fixed yet, one line each: the rule, what is special
-about the repository, and why it happens. They are counted; everything else makes the run fail. Whoever
-fixes one deletes its line, and the run says so when one never shows up any more.
+`known.mts` lists the bugs it finds that nobody has fixed yet: the rule, why it happens, and a small
+repository as an example. A failure that breaks the same rule on the same kind of repository is
+counted; everything else makes the run fail. The examples are upgraded every time, so whoever fixes a
+bug is told to delete its entry.
 
 ## Using it yourself
 

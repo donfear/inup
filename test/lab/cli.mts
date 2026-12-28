@@ -14,7 +14,7 @@ import { NETWORKS, type Network } from './registry.mts'
 import { type Result, SCENARIOS, type Scenario, SPEED_RUNS, speedRun } from './scenarios.mts'
 import { ask, open, type Reply, SERVES, serve } from './session.mts'
 import { noTerminal } from './terminal.mts'
-import { randomUpgrade, runUpgrade, traitsOf, type UpgradeCase } from './upgrades.mts'
+import { runUpgrade, type UpgradeCase } from './upgrades.mts'
 import { watch } from './watch.mts'
 
 const HELP = `Runs the built CLI in a real terminal, against a made-up project and registry.
@@ -275,25 +275,14 @@ async function upgrades(): Promise<number> {
       }
     }
   })
-  // The others may still be there: a few seeds don't have every kind of repository. So more of the
-  // right kind are tried.
-  const missing = KNOWN.filter((known) => !seen.has(known))
-  await inParallel(missing, count('jobs'), async (known) => {
-    const kind = seedsFrom(count('from') + seeds.length, 3000).filter((seed) => {
-      const traits = traitsOf(randomUpgrade(seed))
-      return known.traits.every((trait) => traits.includes(trait))
-    })
-    for (const seed of kind.slice(0, 100)) {
-      const findings = await runUpgrade(randomUpgrade(seed), cli)
-      if (findings.some(({ check }) => check === known.check)) return
-    }
-    seen.set(known, 0)
-  })
-  for (const [known, times] of seen) {
-    const what = `${known.check} with ${known.traits.join(', ')}: ${known.why}`
-    if (times > 0) console.log(`known, ${times} times: ${what}`)
-    else console.log(`gone, delete it from test/lab/known.mts: ${what}`)
+  for (const [{ check, traits, why }, times] of seen) {
+    console.log(`known, ${times} times: ${check} with ${traits.join(', ')}: ${why}`)
   }
+  await inParallel(KNOWN, count('jobs'), async ({ check, why, example }) => {
+    const findings = await runUpgrade(example, cli)
+    if (stopped || findings.some((finding) => finding.check === check)) return
+    console.log(`gone, delete it from test/lab/known.mts: ${check}: ${why}`)
+  })
   console.log(`${seeds.length} upgrades, ${failed} went wrong in a way that is not known`)
   return failed > 0 ? 1 : 0
 }

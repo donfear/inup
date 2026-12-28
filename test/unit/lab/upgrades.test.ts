@@ -220,10 +220,8 @@ describe('knownFailure', () => {
     expect(knownFailure('should-have-stayed', ['tabs'])).toBeUndefined()
   })
 
-  it('has only entries that random repositories can still show', () => {
-    const traits = Array.from({ length: 3000 }, (_, seed) => traitsOf(randomUpgrade(seed)))
-    const possible = (known: string[]) =>
-      traits.some((all) => known.every((trait) => all.includes(trait)))
-    expect(KNOWN.filter((known) => !possible(known.traits))).toEqual([])
+  it('has no entry that would explain too much', () => {
+    expect(KNOWN.filter(({ traits }) => traits.length === 0)).toEqual([])
+    for (const one of KNOWN) expect(knownFailure(one.check, one.traits)).toBe(one)
   })
 })
