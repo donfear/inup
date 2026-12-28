@@ -8,15 +8,29 @@ export function toComparableVersion(version: string): string | null {
   return coerced ? coerced.version : null
 }
 
+/** What the manifests of some versions say, once for all that say the same. */
+export interface VersionNote {
+  text: string
+  versions: string[]
+}
+
 export interface ParsedVersions {
   latestVersion: string
+  /** The stable versions, sorted descending. */
   allVersions: string[]
   // Prerelease versions (any tag: alpha/beta/rc/preview/…), sorted descending.
   // Optional so callers tolerate data from sources that never carried it
   // (hand-built fixtures, failed-fetch fallbacks).
   prereleaseVersions?: string[]
-  deprecated?: string // npm deprecation message for the latest version, if any
-  enginesNode?: string // declared engines.node range for the latest version, if any
+  /**
+   * The version the registry's `latest` tag is on: the one the author means for everybody. Absent
+   * when there is no such tag, or it names a version that isn't there.
+   */
+  latestTag?: string
+  /** npm deprecation messages, of all versions in the lists above. */
+  deprecations?: VersionNote[]
+  /** `engines.node` ranges of the stable versions, or of the prereleases when there are no others. */
+  engines?: VersionNote[]
   /**
    * ISO publish timestamp per version, from the packument's `time` field. Only present when the
    * FULL packument was fetched (the abbreviated install-v1 format has no `time`), i.e. when a
@@ -28,6 +42,7 @@ export interface ParsedVersions {
 
 export function parseVersions(raw: string): ParsedVersions {
   const data = JSON.parse(raw) as {
+    'dist-tags'?: { latest?: unknown } | null
     versions?: Record<string, unknown>
     time?: Record<string, string>
   }
@@ -73,15 +88,55 @@ export function parseVersions(raw: string): ParsedVersions {
     if (Object.keys(collected).length > 0) publishTimes = collected
   }
 
-  // Surface health signals for the latest version straight from the abbreviated
-  // packument we already fetched — no extra request. Both fields are optional.
-  const latestManifest = versions[latestVersion] as
-    | { deprecated?: unknown; engines?: unknown }
-    | undefined
-  const deprecated = normalizeDeprecatedMessage(latestManifest?.deprecated)
-  const enginesNode = extractEnginesNode(latestManifest?.engines)
+  // A tag may be left over from a version that was unpublished, or be anything at all on a registry
+  // that isn't npm's.
+  const tag = data['dist-tags']?.latest
+  const latestTag =
+    typeof tag === 'string' && Object.hasOwn(versions, tag) && semver.valid(tag) !== null
+      ? tag
+      : undefined
 
-  return { latestVersion, allVersions, prereleaseVersions, deprecated, enginesNode, publishTimes }
+  // Straight from the abbreviated packument, no extra request.
+  const manifest = (version: string) =>
+    versions[version] as { deprecated?: unknown; engines?: unknown } | null
+  const deprecations = collectNotes([...allVersions, ...prereleaseVersions], (version) =>
+    normalizeDeprecatedMessage(manifest(version)?.deprecated)
+  )
+  const engines = collectNotes(
+    allVersions.length > 0 ? allVersions : prereleaseVersions,
+    (version) => extractEnginesNode(manifest(version)?.engines)
+  )
+
+  return {
+    latestVersion,
+    allVersions,
+    prereleaseVersions,
+    latestTag,
+    deprecations,
+    engines,
+    publishTimes,
+  }
+}
+
+function collectNotes(
+  versions: string[],
+  textOf: (version: string) => string | undefined
+): VersionNote[] | undefined {
+  const byText = new Map<string, string[]>()
+  for (const version of versions) {
+    const text = textOf(version)
+    if (text === undefined) continue
+    const same = byText.get(text)
+    if (same) same.push(version)
+    else byText.set(text, [version])
+  }
+  if (byText.size === 0) return undefined
+  return Array.from(byText, ([text, noted]) => ({ text, versions: noted }))
+}
+
+/** What `notes` say about one version. */
+export function noteOn(notes: VersionNote[] | undefined, version: string): string | undefined {
+  return notes?.find((note) => note.versions.includes(version))?.text
 }
 
 // A packument can list thousands of versions, and `sort(semver.rcompare)` parses both sides of

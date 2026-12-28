@@ -102,17 +102,7 @@ describe('applyReleaseAgeCooldown', () => {
     expect(decision.data).toBe(data)
   })
 
-  it('drops the health signals when the cooldown moves the latest', () => {
-    // deprecated/enginesNode describe 1.2.0. Re-stamping them onto 1.1.0 would
-    // attribute a warning to a version it was never about.
-    const decision = run(parsed({ deprecated: 'use 2.x', enginesNode: '>=20' }))
-
-    expect(decision.data.latestVersion).toBe('1.1.0')
-    expect(decision.data.deprecated).toBeUndefined()
-    expect(decision.data.enginesNode).toBeUndefined()
-  })
-
-  it('keeps the health signals when only a version below the latest was withheld', () => {
+  it('keeps the latest, and what is said about it, when only a version below it was withheld', () => {
     const data = parsed({
       latestVersion: '2.0.0',
       allVersions: ['2.0.0', '1.0.5', '1.0.0'],
@@ -121,16 +111,14 @@ describe('applyReleaseAgeCooldown', () => {
         '1.0.5': minutesAgo(5), // a fresh backport, not the latest
         '1.0.0': minutesAgo(20_000),
       },
-      deprecated: 'really about 2.0.0',
-      enginesNode: '>=18',
+      deprecations: [{ text: 'use something else', versions: ['2.0.0'] }],
     })
 
     const decision = run(data)
 
     expect(decision.data.latestVersion).toBe('2.0.0')
     expect(decision.data.allVersions).toEqual(['2.0.0', '1.0.0'])
-    expect(decision.data.deprecated).toBe('really about 2.0.0')
-    expect(decision.data.enginesNode).toBe('>=18')
+    expect(decision.data.deprecations).toBe(data.deprecations)
   })
 
   it('falls back to the installed version when every release is too young', () => {

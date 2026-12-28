@@ -1153,6 +1153,17 @@ describe('HeadlessRunner.run', () => {
       logSpy.mockRestore()
     })
 
+    it('target=patch passes over a version that is not on offer', async () => {
+      const deprecated = { skippedVersions: ['0.27.2'], allVersions: ['0.27.2', '0.27.1'] }
+      mocks.scanResult.mockResolvedValue([{ ...OUTDATED, ...deprecated }])
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+      await new HeadlessRunner({ cwd: '/repo' }).run({ apply: true, target: 'patch' })
+
+      expect(mocks.upgradePackages.mock.calls[0][0]).toMatchObject([{ targetVersion: '^0.27.1' }])
+      logSpy.mockRestore()
+    })
+
     it('exits 2 when the install fails, so CI never goes green on a stale lockfile', async () => {
       mocks.upgradePackages.mockRejectedValueOnce(new Error('Run `npm install` in:\n  /repo'))
       const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as any)

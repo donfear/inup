@@ -505,6 +505,25 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       )
     })
 
+    it('names the version that inup does not offer, and why', () => {
+      const above = { version: '3.0.0', reason: 'aboveLatestTag' as const, latestTag: '1.0.0' }
+      const report = (range: string) => {
+        const stuck = upToDate('stuck', { notOffered: [above] })
+        return render([], {}, { all: [stuck], holes: new Map([[stuck, [advisory(1, range)]]]) })
+      }
+      const fixed = report('<3.0.0')
+      const title = 'Vulnerable: the fix is a version that inup does not offer'
+      expect(section(fixed, title)?.[0]).toBe(
+        "- stuck ^1.0.0: high, 1 advisory; 3.0.0 fixes it, but inup does not offer it, because it is above the registry's latest tag (1.0.0)"
+      )
+      expect(section(fixed, 'Next steps')).toEqual([
+        '- Where inup does not offer the version with the fix, tell the user which one it is and why. Whether to take it is for them to decide.',
+      ])
+      expect(section(report('>=0'), 'Vulnerable: no update fixes everything')?.[0]).toBe(
+        '- stuck ^1.0.0: high, 1 advisory; no version on offer fixes it'
+      )
+    })
+
     it('says that the vulnerable version is so new that it may be a bad release', () => {
       const age = { publishedAt: '2026-01-01T00:00:00.000Z', ageMinutes: 120 }
       const hold = { version: '1.0.1', ...age, eligibleInMinutes: 60 }
@@ -654,6 +673,20 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       'The registry returned no publish times, so nothing was held back.',
     ])
     expect(render([], {}, { cooldown })).not.toContain('Too new')
+  })
+
+  it('names the newer versions that inup does not offer, once each, with the author’s words', () => {
+    const gone = { version: '1.4.0', reason: 'deprecated' as const, deprecated: 'broken build' }
+    const beta = { version: '2.0.0-rc.1', reason: 'prerelease' as const }
+    const all = [
+      pkg('zod', { isOutdated: false, notOffered: [gone] }),
+      pkg('zod', { isOutdated: false, notOffered: [gone], packageJsonPath: '/repo/b' }),
+      pkg('only-beta', { isOutdated: false, notOffered: [beta] }),
+    ]
+    expect(section(render([], {}, { all }), 'Newer versions that inup does not offer')).toEqual([
+      '- zod 1.4.0: deprecated: `broken build`',
+      '- only-beta 2.0.0-rc.1: a prerelease',
+    ])
   })
 
   it('never lets something unchecked pass for up to date', () => {

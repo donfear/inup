@@ -1,6 +1,7 @@
 import * as semver from 'semver'
 import { formatAge } from '../../shared/duration'
 import { checkNodeEngineCompatibility } from '../../shared/engines'
+import { describeNotOffered } from '../../shared/offers'
 import { isPackageName } from '../../shared/package-names'
 import { shellArgument } from '../../shared/shell-argument'
 import { longestBacktickRun } from '../../shared/untrusted-text'
@@ -65,6 +66,7 @@ const OUTLOOKS = {
   beyond: 'only an update outside the declared range fixes it',
   breaking: 'only a breaking update fixes it',
   held: 'the fix is held back',
+  notOffered: 'the fix is a version that inup does not offer',
   none: 'no update fixes everything',
   unknown: 'whether an update fixes it was not checked',
 }
@@ -109,6 +111,7 @@ export function renderAgentReport(
     section('Breaking updates', rowLines(rest.filter((row) => !row.compatible && row.breaks))),
     section('Peer ranges, which inup never writes', rowLines(rows.filter((row) => row.peer))),
     section(...cooldownLines(report)),
+    section('Newer versions that inup does not offer', notOfferedLines(report)),
     section('Not checked', uncheckedLines(report, rows)),
     ...(report.changelogs ?? []).map(renderHistory),
   ]
@@ -147,8 +150,8 @@ function toRows(entries: Entry[]): Row[] {
     const breaks = beyond !== undefined && isBreakingUpgrade(declared, beyond)
     const holes = [declaredIsVulnerable, ...advisories.map(({ id }) => id)]
     const { reason, vulnerability, heldByCooldown, installedInCooldown } = entry
-    const { heldFix, ignoredFix } = vulnerability ?? {}
-    const fixes = [heldFix?.version, ignoredFix?.version]
+    const { heldFix, ignoredFix, notOfferedFix } = vulnerability ?? {}
+    const fixes = [heldFix?.version, ignoredFix?.version, notOfferedFix?.version]
     const held = [reason, ...fixes, reason && heldByCooldown?.version]
     const fresh = installedInCooldown?.publishedAt
     const key = [entry.name, peer, compatible, beyond, breaks, ...holes, ...held, fresh].join()
@@ -207,6 +210,7 @@ function outlookOf({ compatible, beyond, breaks, known, installed, entry }: Row)
   if (vulnerability?.heldFix || vulnerability?.ignoredFix || (majorIgnored && isFix(latest))) {
     return 'held'
   }
+  if (vulnerability?.notOfferedFix) return 'notOffered'
   const unknown = Object.values(targets).some((version) => version && !known.has(version))
   return unknown || entry.reason === 'notChecked' ? 'unknown' : 'none'
 }
@@ -232,8 +236,8 @@ function describe(row: Row, detailed: boolean): string[] {
 
   const facts = []
   const isVulnerable = advisories.length > 0
-  const { heldFix, ignoredFix } = entry.vulnerability ?? {}
-  const held = isVulnerable ? [heldFix?.version, ignoredFix?.version] : []
+  const { heldFix, ignoredFix, notOfferedFix } = entry.vulnerability ?? {}
+  const held = isVulnerable ? [heldFix, ignoredFix, notOfferedFix].map((fix) => fix?.version) : []
   if (isVulnerable) facts.push(vulnerabilityFact(advisories, detailed) + installedNote(row))
   for (const version of [compatible, beyond, ...held]) {
     const own = (version && row.known.get(version)) || []
@@ -299,7 +303,7 @@ function installedNote({ installed, known, declaredIsVulnerable }: Row): string 
 
 /** Why there is no update for a vulnerable package, as far as it isn't ignoreMajor, and what is left. */
 function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
-  const { reason, vulnerability, heldByCooldown, installedInCooldown } = entry
+  const { reason, vulnerability, heldByCooldown, installedInCooldown, notOffered } = entry
   const left = (minutes: number) => (minutes > 0 ? ` (${formatAge(minutes)} left)` : '')
   // Seen from where the package stands now, which after --apply is not what the entry counts.
   const does = (version: string) => {
@@ -312,6 +316,12 @@ function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
     const { version, eligibleInMinutes } = vulnerability.ignoredFix
     facts.push(
       `${does(version)}, but ignoreMajor in the config and the release-age cooldown hold it back${left(eligibleInMinutes)}`
+    )
+  }
+  if (vulnerability?.notOfferedFix) {
+    const { notOfferedFix } = vulnerability
+    facts.push(
+      `${does(notOfferedFix.version)}, but inup does not offer it, because it is ${describeNotOffered(notOfferedFix)}`
     )
   }
   if (vulnerability?.heldFix) {
@@ -331,10 +341,10 @@ function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
     facts.push(
       `${version} ${verdict} and is held back by the release-age cooldown${left(eligibleInMinutes)}`
     )
-  } else if (isNewest && !heldByCooldown && reason !== 'notChecked') {
+  } else if (isNewest && !heldByCooldown && !notOffered && reason !== 'notChecked') {
     facts.push('there is no newer version')
   } else if (reason === 'noFix' && !entry.majorIgnored) {
-    facts.push('no newer version fixes it')
+    facts.push(notOffered ? 'no version on offer fixes it' : 'no newer version fixes it')
   }
   if (installedInCooldown) {
     facts.push(
@@ -516,6 +526,11 @@ function nextSteps(
       "- Where a fix is held back, the project's own rules do that. Tell the user which version has it, and don't install it another way."
     )
   }
+  if (reported.has('notOffered')) {
+    steps.push(
+      '- Where inup does not offer the version with the fix, tell the user which one it is and why. Whether to take it is for them to decide.'
+    )
+  }
   if (reported.has('none')) {
     steps.push(
       '- Where no update fixes a vulnerability, read the advisory: it may not apply to how the package is used here. Replacing the package is for the user to decide.'
@@ -598,6 +613,15 @@ function cooldownLines({
       ])
   )
   return [title, [...held.values()]]
+}
+
+/** One line for each version, however many manifests declare the package. */
+function notOfferedLines({ notOffered }: HeadlessReport): string[] {
+  const lines = notOffered.map((one) => {
+    const message = one.deprecated ? `: ${one.deprecated}` : ''
+    return `- ${one.name} ${one.version}: ${describeNotOffered(one)}${message}`
+  })
+  return [...new Set(lines)]
 }
 
 function uncheckedLines(

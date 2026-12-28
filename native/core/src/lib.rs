@@ -19,7 +19,7 @@ pub use packument::parse_versions;
 /// Version of the JS <-> Rust contract. Bump together with CORE_ABI_VERSION in
 /// src/shared/registry/rust-core.ts whenever a binding's signature or result
 /// shape changes: the loader ignores an addon reporting anything else.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// Mirrors `ParsedVersions` in src/shared/versions.ts. `None` fields are left
 /// out when serialized, like undefined properties under JSON.stringify.
@@ -30,9 +30,18 @@ pub struct Parsed {
   pub all_versions: Vec<String>,
   pub prerelease_versions: Vec<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub deprecated: Option<String>,
+  pub latest_tag: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub engines_node: Option<String>,
+  pub deprecations: Option<Vec<Note>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub engines: Option<Vec<Note>>,
+}
+
+/// Mirrors `VersionNote` in src/shared/versions.ts.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Note {
+  pub text: String,
+  pub versions: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,22 +115,26 @@ mod tests {
 
   use super::*;
 
-  const BODY: &[u8] = br#"{"versions":{"1.0.0":{},"2.0.0":{"engines":{"node":">=20"}}}}"#;
+  const BODY: &[u8] = br#"{"dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{},"2.0.0":{"engines":{"node":">=20"}}}}"#;
 
   fn expected() -> Parsed {
     Parsed {
       latest_version: "2.0.0".into(),
       all_versions: vec!["2.0.0".into(), "1.0.0".into()],
       prerelease_versions: vec![],
-      deprecated: None,
-      engines_node: Some(">=20".into()),
+      latest_tag: Some("1.0.0".into()),
+      deprecations: None,
+      engines: Some(vec![Note {
+        text: ">=20".into(),
+        versions: vec!["2.0.0".into()],
+      }]),
     }
   }
 
   #[test]
   fn abi_version_is_pinned() {
     // src/shared/registry/rust-core.ts refuses any addon reporting another value.
-    assert_eq!(ABI_VERSION, 1);
+    assert_eq!(ABI_VERSION, 2);
   }
 
   #[test]
@@ -157,14 +170,17 @@ mod tests {
   #[test]
   fn cache_entry_matches_json_stringify() {
     let mut data = expected();
-    data.deprecated = Some("use \"b\"\n\u{1}\u{2028}/\u{7f}\u{e9}".into());
+    data.deprecations = Some(vec![Note {
+      text: "use \"b\"\n\u{1}\u{2028}/\u{7f}\u{e9}".into(),
+      versions: vec!["1.0.0".into()],
+    }]);
     // Node: JSON.stringify({ etag: 'W/"1"', data }) — control chars become
     // \u00XX, U+2028 / DEL / non-ASCII / slash stay literal.
     let want = [
       r#"{"etag":"W/\"1\"","data":{"latestVersion":"2.0.0","allVersions":["2.0.0","1.0.0"],"#,
-      r#""prereleaseVersions":[],"deprecated":"use \"b\"\n"#,
+      r#""prereleaseVersions":[],"latestTag":"1.0.0","deprecations":[{"text":"use \"b\"\n"#,
       "\\u0001\u{2028}/\u{7f}\u{e9}",
-      r#"","enginesNode":">=20"}}"#,
+      r#"","versions":["1.0.0"]}],"engines":[{"text":">=20","versions":["2.0.0"]}]}}"#,
     ]
     .concat();
     assert_eq!(cache_entry_json("W/\"1\"", &data), want);

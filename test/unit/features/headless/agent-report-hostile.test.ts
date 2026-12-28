@@ -43,6 +43,8 @@ const heldFix = {
   adds: 1,
 }
 const { takeEarly: __, ...ignoredFix } = heldFix
+const above = { version: '4.0.0', reason: 'aboveLatestTag' as const, latestTag: '3.9.0' }
+const old = { version: '3.5.0', reason: 'deprecated' as const, deprecated: 'use 3.4' }
 const entry = (overrides: Partial<HeadlessReportEntry> = {}): HeadlessReportEntry => ({
   name: 'zod',
   current: '^1.0.0',
@@ -56,6 +58,7 @@ const entry = (overrides: Partial<HeadlessReportEntry> = {}): HeadlessReportEntr
   deprecated: 'use something else',
   enginesNode: '>=999',
   heldByCooldown: hold,
+  notOffered: [above, old],
   vulnerability: {
     count: 1,
     highestSeverity: 'high',
@@ -96,7 +99,14 @@ const full = (): HeadlessReport =>
       entry({ name: 'fixable', vulnerability: undefined }),
     ],
     vulnerableWithoutUpdate: (
-      ['noFix', 'ignoreMajor', 'heldByCooldown', 'ignoreMajorAndCooldown', 'notChecked'] as const
+      [
+        'noFix',
+        'ignoreMajor',
+        'heldByCooldown',
+        'ignoreMajorAndCooldown',
+        'notOffered',
+        'notChecked',
+      ] as const
     ).map((reason) => ({
       name: `stuck-${reason}`,
       current: '^1.0.0',
@@ -108,12 +118,14 @@ const full = (): HeadlessReport =>
       installed: '1.0.0',
       advisoriesByVersion: { '1.0.0': [advisory], '2.0.0': [], '3.0.0': [other] },
       heldByCooldown: hold,
+      notOffered: [above, old],
       ...(reason === 'noFix' ? { installedInCooldown: hold } : {}),
       vulnerability: {
         ...(entry().vulnerability as HeadlessVulnerability),
         fixUnknown: true,
         ...(reason === 'heldByCooldown' ? { heldFix } : {}),
         ...(reason === 'ignoreMajorAndCooldown' ? { ignoredFix } : {}),
+        ...(reason === 'notOffered' ? { notOfferedFix: { ...above, clears: 1, adds: 1 } } : {}),
       },
     })),
     unaudited: [
@@ -131,6 +143,14 @@ const full = (): HeadlessReport =>
         vulnerability: { ...(entry().vulnerability as HeadlessVulnerability), heldFix },
       },
     ],
+    notOffered: [above, old, { version: '5.0.0-beta.1', reason: 'prerelease' }].map((one, i) => ({
+      ...one,
+      name: `beyond-${i}`,
+      current: '^1.0.0',
+      type: 'dependencies',
+      packageJsonPath: '/repo/pnpm-workspace.yaml',
+      catalog: 'default',
+    })),
     failed: [
       {
         name: 'lost',

@@ -10,7 +10,8 @@ import { dirname, join, posix, relative } from 'node:path'
 import semver from 'semver'
 import { LabApp } from './app.mts'
 import { checkAnnounced, checkOutside, type Finding } from './checks.mts'
-import { type DependencyType, isUnordered, Random, targets } from './presets.mts'
+import { type DependencyType, isUnordered, offeredOf, Random, targets } from './presets.mts'
+import type { LabPackage } from './registry.mts'
 import { saveScreenshot } from './screenshot.mts'
 import { within } from './terminal.mts'
 
@@ -81,6 +82,8 @@ export interface UpgradeCase {
   packageManager?: string
   /** Where the registry's `latest` tag is, for packages that have it below their newest version. */
   latest?: Record<string, string>
+  /** The versions of a package that its author took back. */
+  deprecated?: Record<string, string[]>
   /** Packages whose upgrade makes the `verify` command fail. */
   breaks?: string[]
   installFails?: true
@@ -113,20 +116,26 @@ const patchesIgnored = ({ patchesInManifest, packageManager }: UpgradeCase) =>
 const patched = (one: UpgradeCase, name: string, version: string) =>
   one.manager === 'pnpm' && !patchesIgnored(one) && one.patches?.includes(`${name}@${version}`)
 
+/** The package as the registry has it. */
+const packageOf = (one: UpgradeCase, name: string): LabPackage => ({
+  name,
+  releases: Object.entries(one.packages[name] ?? {}).map(([version, ageDays]) => ({
+    ...{ version, ageDays },
+    ...(one.deprecated?.[name]?.includes(version) && { deprecated: 'Taken back.' }),
+  })),
+  ...(one.latest?.[name] && { tags: { latest: one.latest[name] } }),
+})
+
 /** What `spec` becomes, or null when it has to stay. The rules are those of docs/guide/ci.md. */
 export function upgradeOf(one: UpgradeCase, name: string, spec: string): string | null {
   const [, operator = '', installed] = /^((?:\^|~|>=|=)?v?)(\d.*)$/.exec(spec) ?? []
   // Ranges of another shape, tags, paths and protocols are left as written.
   if (!semver.valid(installed)) return null
   if (matches(name, one.ignore) || (one.only && !matches(name, one.only))) return null
-  let versions = Object.entries(one.packages[name] ?? {})
-    .filter(([, age]) => age >= (one.cooldownDays ?? builtInCooldown(one)))
-    .map(([version]) => version)
-  // The author says which version is meant for everybody. Whoever is past it doesn't go back.
-  const tag = one.latest?.[name]
-  if (tag && semver.lte(installed, tag)) {
-    versions = versions.filter((version) => semver.lte(version, tag))
-  }
+  // The author says which versions are meant for everybody, however long they have been out.
+  let versions = offeredOf(packageOf(one, name), installed)
+    .filter(({ ageDays = 0 }) => ageDays >= (one.cooldownDays ?? builtInCooldown(one)))
+    .map(({ version }) => version)
   // What a caret would not allow is a major update, below 1.0.0 too.
   const breaks = (version: string) =>
     semver.gt(version, installed) &&
@@ -422,11 +431,7 @@ export async function runUpgrade(
 ): Promise<Finding[]> {
   const files = render(one)
   const inside = Object.fromEntries(Object.entries(files).filter(([path]) => !isOutside(one, path)))
-  const packages = Object.entries(one.packages).map(([name, versions]) => ({
-    name,
-    releases: Object.entries(versions).map(([version, ageDays]) => ({ version, ageDays })),
-    ...(one.latest?.[name] && { tags: { latest: one.latest[name] } }),
-  }))
+  const packages = Object.keys(one.packages).map((name) => packageOf(one, name))
   const app = await LabApp.prepare(
     { preset: 'upgrade', from: one.from, installExit: one.installFails ? 1 : 0, cli },
     { files: inside, packages, rows: [] }
@@ -796,6 +801,10 @@ function addRarities(one: UpgradeCase, names: string[], random: Random): void {
       spec: '3.0.0-canary-1620f7b9-20261111',
     })
   }
+  if (random.chance(0.1)) {
+    const taken = Object.keys(one.packages[name]).filter(() => random.chance(0.5))
+    if (taken.length > 0) one.deprecated = { [name]: taken }
+  }
 }
 
 /** Gives a package the plainest versions with the same updates: 1.0.0, 1.0.1, 1.1.0 and 2.0.0. */
@@ -890,7 +899,7 @@ export async function shrinkCase(
     const optional = [
       ...(['from', 'saveExact', 'cooldownDays', 'ignore', 'ignoreMajor', 'only'] as const),
       ...(['patches', 'patchesInManifest', 'packageManager', 'latest'] as const),
-      ...(['breaks', 'installFails'] as const),
+      ...(['deprecated', 'breaks', 'installFails'] as const),
     ]
     for (const key of optional) await attempt((copy) => delete copy[key])
     await attempt((copy) => {
@@ -939,6 +948,7 @@ export function traitsOf(one: UpgradeCase): string[] {
   for (const key of options) if (one[key]) traits.add(key)
   if (one.patches) traits.add(patchesIgnored(one) ? 'patches pnpm ignores' : 'patches')
   if (one.latest) traits.add('latest tag')
+  if (one.deprecated) traits.add('deprecated')
   if (builtInCooldown(one) > 0) traits.add('built-in cooldown')
   if (one.breaks) traits.add('verify')
   if (one.installFails) traits.add('failing install')

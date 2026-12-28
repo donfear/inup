@@ -755,6 +755,98 @@ describe('known vulnerabilities without an update', () => {
   })
 })
 
+describe('newer versions that are not offered', () => {
+  const above = { version: '3.0.0', reason: 'aboveLatestTag' as const, latestTag: '1.0.0' }
+  const gone = { version: '1.4.0', reason: 'deprecated' as const, deprecated: 'broken' }
+  const beta = { version: '1.0.0-beta.1', reason: 'prerelease' as const }
+  const upToDate = (overrides?: Partial<PackageInfo>) =>
+    makePackageInfo({
+      latestVersion: '1.0.0',
+      isOutdated: false,
+      hasRangeUpdate: false,
+      hasMajorUpdate: false,
+      ...overrides,
+    })
+  const place = {
+    name: 'test-pkg',
+    current: '^1.0.0',
+    type: 'dependencies',
+    packageJsonPath: '/repo/package.json',
+  }
+
+  it('are listed for every package, outdated or not, and on the outdated ones as well', () => {
+    const outdated = makePackageInfo({ catalog: 'default', notOffered: [gone] })
+    const all = [outdated, upToDate({ notOffered: [above] }), upToDate()]
+    const report = buildHeadlessReport(all, [outdated], new Map())
+    expect(report.notOffered).toEqual([
+      { ...place, catalog: 'default', ...gone },
+      { ...place, ...above },
+    ])
+    expect(report.outdated[0].notOffered).toEqual([gone])
+    expect(buildHeadlessReport([upToDate()], [upToDate()], new Map())).toMatchObject({
+      notOffered: [],
+      outdated: [expect.not.objectContaining({ notOffered: expect.anything() })],
+    })
+  })
+
+  it('are named in the plain report, which does not say "up to date" then', () => {
+    const text = renderPlainReport([], new Map(), [upToDate({ notOffered: [above, beta] })])
+    expect(text).toBe(
+      [
+        'No updates found.',
+        '',
+        'Not offered (2):',
+        "  test-pkg  3.0.0  above the registry's latest tag (1.0.0)",
+        '  test-pkg  1.0.0-beta.1  a prerelease',
+      ].join('\n')
+    )
+  })
+
+  it('are the reason why a vulnerability stays, when one has the fix', () => {
+    const reported = (notOffered: PackageInfo['notOffered'], fix?: object) => {
+      const pkg = upToDate({ notOffered })
+      const found = vulnerability(
+        fix ? { notOfferedFix: { ...above, clears: 2, ...fix } } : undefined
+      )
+      const vulnerabilities = new Map([[pkg, found]])
+      const [entry] = buildHeadlessReport([pkg], [], vulnerabilities).vulnerableWithoutUpdate
+      const line = renderPlainReport([], vulnerabilities, [pkg]).split('\n')[3]
+      return { reason: entry.reason, notOffered: entry.notOffered, line }
+    }
+    expect(reported([above], {})).toEqual({
+      reason: 'notOffered',
+      notOffered: [above],
+      line: "  test-pkg  ^1.0.0  [vuln: 2 high → fixed by 3.0.0, which is above the registry's latest tag (1.0.0)]",
+    })
+    expect(reported([above])).toMatchObject({
+      reason: 'noFix',
+      line: '  test-pkg  ^1.0.0  [vuln: 2 high → not fixed by any newer version]',
+    })
+    // npm says nothing about prereleases, so neither does the report.
+    expect(reported([beta])).toMatchObject({
+      reason: 'noFix',
+      line: '  test-pkg  ^1.0.0  [vuln: 2 high → no newer version on offer]',
+    })
+  })
+
+  it('come after a fix that only has to wait', () => {
+    const pkg = upToDate({ notOffered: [above] })
+    const wait = { publishedAt: '', ageMinutes: 60, eligibleInMinutes: 60 }
+    const heldFix = { version: '1.0.1', ...wait, takeEarly: 'exempt it', clears: 1 }
+    const notOfferedFix = { ...above, clears: 2 }
+    const found = new Map([[pkg, vulnerability({ heldFix, notOfferedFix })]])
+    const report = buildHeadlessReport([pkg], [], found)
+    expect(report.vulnerableWithoutUpdate[0].reason).toBe('heldByCooldown')
+  })
+
+  it('are named next to an update that does not fix it', () => {
+    const pkg = makePackageInfo({ notOffered: [gone] })
+    const found = vulnerability({ notOfferedFix: { ...gone, clears: 2 } })
+    const [line] = renderPlainReport([pkg], new Map([[pkg, found]]), [pkg]).split('\n')
+    expect(line).toContain('[vuln: 2 high → fixed by 1.4.0, which is deprecated]')
+  })
+})
+
 describe('packages the config ignores', () => {
   const fresh = makePackageInfo({ name: 'fresh', isOutdated: false })
 

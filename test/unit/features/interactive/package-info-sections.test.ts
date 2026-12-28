@@ -195,6 +195,20 @@ describe('buildPackageInfoSections (info tab)', () => {
     expect(text).toContain('Hold: requires Node >=99')
   })
 
+  it('names the newer versions that are not offered, and why', () => {
+    const state = makeSelectionState({
+      notOffered: [
+        { version: '3.0.0', reason: 'aboveLatestTag', latestTag: '2.0.0' },
+        { version: '1.4.0', reason: 'deprecated', deprecated: 'broken build' },
+        { version: '2.0.0-rc.1', reason: 'prerelease' },
+      ],
+    })
+    const text = plain(buildPackageInfoSections(state, MODAL_WIDTH, 'info'))
+    expect(text).toContain("Not offered: 3.0.0, above the registry's latest tag (2.0.0)")
+    expect(text).toContain('Not offered: 1.4.0, deprecated: broken build')
+    expect(text).toContain('Not offered: 2.0.0-rc.1, a prerelease')
+  })
+
   it('names the pnpm patch an upgrade would leave unused', () => {
     const latest = plain(
       buildPackageInfoSections(

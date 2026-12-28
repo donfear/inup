@@ -81,6 +81,14 @@ describe('upgradeOf', () => {
     expect(to('0.3.0', '^1.2.3')).toBe('^2.0.0')
   })
 
+  it('leaves out a version that was taken back while another one fits', () => {
+    const to = (...deprecated: string[]) =>
+      upgradeOf(repository({ deprecated: { pkg: deprecated } }), 'pkg', '^1.2.3')
+    const all = Object.keys(repository({}).packages.pkg)
+    expect(to('1.9.0')).toBe('^1.2.9')
+    expect(to(...all)).toBe(to())
+  })
+
   it.each([
     ['pnpm@10.34.10', '^1.3.0'],
     ['pnpm@11.0.0', '^1.2.4'],
@@ -243,7 +251,7 @@ describe('randomUpgrade', () => {
       ...['ignore', 'ignoreMajor', 'json', 'latest', 'one-line', 'only', 'patch', 'patches'],
       ...['peerDependencies', 'picker', 'prerelease', 'project of its own', 'saveExact', 'symlink'],
       ...['tabs', 'verify', 'failing install', 'workspace', 'below 1.0.0'],
-      ...['two versions', 'latest tag', 'built-in cooldown', 'patches pnpm ignores'],
+      ...['two versions', 'latest tag', 'deprecated', 'built-in cooldown', 'patches pnpm ignores'],
       ...['local package', 'commit in the version'],
     ]) {
       expect(seen).toContain(trait)
@@ -360,11 +368,12 @@ describe('exampleCases', () => {
       'peer',
       'not on the registry',
       'above the latest tag',
+      'commit in its version',
       'pnpm that reads',
     ]) {
       expect(idle.filter((what) => what.includes(quiet)).length, quiet).toBe(2)
     }
-    expect(idle.length).toBe(12)
+    expect(idle.length).toBe(15)
   })
 
   it('goes through every way to upgrade', () => {

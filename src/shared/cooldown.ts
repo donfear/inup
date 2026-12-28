@@ -224,9 +224,6 @@ export interface CooldownDecision {
  * package with stable publishes never falls back onto a prerelease just because its recent
  * stable releases are inside the window. When that channel empties completely, the installed
  * version becomes the effective latest: "nothing to upgrade to (yet)".
- *
- * Health signals (deprecation, engines) describe the true latest, so they are dropped rather
- * than misattributed when the cooldown changes which version is latest.
  */
 export function applyReleaseAgeCooldown(
   parsed: ParsedVersions,
@@ -268,7 +265,6 @@ export function applyReleaseAgeCooldown(
     semver.prerelease(parsed.latestVersion) !== null
       ? (prerelease?.eligible[0] ?? installedFallback)
       : (stable.eligible[0] ?? installedFallback)
-  const latestUnchanged = effectiveLatest === parsed.latestVersion
 
   // What the range column would offer now, and what it would offer without the cooldown.
   const rangeTarget = (versions: string[], prereleases?: string[]) =>
@@ -320,8 +316,6 @@ export function applyReleaseAgeCooldown(
       latestVersion: effectiveLatest,
       allVersions: stable.eligible,
       prereleaseVersions: prerelease?.eligible,
-      deprecated: latestUnchanged ? parsed.deprecated : undefined,
-      enginesNode: latestUnchanged ? parsed.enginesNode : undefined,
     },
     held: buildCooldownHold(reportable, now, minimumReleaseAgeMinutes),
     heldUpgrades: reportable

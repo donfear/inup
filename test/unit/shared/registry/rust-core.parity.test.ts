@@ -40,7 +40,34 @@ const packuments: Record<string, unknown> = {
       'not-a-version': {},
     },
   },
-  prereleaseOnly: { versions: { '1.0.0-rc.1': {}, '1.0.0-rc.2': { deprecated: true } } },
+  prereleaseOnly: {
+    'dist-tags': { latest: '1.0.0-rc.1', next: '1.0.0-rc.2' },
+    versions: {
+      '1.0.0-rc.1': { engines: { node: '>=20' } },
+      '1.0.0-rc.2': { deprecated: true, engines: { node: '>=22' } },
+    },
+  },
+  sharedNotes: {
+    'dist-tags': { latest: '2.0.0' },
+    versions: {
+      '1.0.0': { deprecated: 'use 2.x', engines: { node: '>=14' } },
+      '1.1.0': { deprecated: 'use 2.x', engines: { node: '>=14', npm: '>=6' } },
+      '1.2.0': { deprecated: false, engines: ['node >= 14'] },
+      '1.3.0': { deprecated: '', engines: { node: 14 } },
+      '2.0.0': { engines: { node: '>=18' }, scripts: { deprecated: 'no' } },
+      '2.1.0-beta.1': { deprecated: 'a mistake', engines: { node: '>=20' } },
+      '2.1.0': null,
+    },
+  },
+  tagWithoutVersion: { 'dist-tags': { latest: '3.0.0' }, versions: { '1.0.0': {} } },
+  tagThatIsNoVersion: { 'dist-tags': { latest: 'newest' }, versions: { '1.0.0': {}, newest: {} } },
+  tagThatIsNoText: { 'dist-tags': { latest: 1 }, versions: { '1.0.0': {} } },
+  tagWithBuildMetadata: {
+    'dist-tags': { latest: '1.0.0+build.1' },
+    versions: { '1.0.0+build.1': {}, '1.0.0': {} },
+  },
+  textTags: { 'dist-tags': 'latest', versions: { '1.0.0': {} } },
+  nullTags: { 'dist-tags': null, versions: { '1.0.0': {} } },
   semverEdges: {
     versions: {
       'v2.0.0-beta': {},

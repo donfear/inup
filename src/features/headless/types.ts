@@ -1,4 +1,4 @@
-import type { CooldownHold, DependencyType, HeldVersion } from '../../shared/types'
+import type { CooldownHold, DependencyType, HeldVersion, NotOffered } from '../../shared/types'
 import type { HeadlessVulnerability, VersionAdvisory } from '../audit'
 import type { ReleaseHistory } from '../changelog'
 import type { UnreadableManifest } from '../upgrade'
@@ -36,15 +36,29 @@ export interface HeadlessCooldownHold extends CooldownHold {
 }
 
 /**
+ * A version that would be on offer, and why it is not. At the top level for the same reason as
+ * `heldByCooldown`: most of these packages are not outdated, and would look like there is nothing.
+ */
+export interface HeadlessNotOffered extends NotOffered {
+  name: string
+  current: string // Raw specifier from package.json (with ^/~ prefix)
+  type: DependencyType
+  packageJsonPath: string // pnpm-workspace.yaml for catalog entries
+  catalog?: string // pnpm catalog the range is defined in ('default' or a named catalog)
+}
+
+/**
  * What keeps a vulnerable package without an update from a fix: there is none, the config's
  * ignoreMajor, the release-age cooldown (see `vulnerability.heldFix`), both at once (see
- * `vulnerability.ignoredFix`), or nobody knows, because the registry could not be asked.
+ * `vulnerability.ignoredFix`), inup doesn't offer the version (see `vulnerability.notOfferedFix`), or
+ * nobody knows, because the registry could not be asked.
  */
 export type NoUpdateReason =
   | 'noFix'
   | 'ignoreMajor'
   | 'heldByCooldown'
   | 'ignoreMajorAndCooldown'
+  | 'notOffered'
   | 'notChecked'
 
 /** A vulnerable package that is not in `outdated`, because there is nothing to upgrade to. */
@@ -59,6 +73,7 @@ export interface HeadlessVulnerableWithoutUpdate {
   installed?: string // As in `outdated`
   advisoriesByVersion?: Record<string, VersionAdvisory[]> // As in `outdated`
   heldByCooldown?: CooldownHold // As in `outdated`
+  notOffered?: NotOffered[] // As in `outdated`
   /**
    * The declared version, the lowest that `current` allows, is itself inside the cooldown. It may be
    * a bad release that an older version is safe from.
@@ -98,9 +113,9 @@ export interface HeadlessReportEntry {
   hasMajorUpdate: boolean
   installed?: string // Version in node_modules for this manifest when the run ended. Looked up for vulnerable packages only (absent there: not installed, not the same for every user of a catalog entry, or Yarn PnP)
   /**
-   * The known advisories of `installed`, `range`, `latest` and the held fix, by version number: none
-   * when the list is empty, and nobody was asked when a version is missing. For vulnerable packages
-   * only, unless the report is for an agent.
+   * The known advisories of `installed`, `range`, `latest` and the fixes that are not on offer, by
+   * version number: none when the list is empty, and nobody was asked when a version is missing. For
+   * vulnerable packages only, unless the report is for an agent.
    */
   advisoriesByVersion?: Record<string, VersionAdvisory[]>
   majorIgnored?: boolean // Major update exists but the config file ignoreMajor suppresses it (hasMajorUpdate is false)
@@ -109,6 +124,7 @@ export interface HeadlessReportEntry {
   vulnerability?: HeadlessVulnerability // Advisories on the current or the installed version + whether upgrading clears them
   auditFailed?: true // The advisory request for this package failed: no vulnerability does NOT mean none known
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
+  notOffered?: NotOffered[] // Newer versions that are not on offer for another reason
   heldByPatch?: string // --apply skipped it: this pnpm patch key is pinned to a version the bump would leave
   applied?: string // --apply wrote this specifier (absent: left as it was)
   revertedByVerify?: string // --apply put it back: its upgrade fails this verify command
@@ -131,6 +147,7 @@ export interface HeadlessReport {
   }
   outdated: HeadlessReportEntry[]
   heldByCooldown: HeadlessCooldownHold[] // Every withheld package, outdated or not
+  notOffered: HeadlessNotOffered[] // Every version that is not on offer for another reason, outdated package or not
   vulnerableWithoutUpdate: HeadlessVulnerableWithoutUpdate[] // One entry per location, like `outdated`
   failed: HeadlessFailedLookup[] // One entry per location, like `outdated`
   unaudited: HeadlessAuditFailure[] // One entry per registry that failed

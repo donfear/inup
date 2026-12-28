@@ -11,11 +11,18 @@ const HOUR = 3_600_000
  * JavaScript: `test/e2e` runs without a build step.
  *
  * `packages` has the hours since each version came out, `advisories` what the audit answers.
+ * `latest` is on the highest stable version, unless `tags` has another for the package, or null for
+ * none. `deprecated` has the message of each deprecated version.
  *
  * @param {Record<string, Record<string, number>>} packages
  * @param {Record<string, { severity: string, vulnerable_versions: string }>} advisories
+ * @param {{ tags?: Record<string, string | null>, deprecated?: Record<string, Record<string, string>> }} more
  */
-export async function startRegistry(packages, advisories = {}) {
+export async function startRegistry(
+  packages,
+  advisories = {},
+  { tags = {}, deprecated = {} } = {}
+) {
   const registry = { url: '', auditStatus: 200, close: async () => {} }
 
   // Like npm's: only about the versions that were asked about, and with the same id every time.
@@ -65,9 +72,11 @@ export async function startRegistry(packages, advisories = {}) {
     const ages = packages[name]
     if (!ages) return answer({ error: 'not found' }, 404)
     const versions = semver.rsort(Object.keys(ages))
+    const highest = versions.find((v) => !semver.prerelease(v)) ?? versions[0]
+    const latest = name in tags ? tags[name] : highest
     const document = {
       name,
-      'dist-tags': { latest: versions.find((v) => !semver.prerelease(v)) ?? versions[0] },
+      'dist-tags': latest === null ? {} : { latest },
       versions: Object.fromEntries(
         versions.map((version) => {
           const file = tarball(name, version)
@@ -77,7 +86,8 @@ export async function startRegistry(packages, advisories = {}) {
             integrity: `sha512-${hash('sha512', 'base64')}`,
             shasum: hash('sha1', 'hex'),
           }
-          return [version, { name, version, dist }]
+          const message = deprecated[name]?.[version]
+          return [version, { name, version, dist, ...(message ? { deprecated: message } : {}) }]
         })
       ),
     }

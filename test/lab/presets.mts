@@ -95,11 +95,32 @@ export function targets(spec: string, versions: string[]): { range?: string; lat
   return { range, latest: latest !== undefined && latest !== range ? latest : undefined }
 }
 
+/**
+ * The releases that may be offered to somebody on `installed`, and the older ones: none above the
+ * `latest` tag, unless they are above it themselves, and no deprecated one while the one in use or
+ * another newer one isn't.
+ */
+export function offeredOf({ releases, tags }: LabPackage, installed: string): Release[] {
+  const tag = tags?.latest
+  const below = releases.filter(
+    ({ version }) => !tag || semver.gt(installed, tag) || semver.lte(version, tag)
+  )
+  const fine = below.filter(
+    ({ version, deprecated }) =>
+      !deprecated &&
+      (version === installed || (!semver.prerelease(version) && semver.gt(version, installed)))
+  )
+  return below.filter(
+    ({ version, deprecated }) => !deprecated || !fine.some((one) => semver.lt(one.version, version))
+  )
+}
+
 const SEVERITIES = { critical: 'CRIT', high: 'HIGH', moderate: 'MOD', low: 'LOW', info: 'INFO' }
 
 /** The worst known vulnerability, and the first thing that is to say about the newest version. */
 function marksOf(
-  { releases, advisories = [] }: LabPackage,
+  { advisories = [] }: LabPackage,
+  releases: Release[],
   installed: string,
   type: DependencyType,
   held: boolean
@@ -166,18 +187,20 @@ class ProjectBuilder {
   private row(name: string, spec: string, type: DependencyType) {
     const pkg = this.packages.get(name)
     if (!pkg || pkg.fault) return null
+    const operator = /^(\^|~|>=|=)?/.exec(spec)?.[0] ?? ''
+    const installed = spec.slice(operator.length)
+    const releases = offeredOf(pkg, installed)
     const versions = (youngest: number) =>
-      pkg.releases.filter(({ ageDays = 400 }) => ageDays >= youngest).map(({ version }) => version)
+      releases.filter(({ ageDays = 400 }) => ageDays >= youngest).map(({ version }) => version)
     const found = targets(spec, versions(this.cooldownDays))
     const all = targets(spec, versions(0))
     const held = found.range !== all.range || found.latest !== all.latest
     if (!found.range && !found.latest && !held) return null
-    const operator = /^(\^|~|>=|=)?/.exec(spec)?.[0] ?? ''
     return {
       range: found.range ? operator + found.range : null,
       latest: found.latest ? operator + found.latest : null,
       ...(held && { held }),
-      marks: marksOf(pkg, spec.slice(operator.length), type, held),
+      marks: marksOf(pkg, releases, installed, type, held),
     }
   }
 
@@ -317,10 +340,10 @@ function mixed(): Project {
     type: DependencyType,
     spec: string,
     versions: string[],
-    more: Partial<LabPackage> & { last?: Partial<Release> } = {}
+    more: Partial<LabPackage> & { last?: Partial<Release>; every?: Partial<Release> } = {}
   ) => {
-    const { last, ...rest } = more
-    const releases: Release[] = versions.map((version) => ({ version }))
+    const { last, every, ...rest } = more
+    const releases: Release[] = versions.map((version) => ({ version, ...every }))
     Object.assign(releases[releases.length - 1], last)
     project.add({ name, releases, ...rest })
     project.declare(root, type, name, spec)
@@ -347,7 +370,13 @@ function mixed(): Project {
   add('optional-thing', 'optionalDependencies', '^1.0.0', ['1.0.0', '1.2.0'])
   add('prerelease', 'dependencies', '^16.0.0-preview.2', ['16.0.0-preview.2', '16.0.0-preview.10'])
   add('deprecated', 'dependencies', '^1.0.0', ['1.0.0', '1.2.0'], {
-    last: { deprecated: 'Use both-targets instead.' },
+    every: { deprecated: 'Use both-targets instead.' },
+  })
+  add('taken-back', 'dependencies', '^1.0.0', ['1.0.0', '1.2.0', '2.0.0'], {
+    last: { deprecated: 'Published by accident.' },
+  })
+  add('above-the-tag', 'dependencies', '^1.0.0', ['1.0.0', '1.2.0', '2.0.0'], {
+    tags: { latest: '1.2.0' },
   })
   add('needs-newer-node', 'dependencies', '^1.0.0', ['1.0.0', '1.2.0'], {
     last: { engines: '>=99' },

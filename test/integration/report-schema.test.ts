@@ -108,7 +108,11 @@ describe('report-schema.json', () => {
     mocks.fetchPackageVersions.mockImplementation(
       async (names: string[], opts: { onPackageReady?: (result: unknown) => void }) => {
         const special: Json = {
-          fine: versions({ deprecated: 'use better', enginesNode: '>=99' }),
+          // Every version is deprecated, so the newest is on offer all the same.
+          fine: versions({
+            deprecations: [{ text: 'use better', versions: ['2.0.0', '1.5.0', '1.0.0'] }],
+            engines: [{ text: '>=99', versions: ['2.0.0'] }],
+          }),
           young: versions({
             latestVersion: '1.6.0',
             allVersions: ['1.6.0', '1.5.0', '1.0.0'],
@@ -125,6 +129,11 @@ describe('report-schema.json', () => {
             allVersions: ['1.5.0', '1.4.0'],
             publishTimes: { '1.5.0': fresh, '1.4.0': old },
           },
+          // The tag stays on 1.5.0, and the author takes 1.5.0 back.
+          tagged: versions({
+            latestTag: '1.5.0',
+            deprecations: [{ text: 'broken build', versions: ['1.5.0'] }],
+          }),
           missing: { latestVersion: 'unknown', allVersions: [] },
         }
         for (const name of names) {
@@ -147,6 +156,8 @@ describe('report-schema.json', () => {
         barred: [hole(6, '<2.0.0'), hole(7, '<2.0.0'), hole(8, '2.0.0')],
         // The installed version is the bad release.
         broken: [hole(5, '1.5.0')],
+        // Fixed above the tag only, where there is another.
+        tagged: [hole(9, '<1.5.0'), hole(10, '<2.0.0'), hole(11, '2.0.0')],
         dark: [hole(4, '<1.5.0')],
       },
       // Whether an upgrade fixes `dark` stays unknown.
@@ -199,6 +210,7 @@ describe('report-schema.json', () => {
       },
       outdated: [],
       heldByCooldown: [],
+      notOffered: [],
       vulnerableWithoutUpdate: [],
       failed: [],
       unaudited: [],
@@ -215,7 +227,7 @@ describe('report-schema.json', () => {
     write('.npmrc', 'registry=https://registry.npmjs.org/\n@down:registry=http://127.0.0.1:9/\n')
     write(
       'pnpm-workspace.yaml',
-      'packages:\n  - packages/*\ncatalog:\n  shared: ^1.0.0\n  missing: ^1.0.0\n  stuck: ^1.5.0\npatchedDependencies:\n  patched@1.0.0: patches/patched.patch\n'
+      'packages:\n  - packages/*\ncatalog:\n  shared: ^1.0.0\n  tagged: ^1.0.0\n  missing: ^1.0.0\n  stuck: ^1.5.0\npatchedDependencies:\n  patched@1.0.0: patches/patched.patch\n'
     )
     write('inup.config.jsonc', {
       ignoreMajor: ['capped', 'barred'],
@@ -232,6 +244,7 @@ describe('report-schema.json', () => {
         young: '^1.0.0',
         patched: '^1.0.0',
         shared: 'catalog:',
+        tagged: 'catalog:',
         missing: 'catalog:',
         stuck: 'catalog:',
         broken: '^1.5.0',
@@ -286,6 +299,7 @@ describe('report-schema.json', () => {
       young: '^1.5.0',
       patched: '^1.0.0',
       shared: 'catalog:',
+      tagged: 'catalog:',
       missing: 'catalog:',
       stuck: 'catalog:',
       broken: '^1.5.0',

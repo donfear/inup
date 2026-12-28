@@ -20,6 +20,10 @@ A few things cause inup to skip something:
 - **Scan depth** — package discovery stops at `--max-depth` (default `10`) directories deep.
 - **Specifiers inup can't bump safely** — only a plain version (`1.2.3`, `^1.2.3`, `~1.2.3`, `>=1.2.3`, `=1.2.3`) is upgraded. Ranges such as `^17.0.0 || ^18.0.0`, `>=1.2.0 <2.0.0` or `1.x`, tags such as `latest`, and `workspace:`, `npm:`, `patch:`, git, URL or path specs are left as written and not listed.
 
+## Why isn't the newest version offered?
+
+It is above the registry's `latest` tag, deprecated, a prerelease, or still inside your [release-age cooldown](configuration.md#minimumreleaseage). The reports and the package's details in the picker (`i`) say which. `npm view <name> dist-tags` shows where the tag is. See [which versions are offered](ci.md#which-versions-are-offered).
+
 ## How does inup know which package manager to use?
 
 It auto-detects from your lockfile (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`/`bun.lock`). Force it with `--package-manager npm|yarn|pnpm|bun` when a repo has more than one lockfile.

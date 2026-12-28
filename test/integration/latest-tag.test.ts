@@ -1,0 +1,357 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+/**
+ * The highest version number is not always the version the author means: the registry's `latest` tag
+ * says which it is, a deprecated version is taken back, and a prerelease is for those who asked for one.
+ *
+ * Real chain, from the options to the files on the disk: `runCli` against a registry on this machine.
+ * Only the install is stubbed.
+ */
+
+const mocks = vi.hoisted(() => ({ spawnSync: vi.fn(), home: '' }))
+
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>()
+  return { ...actual, homedir: () => mocks.home }
+})
+
+// Not the config, nor the caches, of whoever runs the test.
+vi.mock('env-paths', () => ({
+  default: () => ({ config: '/nowhere/config', cache: '/nowhere/cache' }),
+}))
+
+vi.mock('../../src/shared/registry/version-checker', () => ({
+  checkForUpdateAsync: async () => null,
+}))
+
+vi.mock('child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('child_process')>()
+  return { ...actual, spawnSync: mocks.spawnSync }
+})
+
+import { runCli } from '../../src/cli'
+import { setEtagCacheEnabled } from '../../src/shared/http/etag-store'
+import { clearPackageCache } from '../../src/shared/registry/npm-registry'
+import { clearRegistryTargetCache } from '../../src/shared/registry/registry-config'
+import { isolateNpmConfig } from '../helpers/isolate-npm-config'
+import { startRegistry } from '../helpers/local-registry.mjs'
+
+const OLD = 24 * 60
+/** All of them a while ago. */
+const published = (...versions: string[]) =>
+  Object.fromEntries(versions.map((version) => [version, OLD]))
+
+const HASHES = [
+  '0.0.0-canary-1620f7b9-20261111',
+  '0.0.0-canary-2363bc2b-20261105',
+  '0.0.0-canary-fdd90a9f-20190705',
+]
+const PACKAGES: Record<string, Record<string, number>> = {
+  // Like react-native: 1000.0.0 was published by accident.
+  accident: published('0.79.0', '0.79.7', '0.89.1', '1000.0.0'),
+  // The tag is within the major version, and there is more of it above.
+  staged: published('1.0.0', '1.1.0', '1.1.1', '1.2.0', '1.2.1', '2.0.0'),
+  untagged: published('1.0.0', '1.1.0', '2.0.0'),
+  dangling: published('1.0.0', '1.1.0', '2.0.0'),
+  // The version the tag is on came out an hour ago.
+  young: { '1.0.0': OLD, '1.1.0': OLD, '1.2.0': 1, '2.0.0': OLD },
+  taken: published('1.0.0', '1.0.1', '1.0.2', '1.1.0', '1.2.0'),
+  abandoned: published('1.0.0', '1.1.0'),
+  // The author put the tag on a beta.
+  eager: published('1.0.0', '1.1.0', '2.0.0-beta.1', '2.0.0-beta.2', '2.0.0-beta.3'),
+  'only-beta': published('1.0.0-alpha.1', '1.0.0-beta.1'),
+  canary: published(...HASHES, '0.9.0'),
+  // A beta that has been out for a while: its own release, the next one, and the next major's.
+  channel: published('2.0.0-beta.1', '2.0.0-beta.2', '2.0.0', '2.1.0', '3.0.0-rc.1'),
+  waiting: published('1.9.0', '2.0.0-beta.1', '2.0.0-canary.7', '2.0.0-rc.1', '3.0.0-beta.1'),
+  hole: published('1.0.0', '1.1.0', '2.0.0'),
+}
+const TAGS = {
+  accident: '0.89.1',
+  staged: '1.1.1',
+  untagged: null,
+  dangling: '9.9.9',
+  young: '1.2.0',
+  taken: '1.2.0',
+  eager: '2.0.0-beta.2',
+  waiting: '1.9.0',
+  hole: '1.1.0',
+}
+const DEPRECATED = {
+  taken: { '1.0.2': 'broken build', '1.2.0': 'use 1.1.0' },
+  abandoned: { '1.0.0': 'no longer maintained', '1.1.0': 'no longer maintained' },
+}
+const ADVISORIES = { hole: { severity: 'high', vulnerable_versions: '<2.0.0' } }
+
+const above = (name: string, version: string, latestTag: string) => ({
+  name,
+  version,
+  reason: 'aboveLatestTag',
+  latestTag,
+})
+
+describe('the version on offer is the one the author means', () => {
+  let projectDir: string
+  let registry: Awaited<ReturnType<typeof startRegistry>>
+  let restoreNpmConfig: () => void
+  const originalExitCode = process.exitCode
+
+  beforeAll(async () => {
+    registry = await startRegistry(PACKAGES, ADVISORIES, { tags: TAGS, deprecated: DEPRECATED })
+    setEtagCacheEnabled(false)
+  })
+
+  afterAll(async () => {
+    setEtagCacheEnabled(true)
+    await registry.close()
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.spawnSync.mockReturnValue({ status: 0, signal: null })
+    projectDir = mkdtempSync(join(tmpdir(), 'inup-latest-tag-'))
+    mocks.home = join(projectDir, 'home')
+    mkdirSync(mocks.home)
+    restoreNpmConfig = isolateNpmConfig(projectDir)
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+    restoreNpmConfig()
+    rmSync(projectDir, { recursive: true, force: true })
+    process.exitCode = originalExitCode
+  })
+
+  const read = (file: string) => readFileSync(join(projectDir, file), 'utf8')
+
+  const run = async (
+    manifest: Record<string, unknown>,
+    flags: Record<string, unknown>,
+    files: Record<string, string> = {}
+  ) => {
+    const all = {
+      'pnpm-lock.yaml': '',
+      '.npmrc': `registry=${registry.url}\n`,
+      'package.json': `${JSON.stringify({ name: 'fixture', ...manifest }, null, 2)}\n`,
+      ...files,
+    }
+    for (const [name, content] of Object.entries(all)) {
+      writeFileSync(join(projectDir, name), content)
+    }
+    clearPackageCache()
+    clearRegistryTargetCache()
+    const lines: string[] = []
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation((message) => {
+      lines.push(stripVTControlCharacters(String(message)))
+    })
+    process.exitCode = 0
+    const options = { exclude: '', ignore: '', maxDepth: '10', native: false }
+    await runCli({ ...options, dir: projectDir, ...flags })
+    return { stdout: lines.join('\n'), exitCode: process.exitCode }
+  }
+
+  /** What `--apply` writes for each target: minor, patch, latest. */
+  const written = async (name: string, range: string, flags: Record<string, unknown> = {}) => {
+    const result: string[] = []
+    for (const target of ['minor', 'patch', 'latest']) {
+      await run({ dependencies: { [name]: range } }, { apply: true, target, ...flags })
+      result.push(JSON.parse(read('package.json')).dependencies[name])
+    }
+    return result
+  }
+  const reportOn = async (manifest: Record<string, unknown>, files?: Record<string, string>) =>
+    JSON.parse((await run(manifest, { json: true, audit: false }, files)).stdout)
+
+  // The real CLI chain loads cold through dynamic imports: give a busy runner room.
+  it.each([
+    // The accident is no major to take.
+    ['accident', '^0.79.0', ['^0.79.7', '^0.79.7', '^0.89.1']],
+    ['accident', '0.79.0', ['0.79.7', '0.79.7', '0.89.1']],
+    ['accident', '>=0.79.0', ['>=0.79.7', '>=0.79.7', '>=0.89.1']],
+    ['accident', '^0.89.1', ['^0.89.1', '^0.89.1', '^0.89.1']],
+    // The ceiling is within the range as well.
+    ['staged', '^1.0.0', ['^1.1.1', '^1.0.0', '^1.1.1']],
+    ['staged', '~1.1.0', ['~1.1.1', '~1.1.1', '~1.1.1']],
+    // Past the tag already: nobody goes back, and the tag has nothing to say.
+    ['staged', '^1.2.0', ['^1.2.1', '^1.2.1', '^2.0.0']],
+    ['accident', '1000.0.0', ['1000.0.0', '1000.0.0', '1000.0.0']],
+    // No tag, or one on a version that doesn't exist.
+    ['untagged', '^1.0.0', ['^1.1.0', '^1.0.0', '^2.0.0']],
+    ['dangling', '^1.0.0', ['^1.1.0', '^1.0.0', '^2.0.0']],
+    // 1.0.2 and 1.2.0 were taken back.
+    ['taken', '^1.0.0', ['^1.1.0', '^1.0.1', '^1.1.0']],
+    ['taken', '~1.0.0', ['~1.0.1', '~1.0.1', '~1.1.0']],
+    // All of it is deprecated: the newest is no worse than the one in use.
+    ['abandoned', '^1.0.0', ['^1.1.0', '^1.0.0', '^1.1.0']],
+    // The tag on a beta is for those on that beta.
+    ['eager', '^1.0.0', ['^1.1.0', '^1.0.0', '^1.1.0']],
+    ['eager', '^2.0.0-beta.1', ['^2.0.0-beta.2', '^2.0.0-beta.2', '^2.0.0-beta.2']],
+  ])(
+    '%s %s: minor, patch and latest write %j',
+    async (name, range, expected) => {
+      expect(await written(name, range, { audit: false })).toEqual(expected)
+    },
+    30_000
+  )
+
+  it.each([
+    // The newest stable one, not the release candidate of another major.
+    ['channel', '^2.0.0-beta.1', ['^2.1.0', '^2.0.0', '^2.1.0']],
+    // None is newer: the ones of its own release.
+    ['waiting', '^2.0.0-beta.1', ['^2.0.0-rc.1', '^2.0.0-rc.1', '^2.0.0-rc.1']],
+    // By its hash, the build of 2019 is the highest.
+    ['canary', HASHES[0], [HASHES[0], HASHES[0], '0.9.0']],
+  ])(
+    'a prerelease, %s %s: minor, patch and latest write %j',
+    async (name, range, expected) => {
+      expect(await written(name, range, { audit: false })).toEqual(expected)
+    },
+    30_000
+  )
+
+  it('--save-exact writes the version the tag allows', async () => {
+    const flags = { audit: false, saveExact: true }
+    expect(await written('accident', '^0.79.0', flags)).toEqual(['0.79.7', '0.79.7', '0.89.1'])
+  }, 30_000)
+
+  it('holds for catalogs, peer ranges, ignoreMajor and global packages', async () => {
+    const catalog = { 'pnpm-workspace.yaml': 'catalog:\n  accident: ^0.79.0 # native\n' }
+    const manifest = {
+      dependencies: { accident: 'catalog:' },
+      peerDependencies: { staged: '^1.0.0' },
+    }
+    const report = await reportOn(manifest, catalog)
+    const [accident, staged] = report.outdated
+    expect(accident).toMatchObject({ catalog: 'default', range: '0.79.7', latest: '0.89.1' })
+    expect(staged).toMatchObject({ type: 'peerDependencies', range: '1.1.1', latest: '1.1.1' })
+    expect(report.notOffered).toMatchObject([
+      { ...above('accident', '1000.0.0', '0.89.1'), catalog: 'default' },
+      { ...above('staged', '2.0.0', '1.1.1'), type: 'peerDependencies' },
+    ])
+    await run(manifest, { apply: true, target: 'latest', audit: false }, catalog)
+    expect(read('pnpm-workspace.yaml')).toBe('catalog:\n  accident: ^0.89.1 # native\n')
+    expect(JSON.parse(read('package.json'))).toMatchObject(manifest)
+
+    mocks.spawnSync.mockImplementation((command: string) => ({
+      status: 0,
+      stdout: command.startsWith('npm ls -g')
+        ? JSON.stringify({ dependencies: { accident: { version: '0.79.0' } } })
+        : '',
+    }))
+    // The project's npm config has no say there, the user's has.
+    const user = { 'home/.npmrc': `registry=${registry.url}\n` }
+    await run({}, { global: true, apply: true, target: 'latest', audit: false }, user)
+    expect(mocks.spawnSync.mock.calls.at(-1)?.[0]).toBe('npm install -g accident@0.89.1')
+
+    const ignoring = { 'inup.config.json': '{ "ignoreMajor": ["accident"] }' }
+    expect(await reportOn({ dependencies: { accident: '^0.79.0' } }, ignoring)).toMatchObject({
+      outdated: [{ range: '0.79.7', latest: '0.89.1', majorIgnored: true }],
+    })
+  }, 30_000)
+
+  it('names in every report what it leaves out, and never says "up to date" over it', async () => {
+    const dependencies = {
+      accident: '^0.89.1',
+      taken: '^1.1.0',
+      eager: '^1.1.0',
+      'only-beta': '^1.0.0',
+    }
+    const words = {
+      accident: "1000.0.0  above the registry's latest tag (0.89.1)",
+      eager: '2.0.0-beta.2  a prerelease',
+      'only-beta': '1.0.0-beta.1  a prerelease',
+      taken: '1.2.0  deprecated',
+    }
+    const plain = await run({ dependencies }, { audit: false })
+    expect(plain.stdout).toBe(
+      [
+        'No updates found.',
+        '',
+        'Not offered (4):',
+        ...Object.entries(words).map(([name, line]) => `  ${name}  ${line}`),
+      ].join('\n')
+    )
+    const check = await run({ dependencies }, { check: true, audit: false })
+    expect(check).toEqual({ stdout: plain.stdout, exitCode: 0 })
+
+    const report = await reportOn({ dependencies })
+    expect(report).toMatchObject({ outdated: [], failed: [] })
+    expect(report.notOffered).toMatchObject([
+      above('accident', '1000.0.0', '0.89.1'),
+      { name: 'eager', version: '2.0.0-beta.2', reason: 'prerelease' },
+      { name: 'only-beta', version: '1.0.0-beta.1', reason: 'prerelease' },
+      { name: 'taken', version: '1.2.0', reason: 'deprecated', deprecated: 'use 1.1.0' },
+    ])
+
+    const agent = await run({ dependencies }, { agent: true, audit: false })
+    expect(agent.stdout).toContain(
+      [
+        '## Newer versions that inup does not offer',
+        '',
+        "- accident 1000.0.0: above the registry's latest tag (0.89.1)",
+        '- eager 2.0.0-beta.2: a prerelease',
+        '- only-beta 1.0.0-beta.1: a prerelease',
+        '- taken 1.2.0: deprecated: `use 1.1.0`',
+      ].join('\n')
+    )
+  }, 30_000)
+
+  it('stays below the tag while the cooldown holds the version it is on', async () => {
+    const cooldown = { 'pnpm-workspace.yaml': 'minimumReleaseAge: 10080\n' }
+    const report = await reportOn({ dependencies: { young: '^1.0.0' } }, cooldown)
+    expect(report.outdated).toMatchObject([
+      { range: '1.1.0', latest: '1.1.0', heldByCooldown: { version: '1.2.0', count: 1 } },
+    ])
+    expect(report.notOffered).toMatchObject([above('young', '2.0.0', '1.2.0')])
+  }, 30_000)
+
+  it('names a fix that is only above the tag, and leaves it to the reader', async () => {
+    const dependencies = { hole: '^1.1.0' }
+    const { stdout, exitCode } = await run({ dependencies }, { check: true })
+    expect(stdout).toContain(
+      "  hole  ^1.1.0  [vuln: 1 high → fixed by 2.0.0, which is above the registry's latest tag (1.1.0)]"
+    )
+    expect(exitCode).toBe(0)
+
+    const report = JSON.parse((await run({ dependencies }, { json: true })).stdout)
+    expect(report.summary).toMatchObject({ outdated: 0, vulnerable: 1, heldFixes: 0 })
+    expect(report.vulnerableWithoutUpdate).toMatchObject([
+      {
+        latest: '1.1.0',
+        reason: 'notOffered',
+        advisoriesByVersion: { '2.0.0': [] },
+        vulnerability: { fixedByLatest: false, notOfferedFix: { version: '2.0.0', clears: 1 } },
+      },
+    ])
+
+    await run({ dependencies: { hole: '^1.0.0' } }, { apply: true, target: 'latest' })
+    expect(JSON.parse(read('package.json')).dependencies).toEqual({ hole: '^1.1.0' })
+    const agent = await run({ dependencies: { hole: '^1.0.0' } }, { agent: true })
+    expect(agent.stdout).toContain(
+      "2.0.0 fixes it, but inup does not offer it, because it is above the registry's latest tag (1.1.0)"
+    )
+  }, 30_000)
+
+  it('has the release notes up to the tag, with those of the deprecated versions on the way', async () => {
+    const history = async (name: string, range: string) => {
+      const flags = { json: true, changelog: true, audit: false, packages: [name] }
+      const { stdout } = await run({ dependencies: { [name]: range } }, flags)
+      return JSON.parse(stdout).changelogs[0]
+    }
+    expect(await history('accident', '^0.79.0')).toMatchObject({
+      to: '0.89.1',
+      breaking: ['0.89.1'],
+      omitted: ['0.79.7', '0.89.1'],
+    })
+    expect(await history('taken', '^1.0.0')).toMatchObject({
+      to: '1.1.0',
+      omitted: ['1.0.1', '1.0.2', '1.1.0'],
+    })
+  }, 30_000)
+})

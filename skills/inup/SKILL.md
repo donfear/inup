@@ -76,6 +76,9 @@ takes every breaking update in the repo at once: only do that when asked to.
   releases. Don't turn it off, and don't install that version another way.
 - **Held back by ignoreMajor** and **pinned pnpm patches** are the project's own decisions. Report
   them, and leave them.
+- **Newer versions that inup does not offer** are above the registry's `latest` tag, deprecated or a
+  prerelease: not what their authors mean for everybody. Don't install one unless asked to. When one
+  is the only fix for a vulnerability, tell the user which it is and why inup leaves it out.
 - **The fix is held back** means that a version fixes a known vulnerability, and the cooldown,
   `ignoreMajor` or both keep it out. Tell the user which version it is, what to change to get it, and
   any vulnerability it has itself, all of which the report has. Whether to take it is their decision.

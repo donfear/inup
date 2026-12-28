@@ -15,6 +15,7 @@ export interface VulnerabilitySummary {
   heldFix?: HeldFix // The release-age cooldown holds back a version that fixes it
   heldFixUnknown?: 'checking' | 'failed' // Whether one of the versions it holds back does isn't known, not yet or at all
   ignoredFix?: IgnoredFix // ignoreMajor and the cooldown both hold back a version that fixes it
+  notOfferedFix?: NotOfferedFix // A version that inup does not offer fixes it
 }
 
 /** A version the release-age cooldown holds back, as of the scan. */
@@ -47,6 +48,20 @@ export interface HeldFix extends HeldUpgrade, FixedAdvisories {}
 
 /** The same for a version that ignoreMajor rules out as well, so waiting is not enough. */
 export interface IgnoredFix extends HeldVersion, FixedAdvisories {}
+
+/**
+ * A version that would be on offer, if it were not that the registry's `latest` tag is on an older
+ * one, that its author deprecated it while another one fits, or that it is a prerelease.
+ */
+export interface NotOffered {
+  version: string
+  reason: 'aboveLatestTag' | 'deprecated' | 'prerelease'
+  latestTag?: string // With aboveLatestTag: the version the tag is on
+  deprecated?: string // With deprecated: what its author says
+}
+
+/** The same for one that fixes a known vulnerability nothing on offer fixes. */
+export interface NotOfferedFix extends NotOffered, FixedAdvisories {}
 
 /** The list that exempts packages from the cooldown in effect. */
 export interface ReleaseAgeExcludeSetting {
@@ -101,7 +116,9 @@ export interface PackageInfo {
   deprecated?: string // npm deprecation message for the latest version, if any
   enginesNode?: string // declared engines.node range for the latest version, if any
   vulnerability?: VulnerabilitySummary // Security vulnerability info (loaded on demand)
-  allVersions?: string[] // All available versions from registry
+  allVersions?: string[] // The versions up to the ones on offer, as far as the package's own channel goes
+  skippedVersions?: string[] // Of those, the newer ones that are not on offer because they are deprecated
+  notOffered?: NotOffered[] // What would be on offer otherwise, and why it is not
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
   heldUpgrades?: HeldUpgrade[] // All the versions heldByCooldown counts, the lowest first
   heldMajors?: HeldVersion[] // Not in those: the ones that ignoreMajor rules out as well, the lowest first

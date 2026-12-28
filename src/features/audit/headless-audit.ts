@@ -1,5 +1,5 @@
 import type { PackageInfo } from '../../shared/types'
-import { findHeldFixes } from './held-fix'
+import { checkable, findHeldFixes } from './held-fix'
 import type { KnownAdvisories } from './known-advisories'
 import { worstFirst } from './severity'
 import type { HeadlessVulnerability, VersionAdvisory } from './types'
@@ -11,13 +11,14 @@ type Installed = ReadonlyMap<PackageInfo, string | undefined>
 /** Every version of a package that the report says something about, the declared one aside. */
 export function versionsInQuestion(pkg: PackageInfo, installed: string | undefined): string[] {
   const held = [...(pkg.heldUpgrades ?? []), ...(pkg.heldMajors ?? [])].map((one) => one.version)
-  const versions = [installed, pkg.applied, pkg.rangeVersion, pkg.latestVersion, ...held]
+  const beyond = checkable(pkg.notOffered).map((one) => one.version)
+  const versions = [installed, pkg.applied, pkg.rangeVersion, pkg.latestVersion, ...held, ...beyond]
   return versions.filter((version) => version !== undefined)
 }
 
 /**
- * The known vulnerabilities of each package, and which upgrade fixes them: the ones on offer, and
- * those the release-age cooldown holds back, so that a fix that only has to wait is never missed.
+ * The known vulnerabilities of each package, and which upgrade fixes them: the ones on offer, those
+ * the release-age cooldown holds back, and those that are not offered, so that no fix is missed.
  *
  * Each package is matched on its own declared version, so lodash@^3 and lodash@^4 in two
  * workspaces never share advisories. Where the installed version is known it counts as well: it is

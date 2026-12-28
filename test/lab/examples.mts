@@ -165,10 +165,35 @@ export const EXAMPLES: Record<string, Example> = {
     packages: { pkg: { '0.0.0-0': 1, '1.0.0': 400, '1.2.0': 100 } },
     latest: { pkg: '0.0.0-0' },
   },
+  'a latest tag within the range, on a version that is too young': {
+    ...{ manager: 'pnpm', cooldownDays: 7 },
+    manifests: [at('', use('pkg', '^1.0.0'))],
+    packages: { pkg: { '1.0.0': 400, '1.1.0': 300, '1.2.0': 1, '1.3.0': 200, '2.0.0': 100 } },
+    latest: { pkg: '1.2.0' },
+  },
+  'a version published by accident, and a broken one in the range': {
+    manifests: [at('', use('pkg', '^1.0.0'), use('old', '^1.0.0'))],
+    packages: { pkg: { ...PKG, '1000.0.0': 10 }, old: { '1.0.0': 400, '1.1.0': 300 } },
+    deprecated: { pkg: ['1.9.0', '1000.0.0'], old: ['1.0.0', '1.1.0'] },
+  },
   'the latest tag on an alpha of the next major': {
     manifests: [at('', use('pkg', '1.0.0'))],
     packages: { pkg: { '1.0.0': 400, '2.0.0-alpha.1': 1 } },
     latest: { pkg: '2.0.0-alpha.1' },
+  },
+  'a beta, with a stable major and the candidate of another one after it': {
+    manifests: [at('', use('pkg', '^1.0.0-beta.1'))],
+    packages: { pkg: { '1.0.0-beta.1': 400, '2.0.0': 300, '3.0.0-rc.1': 1 } },
+  },
+  'a build with a commit in its version': {
+    manifests: [at('', use('pkg', '3.0.0-canary-1620f7b9-20261111'))],
+    packages: {
+      pkg: {
+        '2.9.0': 100,
+        '3.0.0-canary-1620f7b9-20261111': 47,
+        '3.0.0-canary-2363bc2b-20261105': 53,
+      },
+    },
   },
   'a beta of a version that was never released': {
     manifests: [at('', use('pkg', '~10.0.0-beta.6'))],

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseKeys, randomSession } from '../../lab/fuzz.mts'
-import { buildPreset, isUnordered, targets } from '../../lab/presets.mts'
+import { buildPreset, isUnordered, offeredOf, targets } from '../../lab/presets.mts'
 
 describe('isUnordered', () => {
   it.each([
@@ -40,6 +40,35 @@ describe('targets', () => {
   })
 })
 
+describe('offeredOf', () => {
+  const offered = (installed: string, tag: string | undefined, ...releases: string[]) =>
+    offeredOf(
+      {
+        name: 'pkg',
+        releases: releases.map((one) => ({
+          version: one.replace('!', ''),
+          ...(one.endsWith('!') && { deprecated: 'gone' }),
+        })),
+        ...(tag && { tags: { latest: tag } }),
+      },
+      installed
+    ).map(({ version }) => version)
+
+  it('stops at the latest tag, unless the version in use is above it', () => {
+    expect(offered('1.0.0', '1.2.0', '1.0.0', '1.2.0', '2.0.0')).toEqual(['1.0.0', '1.2.0'])
+    expect(offered('1.3.0', '1.2.0', '1.3.0', '2.0.0')).toEqual(['1.3.0', '2.0.0'])
+    expect(offered('1.0.0', undefined, '1.0.0', '2.0.0')).toEqual(['1.0.0', '2.0.0'])
+  })
+
+  it('leaves out a deprecated version while another one fits', () => {
+    expect(offered('1.0.0', undefined, '1.0.0', '1.1.0!')).toEqual(['1.0.0'])
+    expect(offered('1.0.0', undefined, '1.0.0!', '1.1.0!', '1.2.0', '1.3.0!')).toEqual([
+      ...['1.0.0', '1.1.0', '1.2.0'],
+    ])
+    expect(offered('1.0.0', undefined, '1.0.0!', '1.1.0!', '2.0.0-rc.1')).toHaveLength(3)
+  })
+})
+
 describe('presets', () => {
   it('builds the same project from the same seed, and another from the next', () => {
     expect(buildPreset('random:7')).toEqual(buildPreset('random:7'))
@@ -70,7 +99,7 @@ describe('marks', () => {
     expect(marks('mixed')).toMatchObject({
       ...{ 'low-risk': 'LOW', 'moderate-risk': 'MOD', 'high-risk': 'HIGH' },
       ...{ 'critical-risk': 'CRIT', 'both-targets': '' },
-      ...{ deprecated: 'DEPR', 'needs-newer-node': 'ENG' },
+      ...{ deprecated: 'DEPR', 'taken-back': '', 'needs-newer-node': 'ENG' },
     })
     expect(marks('cooldown')).toMatchObject({ 'all-old': '', 'all-young': 'HELD' })
   })

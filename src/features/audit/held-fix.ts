@@ -1,10 +1,14 @@
+import * as semver from 'semver'
 import { formatAge } from '../../shared/duration'
+import { describeNotOffered } from '../../shared/offers'
 import type {
   FixedAdvisories,
   HeldFix,
   HeldUpgrade,
   HeldVersion,
   IgnoredFix,
+  NotOffered,
+  NotOfferedFix,
   PackageInfo,
   VulnerabilitySeverity,
   VulnerabilitySummary,
@@ -24,14 +28,16 @@ interface Upgrades {
   majorIgnored?: boolean
   heldUpgrades?: HeldUpgrade[]
   heldMajors?: HeldVersion[]
+  notOffered?: NotOffered[]
   applied?: string
 }
 
 /**
- * The held versions that fix what nothing on offer fixes: `heldFix` only has to wait, `ignoredFix`
- * is one that ignoreMajor rules out as well. Each is the lowest of those with the fewest advisories,
- * which changes the least. One that has some itself still counts when they are fewer than the package
- * has now, or a critical hole with a fix would go unmentioned because of a lesser one without.
+ * The versions that fix what nothing on offer fixes: `heldFix` only has to wait, `ignoredFix` is one
+ * that ignoreMajor rules out as well, `notOfferedFix` one that is not offered at all. Each is the
+ * lowest of those with the fewest advisories, which changes the least. One that has some itself still
+ * counts when they are fewer than the package has now, or a critical hole with a fix would go
+ * unmentioned because of a lesser one without.
  *
  * "Now" is what was just written, if anything was, and what is `installed`. `counted` are the
  * advisories the report counts, which after an upgrade has those from before it too. Versions that
@@ -42,13 +48,13 @@ export function findHeldFixes(
   counted: VulnerabilityInfo[],
   known: KnownAdvisories,
   installed?: string
-): { heldFix?: HeldFix; ignoredFix?: IgnoredFix } {
+): { heldFix?: HeldFix; ignoredFix?: IgnoredFix; notOfferedFix?: NotOfferedFix } {
   const declared = pkg.applied ?? pkg.currentVersion
   const of = (version: string) => known.of(pkg.name, version)
   const now = new Set(of(declared) ?? counted)
   for (const advisory of (installed && of(installed)) || []) now.add(advisory)
 
-  const find = <T extends HeldVersion>(held: T[] = [], others: string[]) => {
+  const find = <T extends { version: string }>(held: T[] = [], others: string[]) => {
     let best: (T & FixedAdvisories) | undefined
     let fewest = now.size
     for (const candidate of held) {
@@ -77,7 +83,20 @@ export function findHeldFixes(
   const heldFix = find(pkg.heldUpgrades, pkg.hasMajorUpdate ? [...offers, latestVersion] : offers)
   const nearer = [...offers, latestVersion, ...(heldFix ? [heldFix.version] : [])]
   const ignoredFix = find(pkg.heldMajors, nearer)
-  return { ...(heldFix ? { heldFix } : {}), ...(ignoredFix ? { ignoredFix } : {}) }
+  const notOfferedFix = find(
+    checkable(pkg.notOffered),
+    ignoredFix ? [...nearer, ignoredFix.version] : nearer
+  )
+  return {
+    ...(heldFix ? { heldFix } : {}),
+    ...(ignoredFix ? { ignoredFix } : {}),
+    ...(notOfferedFix ? { notOfferedFix } : {}),
+  }
+}
+
+/** Without the prereleases: npm says nothing about their advisories, which is not that there are none. */
+export function checkable(notOffered: NotOffered[] = []): NotOffered[] {
+  return notOffered.filter(({ version }) => semver.prerelease(version) === null)
 }
 
 /**
@@ -89,17 +108,20 @@ export function describeFix({ clears, adds }: FixedAdvisories, count: number): s
   return `fixes ${clears}${adds ? `, has ${adds} of its own` : ''}`
 }
 
-/** The fix that the config keeps out, with or without the cooldown; undefined when there is none. */
-export function fixBeyondConfig(
+/** The fix that waiting doesn't bring, and what keeps it out; undefined when there is none. */
+export function fixOutOfReach(
   { latestVersion, majorIgnored }: Pick<PackageInfo, 'latestVersion' | 'majorIgnored'>,
-  { count, fixedByLatest, ignoredFix }: Vulnerability
+  { count, fixedByLatest, ignoredFix, notOfferedFix }: Vulnerability
 ): string | undefined {
   if (majorIgnored && fixedByLatest) {
     return `fixed by ${latestVersion}, which ignoreMajor holds back`
   }
-  if (!ignoredFix) return undefined
-  const version = `${ignoredFix.version}, which ignoreMajor and the cooldown hold back`
-  const does = describeFix(ignoredFix, count)
+  const fix = ignoredFix ?? notOfferedFix
+  if (!fix) return undefined
+  const why =
+    'reason' in fix ? `is ${describeNotOffered(fix)}` : 'ignoreMajor and the cooldown hold back'
+  const version = `${fix.version}, which ${why}`
+  const does = describeFix(fix, count)
   return does === 'fixes it' ? `fixed by ${version}` : `${version}, ${does}`
 }
 
@@ -107,7 +129,7 @@ export function fixBeyondConfig(
  * A known vulnerability that leaves something to do which no upgrade does: take the version with the
  * fix early, or go back from one that the cooldown would not have let in. `verdict` says what is
  * known of the versions newer than that one, if there are any, and `beyond` which version does more
- * than the held fix, if the config keeps one out.
+ * than the held fix, if waiting doesn't bring it.
  */
 export type CooldownNotice = {
   name: string
@@ -130,7 +152,7 @@ type Subject = Pick<
 >
 type Vulnerability = Pick<
   VulnerabilitySummary,
-  'count' | 'highestSeverity' | 'heldFix' | 'heldFixUnknown' | 'ignoredFix'
+  'count' | 'highestSeverity' | 'heldFix' | 'heldFixUnknown' | 'ignoredFix' | 'notOfferedFix'
 > & { fixedByLatest?: boolean; fixUnknown?: true }
 
 /** The notice about `vulnerability`; none when an upgrade, or nobody yet, has to fix it. */
@@ -139,14 +161,15 @@ export function cooldownNotice(pkg: Subject, vulnerability: Vulnerability): Cool
   const { count, highestSeverity, heldFix } = vulnerability
   const notice = { name, current, count, highestSeverity }
   if (heldFix) {
-    const beyond = vulnerability.ignoredFix && fixBeyondConfig(pkg, vulnerability)
+    const { ignoredFix, notOfferedFix } = vulnerability
+    const beyond = (ignoredFix ?? notOfferedFix) && fixOutOfReach(pkg, vulnerability)
     return [{ ...notice, heldFix, heldVersions: heldByCooldown?.count ?? 1, beyond }]
   }
   return installed ? [{ ...notice, installed, verdict: verdictOnNewer(pkg, vulnerability) }] : []
 }
 
 function verdictOnNewer(pkg: Subject, vulnerability: Vulnerability): string | undefined {
-  const beyond = fixBeyondConfig(pkg, vulnerability)
+  const beyond = fixOutOfReach(pkg, vulnerability)
   if (beyond || !pkg.heldByCooldown) return beyond
   const { version } = pkg.heldByCooldown
   return vulnerability.fixUnknown || vulnerability.heldFixUnknown

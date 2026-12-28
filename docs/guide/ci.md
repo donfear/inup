@@ -47,6 +47,18 @@ The install runs once in each project that changed: in its workspace root, or in
 
 When there is nothing it can write, `--apply` prints the report and says what keeps each package as it is: the `--target`, a peer range or a pnpm patch.
 
+## Which versions are offered
+
+The highest version number in a registry is not always the one meant for you: react-native has a 1000.0.0 that was published by accident, and a beta of the next line can be tagged `next`. So for both targets, in the picker and in every report:
+
+- **Nothing above the registry's `latest` tag.** That tag is the version `npm install <name>` gives you. If the version you use is above it already, it stays, and any newer one is offered. Where the registry has no such tag, or one on a version that doesn't exist, the highest version number counts.
+- **No deprecated version while another one fits.** When every newer version is deprecated, and yours too, they are offered, with the message.
+- **Prereleases only to a prerelease, and only of the same `major.minor.patch` and channel.** `2.0.0-beta.1` goes to `2.0.0-beta.2` and `2.0.0-rc.1`, not to `2.0.0-canary.5` or `3.0.0-beta.1`. `--target latest` takes the stable version once there is a newer one. Two builds that differ in a commit hash (`0.0.0-canary-1620f7b9-20261111`) have no order that a version number could tell, so inup leaves such a version alone unless there is a newer stable one.
+
+What is left out this way is never passed over in silence. The reports list it under "Not offered" with the reason, `--json` in [`notOffered`](json-schema.md#notoffered), and the picker in the details of the package (`i`). If only such a version fixes a known vulnerability, inup says so where it reports the vulnerability, and leaves the decision to you.
+
+The [release-age cooldown](configuration.md#minimumreleaseage) comes on top: while the version the tag is on is too new, the newest older one is offered, never a newer one.
+
 ## pnpm catalogs work in every mode
 
 Dependencies declared as `catalog:` / `catalog:<name>` are resolved from `pnpm-workspace.yaml`; `--apply` writes the new range back into that file (comments and formatting preserved), and in `--json` output such entries carry a `"catalog"` field with their `packageJsonPath` pointing at `pnpm-workspace.yaml`.
@@ -66,7 +78,7 @@ Every advisory is **cross-referenced against the upgrade targets**, so you know 
 
 inup asks the registry about those versions too, so an upgrade that fixes one vulnerability and brings another isn't called a fix. This takes one more request per registry, only when something is vulnerable. If it fails, `fixUnknown: true` says that a `false` may mean unknown.
 
-With a [release-age cooldown](configuration.md#minimumreleaseage), the version that fixes an advisory may still be held back. inup doesn't apply it, but it never passes over it either: `vulnerability.heldFix` has the version and what to change to get it now, stderr says the same under `--apply` and `--json`, and `--check` exits `1` even when there is nothing else to upgrade. A vulnerability that no version fixes, or whose fix [`ignoreMajor`](configuration.md#ignoremajor) rules out, held back or not, is shown in the report but doesn't fail the check, because no upgrade on offer would make it pass. The exception is a vulnerable version that is itself inside the cooldown: that may be a bad release, and an older version may be safe, so it does fail the check.
+With a [release-age cooldown](configuration.md#minimumreleaseage), the version that fixes an advisory may still be held back. inup doesn't apply it, but it never passes over it either: `vulnerability.heldFix` has the version and what to change to get it now, stderr says the same under `--apply` and `--json`, and `--check` exits `1` even when there is nothing else to upgrade. A vulnerability that no version fixes, or whose fix [`ignoreMajor`](configuration.md#ignoremajor) rules out, held back or not, or that only [a version inup doesn't offer](#which-versions-are-offered) fixes, is shown in the report but doesn't fail the check, because no upgrade on offer would make it pass. The exception is a vulnerable version that is itself inside the cooldown: that may be a bad release, and an older version may be safe, so it does fail the check.
 
 A vulnerable package with nothing to upgrade to isn't in `outdated`. It is in [`vulnerableWithoutUpdate`](json-schema.md#vulnerablewithoutupdate), with the `reason`, and with `installedInCooldown` when the vulnerable version is itself inside the cooldown. To fail a build on every known vulnerability, whether it can be fixed or not:
 

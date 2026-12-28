@@ -8,6 +8,7 @@
     "summary",
     "outdated",
     "heldByCooldown",
+    "notOffered",
     "vulnerableWithoutUpdate",
     "failed",
     "unaudited",
@@ -105,6 +106,13 @@
       "description": "Every package with a version withheld by the release-age cooldown, outdated or not. One entry per file that declares it.",
       "items": {
         "$ref": "#/definitions/cooldownHoldEntry"
+      }
+    },
+    "notOffered": {
+      "type": "array",
+      "description": "Every version that would be on offer if it were not above the registry's `latest` tag, deprecated, or a prerelease. The package can be outdated or not. One entry per file that declares it.",
+      "items": {
+        "$ref": "#/definitions/notOfferedEntry"
       }
     },
     "vulnerableWithoutUpdate": {
@@ -310,7 +318,7 @@
         },
         "latest": {
           "type": "string",
-          "description": "The newest version published. With a release-age cooldown, the newest one old enough."
+          "description": "The newest version that inup offers: at most the one the registry's `latest` tag is on, and not a deprecated one while another fits. With a release-age cooldown, the newest one old enough."
         },
         "type": {
           "type": "string",
@@ -362,6 +370,13 @@
         },
         "heldByCooldown": {
           "$ref": "#/definitions/cooldownHold"
+        },
+        "notOffered": {
+          "type": "array",
+          "description": "The newer versions of this package that are not on offer for another reason than the cooldown or ignoreMajor.",
+          "items": {
+            "$ref": "#/definitions/notOffered"
+          }
         },
         "heldByPatch": {
           "type": "string",
@@ -491,7 +506,7 @@
         },
         "latest": {
           "type": "string",
-          "description": "The newest version published. With a release-age cooldown, the newest one old enough, which can be older than `current`. \"unknown\" when the registry lookup failed."
+          "description": "The newest version that inup offers, as in `outdated`. With a release-age cooldown, the newest one old enough, which can be older than `current`. \"unknown\" when the registry lookup failed."
         },
         "reason": {
           "type": "string",
@@ -500,9 +515,10 @@
             "ignoreMajor",
             "heldByCooldown",
             "ignoreMajorAndCooldown",
+            "notOffered",
             "notChecked"
           ],
-          "description": "Why there is no update that fixes it. noFix: no version does that inup would offer, with or without the cooldown and ignoreMajor. ignoreMajor: `latest` fixes it, and the config file's ignoreMajor holds it back. heldByCooldown: `vulnerability.heldFix` does, and the release-age cooldown holds it back. ignoreMajorAndCooldown: `vulnerability.ignoredFix` does, and both hold it back. notChecked: the registry did not answer."
+          "description": "Why there is no update that fixes it. noFix: no version does that inup would offer, with or without the cooldown and ignoreMajor. ignoreMajor: `latest` fixes it, and the config file's ignoreMajor holds it back. heldByCooldown: `vulnerability.heldFix` does, and the release-age cooldown holds it back. ignoreMajorAndCooldown: `vulnerability.ignoredFix` does, and both hold it back. notOffered: `vulnerability.notOfferedFix` does, and inup doesn't offer it. notChecked: the registry did not answer."
         },
         "installed": {
           "type": "string",
@@ -513,6 +529,13 @@
         },
         "heldByCooldown": {
           "$ref": "#/definitions/cooldownHold"
+        },
+        "notOffered": {
+          "type": "array",
+          "description": "As in `outdated`.",
+          "items": {
+            "$ref": "#/definitions/notOffered"
+          }
         },
         "installedInCooldown": {
           "type": "object",
@@ -577,6 +600,98 @@
           "type": "integer",
           "minimum": 1,
           "description": "How many versions were withheld in total."
+        }
+      }
+    },
+    "notOffered": {
+      "type": "object",
+      "description": "A newer version that is not on offer, and why.",
+      "required": [
+        "version",
+        "reason"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "The version."
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "aboveLatestTag",
+            "deprecated",
+            "prerelease"
+          ],
+          "description": "aboveLatestTag: the registry's `latest` tag is on an older version. deprecated: its author deprecated it, and another version that is not fits. prerelease: it is one, and the project is not on its channel."
+        },
+        "latestTag": {
+          "type": "string",
+          "description": "With aboveLatestTag: the version the tag is on."
+        },
+        "deprecated": {
+          "type": "string",
+          "description": "With deprecated: the author's message."
+        }
+      }
+    },
+    "notOfferedEntry": {
+      "type": "object",
+      "description": "The same with the package, in one file.",
+      "required": [
+        "name",
+        "current",
+        "type",
+        "packageJsonPath",
+        "version",
+        "reason"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Package name."
+        },
+        "current": {
+          "type": "string",
+          "description": "The specifier as declared, including its ^ or ~ prefix."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "dependencies",
+            "devDependencies",
+            "optionalDependencies",
+            "peerDependencies"
+          ],
+          "description": "The dependency section it is declared in."
+        },
+        "packageJsonPath": {
+          "type": "string",
+          "description": "Absolute path of the file the range is declared in: a package.json, or pnpm-workspace.yaml for catalog entries."
+        },
+        "catalog": {
+          "type": "string",
+          "description": "The pnpm catalog the range is defined in: \"default\" or a named catalog. Absent for ranges declared in a package.json."
+        },
+        "version": {
+          "type": "string",
+          "description": "The version."
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "aboveLatestTag",
+            "deprecated",
+            "prerelease"
+          ],
+          "description": "aboveLatestTag: the registry's `latest` tag is on an older version. deprecated: its author deprecated it, and another version that is not fits. prerelease: it is one, and the project is not on its channel."
+        },
+        "latestTag": {
+          "type": "string",
+          "description": "With aboveLatestTag: the version the tag is on."
+        },
+        "deprecated": {
+          "type": "string",
+          "description": "With deprecated: the author's message."
         }
       }
     },
@@ -744,6 +859,47 @@
             }
           }
         },
+        "notOfferedFix": {
+          "type": "object",
+          "description": "The same for the versions that inup doesn't offer: see `notOffered`. Prereleases are left out, because the registry says nothing about them. Not counted in `summary.heldFixes`.",
+          "required": [
+            "version",
+            "reason",
+            "clears"
+          ],
+          "properties": {
+            "version": {
+              "type": "string",
+              "description": "The version with the fix."
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "aboveLatestTag",
+                "deprecated"
+              ],
+              "description": "As in `notOffered`."
+            },
+            "latestTag": {
+              "type": "string",
+              "description": "With aboveLatestTag: the version the tag is on."
+            },
+            "deprecated": {
+              "type": "string",
+              "description": "With deprecated: the author's message."
+            },
+            "clears": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "How many of the `count` advisories it doesn't have. It is free of known advisories when that is all of them and there is no `adds`."
+            },
+            "adds": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "How many advisories it has that are not among these. Absent when there are none."
+            }
+          }
+        },
         "advisories": {
           "type": "array",
           "items": {
@@ -801,7 +957,7 @@
     },
     "advisoriesByVersion": {
       "type": "object",
-      "description": "The known advisories of the installed version, `range`, `latest`, the written one, the held-back fixes and the newest version that ignoreMajor and the cooldown both hold back, by version. An empty list means that the registry was asked and knows of none; a version that is missing was not checked. Only for vulnerable packages, and not for those whose advisory request failed.",
+      "description": "The known advisories of the installed version, `range`, `latest`, the written one, the held-back fixes, the stable versions in `notOffered` and the newest version that ignoreMajor and the cooldown both hold back, by version. An empty list means that the registry was asked and knows of none; a version that is missing was not checked. Only for vulnerable packages, and not for those whose advisory request failed.",
       "additionalProperties": {
         "type": "array",
         "items": {
