@@ -783,7 +783,7 @@ describe('HeadlessRunner.run', () => {
       expect(mocks.upgraderCtor.mock.calls.at(-1)?.[1]).toEqual({ quiet: true, global: true })
       expect(printed).toHaveLength(1)
       expect(printed[0]).toContain('Upgraded 1 package in 1 file and installed.')
-      expect(printed[0]).toContain('`inup -g <names>')
+      expect(printed[0]).toContain('`inup -g NAMES ')
     })
 
     it('shows paths from the current directory when none is given', async () => {

@@ -41,13 +41,13 @@ Scanned 212 declared dependencies. Packages with a compatible update: 9, with a 
 
 ## Next steps
 
-- `inup --apply --agent` writes the compatible updates and installs. Add `--verify "<test command>"` to put back the ones the tests fail with.
+- `inup --apply --agent` writes the compatible updates and installs. Add `--verify "npm test"`, or whatever runs the tests here, to put back the ones they fail with.
 - `inup undici --apply --agent` writes only the updates that fix a vulnerability.
-- `inup <names> --agent --changelog` shows what a breaking update changes.
+- `inup NAMES --agent --changelog` shows what a breaking update changes.
 
 ## Vulnerable: a compatible update fixes it
 
-- undici ^7.10.0 → 7.11.0: moderate, Denial of Service in undici https://github.com/advisories/GHSA-…
+- undici ^7.10.0 → 7.11.0: moderate, `Denial of service in undici` https://github.com/advisories/GHSA-aaaa-bbbb-cccc
 
 ## Compatible updates
 

@@ -28,5 +28,5 @@ export function insertInListOrder(names: string[], name: string): void {
  * JSONStream does. The few with one of `!'()*` in them are not covered.
  */
 export function isPackageName(name: string): boolean {
-  return name.length <= 214 && /^(?:@[a-z\d~-][\w.~-]*\/)?[a-z\d~-][\w.~-]*$/i.test(name)
+  return name.length <= 214 && /^(?:@[a-z\d~-][\w.~-]*\/_*)?[a-z\d~-][\w.~-]*$/i.test(name)
 }

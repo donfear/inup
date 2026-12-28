@@ -143,9 +143,9 @@ describe('docs/guide/agents.md', () => {
     const total = [...outdated, ...inFiles(212 - outdated.length, { isOutdated: false })]
     const advisory = {
       id: 1,
-      title: 'Denial of Service in undici',
+      title: 'Denial of service in undici',
       severity: 'moderate' as const,
-      url: 'https://github.com/advisories/GHSA-…',
+      url: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc',
       vulnerableVersions: '<7.10.1',
       fixedByRange: true,
       fixedByLatest: true,

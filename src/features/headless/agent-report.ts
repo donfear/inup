@@ -63,7 +63,7 @@ export function renderAgentReport(
   // From here on, nothing in the report can be more than a word or a quotation.
   const report = quoted(unquoted, unquotedContext.root)
   const context = quoted({ ...unquotedContext, only }, unquotedContext.root)
-  const args = commandArguments(unquoted.outdated, only)
+  const args = commandArguments(unquoted.outdated, only, context.only)
 
   const rows = toRows(report.outdated)
   const own = rows.filter((row) => !row.peer)
@@ -177,6 +177,9 @@ function describe(row: Row, detailed: boolean): string[] {
   if (advisories.length > 0) {
     const but = safe ? `, but the installed ${[...row.installed].join(', ')} is not affected` : ''
     facts.push(vulnerabilityFact(advisories, detailed) + but)
+  }
+  if (compatible && isBreakingUpgrade([...row.declared][0], compatible)) {
+    facts.push(`the range allows ${compatible}, but every 0.0.x release may break something`)
   }
   if (entry.majorIgnored) facts.push(`${entry.latest} is held back by ignoreMajor in the config`)
   if (entry.heldByPatch) {
@@ -303,9 +306,15 @@ interface CommandArguments {
   byName: Map<string, string>
   /** The filters of this run, or undefined when one can't be written: fewer would mean more packages. */
   only?: string
+  /** The filters that can't be written, as the report shows them. */
+  leftOut: string[]
 }
 
-function commandArguments(outdated: HeadlessReportEntry[], only: string[]): CommandArguments {
+function commandArguments(
+  outdated: HeadlessReportEntry[],
+  only: string[],
+  shown: string[]
+): CommandArguments {
   const filters = only.map(shellArgument)
   const byName = new Map<string, string>()
   for (const { name } of outdated) {
@@ -313,7 +322,8 @@ function commandArguments(outdated: HeadlessReportEntry[], only: string[]): Comm
     const argument = isPackageName(name) ? shellArgument(name) : undefined
     if (argument) byName.set(name, argument)
   }
-  return { byName, only: filters.includes(undefined) ? undefined : filters.join(' ') }
+  const leftOut = shown.filter((_, i) => filters[i] === undefined)
+  return { byName, only: leftOut.length > 0 ? undefined : filters.join(' '), leftOut }
 }
 
 /** The commands that act on the report, as this run was started. */
@@ -321,7 +331,7 @@ function nextSteps(
   own: Row[],
   detailed: boolean,
   { summary, changelogs }: HeadlessReport,
-  { verify, only, global }: AgentReportContext,
+  { verify, global }: AgentReportContext,
   args: CommandArguments
 ): string[] {
   const inup = global ? 'inup -g' : 'inup'
@@ -337,7 +347,7 @@ function nextSteps(
     const check =
       verify || global
         ? ''
-        : ' Add `--verify "test command"` to put back the ones the tests fail with.'
+        : ' Add `--verify "npm test"`, or whatever runs the tests here, to put back the ones they fail with.'
     steps.push(`- \`${all} --apply --agent\` writes the compatible updates and installs.${check}`)
   }
   // Asked to fix the vulnerabilities, a reader should not have to work out how to do only that.
@@ -375,7 +385,7 @@ function nextSteps(
   }
   if (steps.length > 0) {
     const unsafe = new Set([
-      ...(args.only === undefined ? only : []),
+      ...args.leftOut,
       ...own.flatMap((row) => (args.byName.has(row.name) ? [] : row.name)),
     ])
     if (unsafe.size > 0) steps.push(unsafeNamesLine([...unsafe]))
