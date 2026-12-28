@@ -27,7 +27,8 @@ test/
 ├── integration/             # Integration tests
 │   ├── package-managers.test.ts
 │   ├── services.test.ts
-│   └── apply-config-invariant.test.ts
+│   ├── apply-config-invariant.test.ts
+│   └── vulnerable-versions.test.ts    # the built CLI against a local registry
 ├── fixtures/                # Test fixtures and factories
 │   ├── test-package/        # Sample package for integration detection tests
 │   ├── package-info-factory.ts        # makePackageInfo(overrides)
@@ -35,6 +36,9 @@ test/
 │   └── performance-snapshot-factory.ts # makeSnapshot(overrides)
 └── helpers/                 # Shared test infrastructure
     ├── setup.ts             # hoisted() wrapper around vi.hoisted
+    ├── cli-project.ts       # createCliProject() — built CLI, registry and npm for one test file
+    ├── known-advisories.ts  # knownFor() — what an audit found out, for unit tests
+    ├── advisory-endpoint.ts # answers about advisories the way npm's bulk endpoint does
     ├── screen.ts            # screenOf(output) — what a terminal shows after it
     ├── fake-stdin.ts        # installFakeStdin() — raw-mode TTY stand-in
     └── terminal-capture.ts  # captureStdout()/captureStderr() with geometry
@@ -68,6 +72,24 @@ function/branch coverage drops below the configured floor.
 - Genuinely untestable code (e.g. `process.on('exit')` emergency handlers that
   only run during real process teardown) is marked with `/* v8 ignore start */`
   … `/* v8 ignore stop */` and a comment explaining why. Use this sparingly.
+
+## Testing what a run prints and writes
+
+A bug that people saw in a report, an exit code or a written file gets a test that
+runs the built CLI, because parts that are right one by one can still add up to a
+wrong report. **`createCliProject(packages, advisories)`**
+([helpers/cli-project.ts](helpers/cli-project.ts)) builds the CLI once per test file
+and starts an npm registry on this machine. `reset(files)` sets up a project,
+`inup(args)` runs in it and returns stdout, stderr, the exit code and every advisory
+request, and `read(path)` shows what is on the disk afterwards. Its `npm` installs
+the lowest version each range allows, or refuses to. No request leaves the machine.
+
+The advisory endpoint answers like npm's: only about the versions it was asked
+about, and with only the ranges they are in. A stub that always returns every
+advisory hides a missing question.
+
+These runs are processes of their own, so they add nothing to the coverage. The
+branches still need unit tests.
 
 ## Testing the interactive TUI
 

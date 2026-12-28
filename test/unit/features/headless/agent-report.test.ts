@@ -1,13 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  auditKey,
-  KnownAdvisories,
-  type PackageVulnerabilities,
-  summarizeVulnerabilities,
-  upgradeClears,
-  type VulnerabilityInfo,
-  versionsInQuestion,
-} from '../../../../src/features/audit'
+import { summarizeVulnerabilities, type VulnerabilityInfo } from '../../../../src/features/audit'
 import type { ReleaseHistory } from '../../../../src/features/changelog'
 import {
   type AgentReportContext,
@@ -17,6 +9,7 @@ import {
 import type { HeadlessRunFindings } from '../../../../src/features/headless/report'
 import type { PackageInfo } from '../../../../src/shared/types'
 import { makePackageInfo } from '../../../fixtures/package-info-factory'
+import { makeAdvisory as advisory, knownFor } from '../../../helpers/known-advisories'
 
 const CONTEXT: AgentReportContext = { root: '/repo', only: [], global: false, apply: false }
 
@@ -31,14 +24,6 @@ const breaking = (name: string, overrides?: Partial<PackageInfo>) =>
     ...overrides,
   })
 
-const advisory = (id: number, vulnerable_versions: string, severity = 'high', title?: string) => ({
-  id,
-  title: title ?? `Hole ${id}`,
-  severity: severity as VulnerabilityInfo['severity'],
-  url: `https://github.com/advisories/GHSA-${id}`,
-  vulnerable_versions,
-})
-
 interface Extras extends HeadlessRunFindings {
   all?: PackageInfo[]
   /** Every advisory of each vulnerable package. Null for a run without an audit. */
@@ -47,37 +32,13 @@ interface Extras extends HeadlessRunFindings {
   asked?: boolean
 }
 
-/** What a run would know after it asked about every version it has something to say on. */
-function audit(
-  all: PackageInfo[],
-  holes: Map<PackageInfo, VulnerabilityInfo[]>,
-  installed: ReadonlyMap<PackageInfo, string | undefined>,
-  asked: boolean
-) {
-  const declared: { name: string; version: string }[] = []
-  const found = new Map<string, PackageVulnerabilities>()
-  for (const pkg of all) {
-    const { name, currentVersion } = pkg
-    const more = asked ? versionsInQuestion(pkg, installed.get(pkg)) : []
-    for (const version of [currentVersion, ...more]) {
-      declared.push({ name, version })
-      const vulnerabilities = (holes.get(pkg) ?? []).filter(
-        (hole) => !upgradeClears(version, hole.vulnerable_versions)
-      )
-      const highestSeverity = vulnerabilities[0]?.severity ?? null
-      found.set(auditKey(name, version), { packageName: name, vulnerabilities, highestSeverity })
-    }
-  }
-  return new KnownAdvisories(declared, found)
-}
-
 const render = (
   outdated: PackageInfo[],
   context: Partial<AgentReportContext> = {},
   { all = outdated, holes = new Map(), asked = true, ...findings }: Extras = {}
 ) => {
   const installed = findings.installed ?? new Map(all.map((one) => [one, undefined]))
-  const known = audit(all, holes ?? new Map(), installed, asked)
+  const known = knownFor(all, holes ?? new Map(), installed, asked)
   const vulnerabilities = holes && summarizeVulnerabilities(all, known, installed)
   const report = buildHeadlessReport(all, outdated, vulnerabilities, {
     ...findings,
