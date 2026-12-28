@@ -24,7 +24,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - `ignoreMajor` holds back a new `0.y` (or `0.0.z`) for exact versions, `>=` and `~0.0.z` too, not only for `^`.
-- An update is called major only when it breaks something by its version number. `~1.2.3` to 1.9.0, which is outside of the range but breaks nothing, is now "outside its range".
+- The text report and the summary after an upgrade call an update major only when it is one by its version number. `~1.2.3` to 1.9.0, which `~` leaves out but which breaks nothing, is now "outside its range".
 - With `--verify`, an upgrade that can't be installed is reported as that, with `installFailed: true` in the `--json` report and a list of its own in the GitHub Action's pull request. It used to be blamed on the verify command, which never ran with it.
 - A package that asks for a Node.js version in words, not as a version range, no longer has those words shown as a requirement.
 - Release notes are found when a changelog heads 9.0.0 with `## 9.0`, as lru-cache does.
