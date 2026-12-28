@@ -137,7 +137,7 @@ describe('the pull request of the GitHub Action', () => {
           line.includes('⚠️ **major**')
         )
         expect(breaking).toHaveLength(target === 'latest' ? 3 : 0)
-        const left = sectionIn(body, '⏭️ Newer versions outside the declared range (not applied)')
+        const left = sectionIn(body, '⏭️ Bigger updates than inup makes by default (not applied)')
         expect(left.filter((line) => line.startsWith('- '))).toHaveLength(
           target === 'latest' ? 0 : 4
         )
@@ -145,6 +145,37 @@ describe('the pull request of the GitHub Action', () => {
       SLOW
     )
   })
+
+  it.each([
+    ['patch', '`1.0.1`'],
+    ['minor', '`1.1.0`'],
+  ])(
+    'says nothing about ranges that is untrue of an exact version or of >=, with target %s',
+    async (target, written) => {
+      const manifest = {
+        name: 'app',
+        dependencies: { all: '1.0.0' },
+        peerDependencies: { [MANY[0]]: '>=1.0.0' },
+      }
+      const { body, report } = await upgrade({ 'package.json': manifest }, { target })
+      // 1.1.0 is not in 1.0.0, and 2.0.0 is in >=1.0.0.
+      expect(body).not.toMatch(/declared range|in range|outside/i)
+      expect(report.summary.major).toBe(2)
+      expect(countsIn(body)).toHaveProperty('with a bigger update than inup makes by default', 2)
+      expect(sectionIn(body, 'Updates')).toEqual([
+        '| Package | Current | Small update | Latest | Type | Applied | Major? | Security |',
+        '|---|---|---|---|---|---|---|---|',
+        `| \`all\` | \`1.0.0\` | \`1.1.0\` | \`2.0.0\` | dependencies | ✅ ${written} | ⚠️ yes | — |`,
+        '| `many-package-000` | `>=1.0.0` | `1.10.0` | `2.0.0` | peerDependencies | — | ⚠️ yes | — |',
+      ])
+      const bigger = '⏭️ Bigger updates than inup makes by default (not applied)'
+      expect(sectionIn(body, bigger).slice(2)).toEqual([
+        '- `all` (current `1.0.0`) → **`2.0.0`** (dependencies) — ⚠️ **major**',
+        '- `many-package-000` (current `>=1.0.0`) → **`2.0.0`** (peerDependencies) — ⚠️ **major**',
+      ])
+    },
+    SLOW
+  )
 
   it(
     'says of an upgrade that --verify put back which version was tried',
@@ -432,7 +463,7 @@ describe('the pull request of the GitHub Action', () => {
       expect(applied.at(-1)).toBe(`- and **${700 - Number(shown)}** more`)
       expect(sectionIn(body, '🔒 Security')[0]).toMatch(/^- `many-package-699` /)
       expect(body).toContain('| `stuck` | `^1.0.0` |')
-      for (const heading of ['Updates', '⏭️ Newer versions outside the declared range']) {
+      for (const heading of ['Updates', '⏭️ Bigger updates than inup makes by default']) {
         expect(body).toContain(`### ${heading}`)
       }
     },

@@ -455,7 +455,7 @@ describe('what is left out of the pull request', () => {
       entry({ name: 'patched', heldByPatch: 'patched@1.0.0', ...more }),
       entry({ name: 'broken', revertedByVerify: 'npm test', ...more }),
     ])
-    const heading = '⏭️ Newer versions outside the declared range (not applied)'
+    const heading = '⏭️ Bigger updates than inup makes by default (not applied)'
     expect(sectionIn(render(report), heading).slice(2)).toHaveLength(2)
     expect(sectionIn(render(report, { target: 'latest' }), heading)).toEqual([])
     expect(render(report, { target: 'latest' })).toContain(

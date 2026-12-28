@@ -15,7 +15,7 @@ export function expectSameCounts(body: string, { summary, outdated }: HeadlessRe
     'declared dependencies': summary.total,
     outdated: summary.outdated,
     'upgraded in this PR': summary.applied,
-    'with a newer version outside the declared range': summary.major,
+    'with a bigger update than inup makes by default': summary.major,
     ...(summary.vulnerable === null ? {} : { 'with a known vulnerability': summary.vulnerable }),
   })
   expect(outdated.filter((entry) => entry.applied !== undefined)).toHaveLength(summary.applied)

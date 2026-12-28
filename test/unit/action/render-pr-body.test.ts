@@ -41,7 +41,7 @@ describe('render-pr-body action helper', () => {
     })
 
     expect(body).toContain(
-      'Scanned **12** declared dependencies: **0** outdated, **0** upgraded in this PR, **0** with a newer version outside the declared range, **0** with a known vulnerability.\n'
+      'Scanned **12** declared dependencies: **0** outdated, **0** upgraded in this PR, **0** with a bigger update than inup makes by default, **0** with a known vulnerability.\n'
     )
     expect(body).toContain('Everything is up to date. 🎉')
     expect(body).not.toContain('### Updates')
@@ -145,7 +145,7 @@ describe('render-pr-body action helper', () => {
     expect(body).toContain(
       '| `major-only` | `^4.0.0` | — | `5.0.0` | dependencies | — | ⚠️ yes | — |'
     )
-    expect(body).toContain('### ⏭️ Newer versions outside the declared range (not applied)')
+    expect(body).toContain('### ⏭️ Bigger updates than inup makes by default (not applied)')
     expect(body).toContain(
       '- `major-only` (current `^4.0.0`) → **`5.0.0`** (dependencies) — ⚠️ **major**\n'
     )
@@ -987,7 +987,7 @@ describe('render-pr-body with a failed audit', () => {
       outdated: names.map((name) => entry(name, { auditFailed: true })),
     })
 
-    expect(body).toContain('outside the declared range, not checked for known vulnerabilities.')
+    expect(body).toContain('than inup makes by default, not checked for known vulnerabilities.')
     expect(body).not.toContain('with a known vulnerability')
     expect(body).toContain('**7** package(s)')
     expect(body).toContain('`a`, `b`, `c`, `d`, `e` and 2 more.')

@@ -37,9 +37,9 @@ When inup finds applicable upgrades, the workflow commits the changed manifest/l
 The PR body starts with a summary line. Its numbers are those of [`summary`](json-schema.md) in the `--json` report, so they count every place that declares a package. Then come:
 
 - **Applied in this PR**: each upgrade with the version that is written, and a mark on those that are major by their number. With `target: latest` these are in the PR too.
-- **Updates**: a table of everything outdated, with the newest version in the declared range, the latest one, what this PR writes, and whether that fixes a known vulnerability.
+- **Updates**: a table of everything outdated, with the newest small update, which is as far as inup goes [by default](ci.md#--apply), the latest version, what this PR writes, and whether that fixes a known vulnerability.
 - **Security**: each advisory, and whether this PR clears it. That takes the version that is installed after the upgrade: when `overrides` or `resolutions` keep a vulnerable one, the PR says so and doesn't call it fixed. When inup can't tell which version is installed, the PR says that only the declared one was raised.
-- **Newer versions outside the declared range**: what exists and is not in this PR.
+- **Bigger updates than inup makes by default**: what exists and is not in this PR. For `^1.2.3`, `>=1.2.3` and `1.2.3` alike that is a new major version.
 
 A package that several `package.json` files declare is one entry with all their ranges, as long as they go to the same version. If one of those ranges is vulnerable, the entry says so.
 

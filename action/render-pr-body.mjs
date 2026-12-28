@@ -142,7 +142,7 @@ function advisoryLink(url) {
 
 const bareVersion = (specifier) => String(specifier).replace(/^[^\d]+/, '')
 
-/** The newest version the declared range allows, when that is another one. */
+/** How far the default target goes, when that is another version. */
 const inRange = ({ current, range }) =>
   bareVersion(range) === bareVersion(current) ? undefined : range
 
@@ -565,7 +565,7 @@ function updatesSection(outdated, isTold, limit) {
     ]
   }
   const head = [
-    ...['Package', 'Current', 'In range', 'Latest'],
+    ...['Package', 'Current', 'Small update', 'Latest'],
     ...['Type', 'Applied', 'Major?', 'Security'],
   ]
   return section(md`### Updates`, table(head, toRows(outdated, sameUpgrade), limit, cells))
@@ -629,7 +629,10 @@ function unfixedSection(report, limit) {
   )
 }
 
-/** What exists beyond the declared range and is not in this pull request. */
+/**
+ * What is further than the default target goes, and not in this pull request. That is not the same as
+ * outside of the declared range: `>=1.0.0` has every major in it, and an exact version nothing newer.
+ */
 function beyondSection(outdated, target, limit) {
   const isNamedBelow = (e) => (e.heldByPatch || e.revertedByVerify) && target === 'latest'
   const beyond = outdated.filter(
@@ -641,7 +644,7 @@ function beyondSection(outdated, target, limit) {
     const isMajor = row.entries.some((entry) => isBreaking(entry.current, latest))
     return md`- ${row.name} (current ${listed(row.declared, limit)}) → **${latest}** (${placeOf(row)})${isMajor ? md` — ⚠️ **major**` : NOTHING}`
   }
-  return section(md`### ⏭️ Newer versions outside the declared range (not applied)`, [
+  return section(md`### ⏭️ Bigger updates than inup makes by default (not applied)`, [
     md`These are **not in this PR**. Review them and bump deliberately:`,
     NOTHING,
     ...bullets(toRows(beyond, sameUpgrade), limit, line),
@@ -766,7 +769,7 @@ function headline({ summary, vulnerableWithoutUpdate = [] }, outdated, isTold) {
   const facts = [
     md`**${summary.outdated}** outdated${inAll}`,
     ...(isTold ? [md`**${written.length}** upgraded in this PR`] : []),
-    md`**${summary.major}** with a newer version outside the declared range`,
+    md`**${summary.major}** with a bigger update than inup makes by default`,
     // null: nothing was checked, so there is no number to give.
     summary.vulnerable === null
       ? md`not checked for known vulnerabilities`
