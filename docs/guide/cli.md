@@ -41,7 +41,7 @@ To limit every run, set [`only`](configuration.md#only) in the config file. Pack
 | Code | Meaning |
 | --- | --- |
 | `0` | Success (with `--check`: everything up to date). Quitting the picker with `q` exits 0 too |
-| `1` | With `--check`: updates exist, or the [release-age cooldown](configuration.md#minimumreleaseage) holds back the fix for a known vulnerability |
+| `1` | With `--check`: updates exist, the [release-age cooldown](configuration.md#minimumreleaseage) holds back the fix for a known vulnerability, or a vulnerable version without a fix is itself inside the cooldown |
 | `2` | Error, including an unknown flag or an invalid flag value, or (with `--check`) a package could not be looked up on the registry — this wins over `1` |
 | `130` | Cancelled with Ctrl+C |
 | `143` | Stopped with `SIGTERM` |
