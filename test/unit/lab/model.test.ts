@@ -37,6 +37,18 @@ describe('PickerModel', () => {
     expect(choose('i', 'down', 'space', 'i', 'space')).toEqual(['@acme/peer ^1.1.0'])
   })
 
+  it('shows what a cooldown holds back with c, and never selects it', () => {
+    const model = new PickerModel(ROWS, () => 2, [row('alpine', null, null, ['HELD'])])
+    const names = () => model.visible().map(({ name }) => name)
+    expect(names()).toEqual(['@acme/peer', 'alpha', 'beta'])
+    for (const key of ['down', 'c']) model.press(key)
+    expect(names()).toEqual(['@acme/peer', 'alpha', 'alpine', 'beta'])
+    for (const key of ['down', 'down', 'space', 'l']) model.press(key)
+    expect(model.selection().map(({ row }) => row.name)).toEqual(['alpha', 'beta'])
+    model.press('c')
+    expect(names()).toEqual(['@acme/peer', 'alpha', 'beta'])
+  })
+
   it('knows which keys end the picker', () => {
     const model = new PickerModel(ROWS, () => 2)
     expect(model.wouldLeave('q')).toBe(true)

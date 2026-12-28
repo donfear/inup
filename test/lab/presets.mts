@@ -20,6 +20,8 @@ export interface ExpectedRow {
   files: string[]
   /** Something newer is too young for the cooldown. Without targets the row is only shown by `c`. */
   held?: boolean
+  /** The badges that say something about the package: `HIGH`, `DEPR`, … */
+  marks: string[]
 }
 
 export interface Project {
@@ -81,6 +83,31 @@ export function targets(spec: string, versions: string[]): { range?: string; lat
   return { range, latest: latest !== undefined && latest !== range ? latest : undefined }
 }
 
+const SEVERITIES = { critical: 'CRIT', high: 'HIGH', moderate: 'MOD', low: 'LOW', info: 'INFO' }
+
+/** The worst known vulnerability, and the first thing that is to say about the newest version. */
+function marksOf(
+  { releases, advisories = [] }: LabPackage,
+  installed: string,
+  type: DependencyType,
+  held: boolean
+): string[] {
+  const found = advisories.filter(({ vulnerable }) => semver.satisfies(installed, vulnerable))
+  const worst = Object.entries(SEVERITIES).find(([level]) =>
+    found.some(({ severity }) => severity === level)
+  )
+  const sorted = releases.toSorted((a, b) => semver.rcompare(a.version, b.version))
+  const newest = sorted.find(({ version }) => !semver.prerelease(version)) ?? sorted[0]
+  const health = [
+    newest.deprecated && 'DEPR',
+    newest.engines && !semver.satisfies(process.version, newest.engines) && 'ENG',
+    held && 'HELD',
+  ].find(Boolean)
+  // The guide: vulnerable peer and optional dependencies are only marked when the config says so.
+  const audited = type === 'dependencies' || type === 'devDependencies'
+  return [audited && worst?.[1], health].filter((mark) => typeof mark === 'string')
+}
+
 interface Declared {
   file: string
   type: DependencyType
@@ -124,7 +151,7 @@ class ProjectBuilder {
     }
   }
 
-  private row(name: string, spec: string) {
+  private row(name: string, spec: string, type: DependencyType) {
     const pkg = this.packages.get(name)
     if (!pkg || pkg.fault) return null
     const versions = (youngest: number) =>
@@ -138,6 +165,7 @@ class ProjectBuilder {
       range: found.range ? operator + found.range : null,
       latest: found.latest ? operator + found.latest : null,
       ...(held && { held }),
+      marks: marksOf(pkg, spec.slice(operator.length), type, held),
     }
   }
 
@@ -150,7 +178,7 @@ class ProjectBuilder {
         known.files.push(file)
         continue
       }
-      const offered = this.row(name, spec)
+      const offered = this.row(name, spec, type)
       if (offered) rows.set(key, { name, spec, type, ...offered, files: [file] })
     }
     let workspace = ''
@@ -161,7 +189,7 @@ class ProjectBuilder {
         workspace += catalog === 'default' ? 'catalog:\n' : `catalogs:\n  ${catalog}:\n`
         for (const [name, spec] of entries) {
           workspace += `${indent}"${name}": ${spec}\n`
-          const offered = this.row(name, spec)
+          const offered = this.row(name, spec, 'dependencies')
           if (!offered) continue
           const files = ['pnpm-workspace.yaml']
           rows.set(`${name} ${spec} ${catalog}`, {

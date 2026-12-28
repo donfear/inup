@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkFrame, checkLoading, checkRows } from '../../lab/checks.mts'
+import { checkAnnounced, checkFrame, checkLoading, checkRows } from '../../lab/checks.mts'
 import { parseRow, readPicker } from '../../lab/picker.mts'
 import type { ExpectedRow } from '../../lab/presets.mts'
 import type { Paint } from '../../lab/terminal.mts'
@@ -121,9 +121,12 @@ describe('checkFrame', () => {
 describe('checkRows', () => {
   const rows = () => LIST.slice(5).map((line, y) => parseRow(line, y)!)
   const expected: ExpectedRow[] = [
-    { name: 'beta', type: 'dependencies', range: null, latest: '^2.0.0' },
-    { name: '@acme/tool', type: 'devDependencies', range: '^1.2.0', latest: '^2.0.0' },
-    { name: 'alpha', type: 'dependencies', range: '^1.2.0', latest: null },
+    { name: 'beta', type: 'dependencies', range: null, latest: '^2.0.0', marks: [] },
+    {
+      ...{ name: '@acme/tool', type: 'devDependencies', range: '^1.2.0', latest: '^2.0.0' },
+      marks: ['HIGH'],
+    },
+    { name: 'alpha', type: 'dependencies', range: '^1.2.0', latest: null, marks: [] },
   ].map((row) => ({ ...row, spec: '^1.0.0', files: ['package.json'] }) as ExpectedRow)
   const checks = (seen: ReturnType<typeof rows>, wanted = expected) =>
     checkRows(seen, wanted).map((finding) => finding.check)
@@ -143,6 +146,51 @@ describe('checkRows', () => {
       'unexpected-row',
       'lost-row',
     ])
+  })
+
+  it('reports a badge that is wrong, missing or too much', () => {
+    const [tool, alpha, beta] = rows()
+    expect(checks([{ ...tool, badges: ['LOW', 'D'] }, alpha, beta])).toEqual(['wrong-badge'])
+    expect(checks([{ ...tool, badges: ['D'] }, alpha, beta])).toEqual(['wrong-badge'])
+    expect(checks([tool, { ...alpha, badges: ['DEPR'] }, beta])).toEqual(['wrong-badge'])
+  })
+})
+
+describe('checkAnnounced', () => {
+  // One package twice, with a version each: the confirmation names it once.
+  const changes = [
+    { name: 'pkg', to: '^1.9.0' },
+    { name: 'pkg', to: '^2.0.0' },
+    { name: '@acme/tool', to: '^3.0.0' },
+  ]
+  const said = (lines: string[], count = 2, confirmed = true) =>
+    checkAnnounced(
+      `${lines.join('\n')}\nSuccessfully upgraded ${count} package(s)`,
+      changes,
+      confirmed
+    )
+  const both = ['  • pkg → ^2.0.0 (major)', '  • @acme/tool → ^3.0.0 (major)']
+
+  it('accepts one line for every package and their number at the end', () => {
+    expect(said(both)).toEqual([])
+    expect(said([], 2, false)).toEqual([])
+    expect(checkAnnounced('', [], true)).toEqual([])
+  })
+
+  it('reports a version nobody picked, a package that is not named, and a wrong number', () => {
+    expect(said([both[0], '  • @acme/tool → ^1.0.0 (major)'])).toMatchObject([
+      {
+        check: 'wrong-confirmation',
+        detail: 'asks about @acme/tool → ^1.0.0, which was not picked',
+      },
+    ])
+    expect(said([both[0]])).toMatchObject([
+      { check: 'wrong-confirmation', detail: 'asks about 1 packages, 2 were picked' },
+    ])
+    expect(said(both, 3)).toMatchObject([
+      { check: 'wrong-message', detail: 'says that it upgraded 3 packages, it was 2' },
+    ])
+    expect(checkAnnounced('', changes, false)).toMatchObject([{ check: 'wrong-message' }])
   })
 })
 

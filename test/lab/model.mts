@@ -1,5 +1,7 @@
-import type { Finding } from './checks.mts'
+import { compareNames, type Finding } from './checks.mts'
 import { type Picker, type PickerRow, standsFor } from './picker.mts'
+
+const byName = (a: PickerRow, b: PickerRow) => compareNames(a.name, b.name)
 
 /**
  * What the picker should do with each key, written from the key table in the README and not from
@@ -13,20 +15,27 @@ export class PickerModel {
   private query = ''
   private searching = false
   private onlyVulnerable = false
+  private readonly held: PickerRow[]
+  private showHeld = false
   /** The key that closes the box that is open, besides Esc and q. */
   private box: string | null = null
   private readonly pageSize: () => number
 
-  /** @param rows The whole list as first shown, after checkRows has found nothing wrong with it. */
-  constructor(rows: PickerRow[], pageSize: () => number) {
-    this.rows = rows
+  /**
+   * @param rows The whole list as first shown, after checkRows has found nothing wrong with it.
+   * @param held What `c` adds: packages a cooldown holds back completely.
+   */
+  constructor(rows: PickerRow[], pageSize: () => number, held: PickerRow[] = []) {
+    this.rows = held.length === 0 ? rows : [...rows, ...held].sort(byName)
+    this.held = held
     this.pageSize = pageSize
-    for (const row of rows) this.choice.set(row, row.chosen ?? 'current')
+    for (const row of this.rows) this.choice.set(row, row.chosen ?? 'current')
   }
 
   visible(): PickerRow[] {
     return this.rows.filter(
       (row) =>
+        (this.showHeld || !this.held.includes(row)) &&
         row.name.toLowerCase().includes(this.query.toLowerCase()) &&
         !row.badges.some((badge) => this.hidden.has(badge)) &&
         (!this.onlyVulnerable ||
@@ -117,7 +126,8 @@ export class PickerModel {
       case 'space':
         if (!row) break
         if (this.choice.get(row) !== 'current') this.choice.set(row, 'current')
-        else this.choice.set(row, row.range !== null ? 'range' : 'latest')
+        else if (row.range !== null) this.choice.set(row, 'range')
+        else if (row.latest !== null) this.choice.set(row, 'latest')
         break
       case 'm':
       case 'l':
@@ -138,7 +148,8 @@ export class PickerModel {
         this.cursor = 0
         break
       }
-      case 'c': // No preset has packages held by a cooldown, so this shows the same rows from the top.
+      case 'c':
+        this.showHeld = !this.showHeld
         this.cursor = 0
         break
       case 's':

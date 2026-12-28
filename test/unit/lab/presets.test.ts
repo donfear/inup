@@ -38,6 +38,19 @@ describe('presets', () => {
   })
 })
 
+describe('marks', () => {
+  it('names the severity as it is, and what there is to say about the newest version', () => {
+    const marks = (preset: string) =>
+      Object.fromEntries(buildPreset(preset).rows.map((row) => [row.name, row.marks.join(' ')]))
+    expect(marks('mixed')).toMatchObject({
+      ...{ 'low-risk': 'LOW', 'moderate-risk': 'MOD', 'high-risk': 'HIGH' },
+      ...{ 'critical-risk': 'CRIT', 'both-targets': '' },
+      ...{ deprecated: 'DEPR', 'needs-newer-node': 'ENG' },
+    })
+    expect(marks('cooldown')).toMatchObject({ 'all-old': '', 'all-young': 'HELD' })
+  })
+})
+
 describe('sessions', () => {
   it('presses the same keys for the same seed', () => {
     expect(randomSession(3, 50)).toEqual(randomSession(3, 50))

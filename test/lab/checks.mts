@@ -16,6 +16,8 @@ const TYPE_BADGES: Record<string, string> = {
   peerDependencies: 'P',
   optionalDependencies: 'O',
 }
+/** Badges that say which row it is. All others are marks: they say something about the package. */
+const isMark = (badge: string) => !['C', 'D', 'P', 'O'].includes(badge)
 
 /** Scoped packages first, then by name: the order the docs promise. */
 export function compareNames(a: string, b: string): number {
@@ -157,8 +159,15 @@ export async function checkRedraw(terminal: LabTerminal): Promise<Finding[]> {
 export const rowKey = (name: string, current: string, badges: string[]) =>
   `${name} ${current}${['C', 'D', 'P', 'O'].filter((badge) => badges.includes(badge)).join('')}`
 
-const expectedKey = (row: ExpectedRow) =>
-  rowKey(row.name, row.spec, [TYPE_BADGES[row.type] ?? '', row.catalog ? 'C' : ''])
+const badgesOf = (row: ExpectedRow) =>
+  [...row.marks, TYPE_BADGES[row.type], row.catalog && 'C'].filter((badge) => badge !== undefined)
+const expectedKey = (row: ExpectedRow) => rowKey(row.name, row.spec, badgesOf(row))
+
+/** An expected row as `parseRow` would read it. */
+export const rowFor = (row: ExpectedRow): PickerRow => ({
+  ...{ name: row.name, current: row.spec, range: row.range, latest: row.latest },
+  ...{ badges: badgesOf(row), chosen: 'current', focused: false, cut: false, y: 0, dots: [] },
+})
 
 /** Pages through the whole list, like a user would, and returns every row in order. */
 export async function readWholeList(app: LabApp): Promise<PickerRow[]> {
@@ -204,8 +213,40 @@ export function checkRows(rows: PickerRow[], expected: ExpectedRow[]): Finding[]
         )
       }
     }
+    const [marks, right] = [row.badges.filter(isMark), match.marks].map((all) => all.join(' '))
+    if (marks !== right) {
+      report('wrong-badge', `${key} is marked "${marks}", expected "${right}"`)
+    }
   }
   for (const key of wanted.keys()) if (!seen.has(key)) report('lost-row', `${key} is not listed`)
+  return findings
+}
+
+/**
+ * What inup says about an upgrade: the confirmation, when there was one, names every package once,
+ * with a version it gets, and the last line counts them.
+ */
+export function checkAnnounced(
+  text: string,
+  changes: { name: string; to: string }[],
+  confirmed: boolean
+): Finding[] {
+  const findings: Finding[] = []
+  const versions = Map.groupBy(changes, ({ name }) => name)
+  const listed = [...text.matchAll(/^ *• (\S+) → (\S+) \(/gm)].map(([, name, to]) => ({ name, to }))
+  const right = listed.filter(({ name, to }) => versions.get(name)?.some((one) => one.to === to))
+  if (confirmed && (right.length !== listed.length || right.length !== versions.size)) {
+    const wrong = listed.find((one) => !right.includes(one))
+    const detail = wrong
+      ? `asks about ${wrong.name} → ${wrong.to}, which was not picked`
+      : `asks about ${listed.length} packages, ${versions.size} were picked`
+    findings.push({ check: 'wrong-confirmation', detail })
+  }
+  const counted = Number(/Successfully upgraded (\d+) package/.exec(text)?.[1] ?? 0)
+  if (counted !== versions.size) {
+    const detail = `says that it upgraded ${counted} packages, it was ${versions.size}`
+    findings.push({ check: 'wrong-message', detail })
+  }
   return findings
 }
 
@@ -255,6 +296,10 @@ export function checkExit(terminal: LabTerminal, exitCode: number): Finding[] {
   if (terminal.leavesColor) report('color-left-on', 'text printed next would be colored')
   return findings
 }
+
+/** A connection to somewhere else is a gap in the lab, or something new in inup. */
+export const checkOutside = (app: LabApp): Finding[] =>
+  app.outside().map((host) => ({ check: 'left-the-machine', detail: `inup connected to ${host}` }))
 
 export function checkProtocol(terminal: LabTerminal): Finding[] {
   return [...terminal.protocolIssues].map((detail) => ({ check: 'protocol', detail }))

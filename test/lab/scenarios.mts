@@ -1,19 +1,22 @@
 import { LabApp, type LaunchOptions } from './app.mts'
 import {
+  checkAnnounced,
   checkExit,
   checkFrame,
   checkLoading,
+  checkOutside,
   checkProtocol,
   checkRedraw,
   checkRows,
   type Finding,
   frameOf,
   readWholeList,
+  rowFor,
 } from './checks.mts'
 import { type Metrics, measure } from './metrics.mts'
 import { PickerModel } from './model.mts'
 import { standsFor } from './picker.mts'
-import { sleep } from './terminal.mts'
+import { within } from './terminal.mts'
 
 export interface Result {
   findings: Finding[]
@@ -56,12 +59,28 @@ export class Watch {
 
   /** Presses keys one by one. After each, the frame, a redraw of it and the model have to agree. */
   async press(...keys: string[]): Promise<void> {
+    const { terminal } = this.app
     for (const key of keys) {
-      const reaction = await this.app.terminal.press(key)
+      const [before, drawn] = [this.app.picker().view, terminal.paints.length]
+      const reaction = await terminal.press(key)
       if (reaction !== null) this.keys.push(reaction)
       this.model?.press(key)
+      // Opening and closing a box may start from an empty screen. In the list it would flicker.
+      const inList = before === 'list' && this.app.picker().view === 'list'
+      const erased = terminal.paints.slice(drawn).some((paint) => paint.clears > 0)
+      this.expect(!inList || !erased, 'flicker', `${key} erased the whole screen`)
       await this.look(`after ${key}`)
     }
+  }
+
+  /** Moves down to a package, or fails when the list doesn't have it. */
+  async goTo(name: string): Promise<void> {
+    for (let moves = this.app.picker().total ?? 0; moves >= 0; moves--) {
+      if (this.app.picker().rows.find((row) => row.focused)?.name === name) return
+      await this.app.terminal.press('down')
+      this.model?.press('down')
+    }
+    throw new Error(`${name} is not in the list`)
   }
 
   async look(context: string): Promise<void> {
@@ -80,13 +99,17 @@ export class Watch {
   /** Reads the whole list, checks it against the preset and starts the model on it. */
   async readList(): Promise<void> {
     const rows = await readWholeList(this.app)
-    this.add(checkRows(rows, this.app.project.rows))
+    const [listed, held] = [true, false].map((offered) =>
+      this.app.project.rows.filter((row) => offered === ((row.range ?? row.latest) !== null))
+    )
+    this.add(checkRows(rows, listed))
     // Searches go by the whole name, so the model needs it where the list has to cut it.
     for (const row of rows) {
       const whole = this.app.project.rows.find((one) => row.cut && standsFor(row.name, one.name))
       if (whole) row.name = whole.name
     }
-    this.model = new PickerModel(rows, () => Math.max(1, this.app.terminal.rows - 7))
+    const page = () => Math.max(1, this.app.terminal.rows - 7)
+    this.model = new PickerModel(rows, page, held.map(rowFor))
     await this.look('at rest')
   }
 
@@ -98,7 +121,10 @@ export class Watch {
   }
 }
 
-/** Runs `play` on a fresh app and always cleans up. An exception is a finding, not a crash. */
+/**
+ * Runs `steps` on a fresh app and always cleans up. An exception is a finding, not a crash, and so
+ * is a picker that isn't done in time.
+ */
 export async function play(
   options: LaunchOptions,
   steps: (app: LabApp, watch: Watch) => Promise<Metrics | undefined>,
@@ -107,7 +133,7 @@ export async function play(
   const app = await (start ? LabApp.launch(options) : LabApp.prepare(options))
   const watch = new Watch(app)
   try {
-    const metrics = await steps(app, watch)
+    const metrics = await within(options.limitMs ?? 120_000, steps(app, watch))
     return { findings: watch.findings, metrics }
   } catch (error) {
     watch.add([
@@ -118,8 +144,26 @@ export async function play(
     ])
     return { findings: watch.findings }
   } finally {
+    watch.add(checkOutside(app))
     await app.close()
   }
+}
+
+/** Plays a scenario in several ways, one after the other, until one hangs: the next ones would too. */
+async function each<T>(
+  ways: readonly T[],
+  name: (way: T) => string,
+  run: (way: T) => Promise<Result>
+): Promise<Result> {
+  const findings: Finding[] = []
+  for (const way of ways) {
+    const result = await run(way)
+    findings.push(
+      ...result.findings.map((one) => ({ ...one, detail: `${name(way)}: ${one.detail}` }))
+    )
+    if (result.findings.some(({ check }) => check === 'stuck')) break
+  }
+  return { findings }
 }
 
 /** Opens, loads, reads everything, quits. The backbone of the loading scenarios. */
@@ -132,15 +176,16 @@ const loads = (options: LaunchOptions) => (cli?: string) =>
   })
 
 /**
- * Upper limits, about five times what a laptop needs, so that they hold on a busy CI machine too.
- * They catch something becoming slow, not something becoming slower: `pnpm lab speed --against`
- * compares two builds.
+ * Upper limits. Times are about five times what a laptop needs, but a busy machine can still miss
+ * them; updates and bytes hardly depend on the machine. They catch something becoming slow, not
+ * something becoming slower: `pnpm lab speed --against` compares two builds.
  */
 function checkBudget(metrics: Metrics, budget: Partial<Metrics>): Finding[] {
   return Object.entries(budget).flatMap(([name, limit]) => {
     const value = metrics[name as keyof Metrics]
     if (value !== null && value <= (limit ?? 0)) return []
-    return [{ check: 'too-slow', detail: `${name} is ${value}, the limit is ${limit}` }]
+    const check = ['updates', 'kilobytes'].includes(name) ? 'too-much-work' : 'too-slow'
+    return [{ check, detail: `${name} is ${value}, the limit is ${limit}` }]
   })
 }
 
@@ -197,6 +242,8 @@ export const SCENARIOS: Scenario[] = [
       firstRow: 2500,
       loaded: 6000,
       longestPause: 1500,
+      updates: 90,
+      kilobytes: 100,
       keyMedian: 50,
       keyWorst: 250,
       longestBlock: 500,
@@ -212,6 +259,8 @@ export const SCENARIOS: Scenario[] = [
       firstRow: 5000,
       loaded: 25_000,
       longestPause: 2500,
+      updates: 600,
+      kilobytes: 350,
       keyMedian: 50,
       keyWorst: 300,
       longestBlock: 1500,
@@ -243,16 +292,14 @@ export const SCENARIOS: Scenario[] = [
     about: 'three packages take 3 s, the others must not wait for them',
     run: (cli) =>
       play({ preset: 'single', network: 'stragglers', columns: 160, cli }, async (app, watch) => {
+        const others = app.project.rows.length - 3
+        await app.terminal.waitFor(() => (app.picker().total ?? 0) >= others, 'the fast packages')
+        const waiting = app.registry.pending() > 0
+        watch.expect(waiting, 'held-back', 'they were only listed once the slow ones had arrived')
         await app.loaded()
         watch.add(checkLoading(app.terminal.paints))
         await watch.readList()
-        const metrics = await watch.quit()
-        watch.expect(
-          metrics.firstRow !== null && metrics.firstRow < 3000,
-          'held-back',
-          `the first row came after ${metrics.firstRow} ms, with only three slow packages`
-        )
-        return metrics
+        return watch.quit()
       }),
   },
   {
@@ -284,7 +331,7 @@ export const SCENARIOS: Scenario[] = [
     about: 'no connection: says so instead of "up to date"',
     run: (cli) =>
       play({ preset: 'mixed', network: 'down', cli }, async (app, watch) => {
-        await app.terminal.exited
+        await app.terminal.ended()
         const text = app.terminal.transcript()
         watch.expect(/could not be checked/.test(text), 'silent-failure', `it said: ${text}`)
         watch.expect(!/Everything is up to date/.test(text), 'silent-failure', `it said: ${text}`)
@@ -296,7 +343,7 @@ export const SCENARIOS: Scenario[] = [
     about: 'nothing to upgrade: ends by itself and says so',
     run: (cli) =>
       play({ preset: 'current', network: 'home', cli }, async (app, watch) => {
-        await app.terminal.exited
+        await app.terminal.ended()
         const text = app.terminal.transcript()
         watch.expect(/up to date/.test(text), 'wrong-message', `it said: ${text}`)
         return watch.quit()
@@ -354,10 +401,7 @@ export const SCENARIOS: Scenario[] = [
         await watch.readList()
         await watch.press('?', 'down', 'down', 'up', '?', '!', 'down', '!')
         await watch.press('t', 'down', 'down', 'esc', 't', 'down', 'enter', 'down', 'up')
-        while (app.picker().rows.find((row) => row.focused)?.name !== 'both-targets') {
-          await app.terminal.press('down')
-          watch.model?.press('down')
-        }
+        await watch.goTo('both-targets')
         await watch.press('i')
         await watch.press('down', 'down', 'up', 'right', 'left', 'tab', 'tab', 'esc', 'down')
         return watch.quit()
@@ -366,28 +410,25 @@ export const SCENARIOS: Scenario[] = [
   {
     name: 'sizes',
     about: 'list and boxes at every size from 200x60 to 40x12',
-    run: async (cli) => {
-      const findings: Finding[] = []
-      for (const [columns, rows] of SIZES) {
-        const result = await play({ preset: 'mixed', columns, rows, cli }, async (app, watch) => {
-          await app.loaded()
-          await watch.look('the list')
-          for (const box of ['i', '?', '!', 't']) {
-            await app.terminal.press(box)
-            await watch.look(`in the ${box} box`)
-            await app.terminal.press('down')
-            await watch.look(`in the ${box} box, scrolled`)
-            await app.terminal.press('esc')
-            await watch.look(`after the ${box} box`)
-          }
-          return watch.quit()
-        })
-        findings.push(
-          ...result.findings.map((one) => ({ ...one, detail: `${columns}x${rows}: ${one.detail}` }))
-        )
-      }
-      return { findings }
-    },
+    run: (cli) =>
+      each(
+        SIZES,
+        (size) => size.join('x'),
+        ([columns, rows]) =>
+          play({ preset: 'mixed', columns, rows, cli }, async (app, watch) => {
+            await app.loaded()
+            await watch.look('the list')
+            for (const box of ['i', '?', '!', 't']) {
+              await app.terminal.press(box)
+              await watch.look(`in the ${box} box`)
+              await app.terminal.press('down')
+              await watch.look(`in the ${box} box, scrolled`)
+              await app.terminal.press('esc')
+              await watch.look(`after the ${box} box`)
+            }
+            return watch.quit()
+          })
+      ),
   },
   {
     name: 'resize',
@@ -445,11 +486,6 @@ export const SCENARIOS: Scenario[] = [
         const check = async (expected: typeof all, context: string) => {
           const rows = await readWholeList(app)
           watch.add(checkRows(rows, expected), context)
-          for (const row of rows) {
-            const held = expected.some((one) => one.name === row.name && one.held)
-            const marked = row.badges.includes('HELD')
-            watch.expect(marked === held, 'held-badge', `${row.name}, ${context}: ${marked}`)
-          }
           await watch.look(context)
           const hidden = all.length - expected.length
           const counted = /(\d+) fully held/.exec(app.terminal.lines()[0])?.[1] ?? 0
@@ -479,15 +515,16 @@ export const SCENARIOS: Scenario[] = [
         await app.terminal.press('down')
         const focused = () => app.picker().rows.find((row) => row.focused)
         const mine = focused()
-        while (app.picker().loading) {
+        const stays = () => {
           const now = focused()
           watch.expect(
             now?.name === mine?.name && now?.current === mine?.current,
             'cursor-moved',
             `the cursor went from ${mine?.name} to ${now?.name} by itself`
           )
-          await sleep(25)
+          return !app.picker().loading
         }
+        await app.terminal.waitFor(stays, 'the list to finish loading', 60_000)
         await app.loaded()
         watch.add(checkLoading(app.terminal.paints))
         await watch.readList()
@@ -495,7 +532,7 @@ export const SCENARIOS: Scenario[] = [
       }),
   },
   {
-    name: 'upgrade',
+    name: 'pick-and-install',
     about: 'pick, confirm, install: exactly the picked versions are written, and nothing else',
     run: (cli) =>
       play({ preset: 'monorepo', columns: 160, cli }, async (app, watch) => {
@@ -506,7 +543,7 @@ export const SCENARIOS: Scenario[] = [
         await app.terminal.press('enter')
         await app.terminal.waitFor(() => app.picker().view === 'confirm', 'the confirmation')
         await app.terminal.press('y')
-        await app.terminal.exited
+        await app.terminal.ended()
         const expected = { ...app.project.files }
         for (const { row, to } of picked) {
           const match = app.project.rows.find(
@@ -539,6 +576,8 @@ export const SCENARIOS: Scenario[] = [
           'install',
           `ran ${JSON.stringify(installs)}, expected one pnpm install`
         )
+        const changes = picked.map(({ row, to }) => ({ name: row.name, to }))
+        watch.add(checkAnnounced(app.terminal.transcript(), changes, true))
         return watch.quit()
       }),
   },
@@ -563,31 +602,27 @@ export const SCENARIOS: Scenario[] = [
   {
     name: 'leaving',
     about: 'q, Ctrl+C and Esc on the confirmation change nothing and give the terminal back',
-    run: async (cli) => {
-      const ways: [string, string[], number][] = [
-        ['q', ['q'], 0],
-        ['Ctrl+C', ['ctrl-c'], 130],
-        ['Ctrl+C in a box', ['i', 'ctrl-c'], 130],
-        ['Ctrl+C while searching', ['/', 'ctrl-c'], 130],
-        ['Esc on the confirmation', ['m', 'enter', 'esc'], 0],
-        ['Ctrl+C on the confirmation', ['m', 'enter', 'ctrl-c'], 130],
-      ]
-      const findings: Finding[] = []
-      for (const [name, keys, exitCode] of ways) {
-        const result = await play({ preset: 'mixed', cli }, async (app, watch) => {
-          await app.loaded()
-          for (const key of keys) await app.terminal.press(key)
-          await app.terminal.exited
-          watch.expect(app.changedFiles().length === 0, 'wrong-write', 'files were changed')
-          watch.expect(app.installs().length === 0, 'install', 'an install was run')
-          return watch.quit(exitCode)
-        })
-        findings.push(
-          ...result.findings.map((one) => ({ ...one, detail: `${name}: ${one.detail}` }))
-        )
-      }
-      return { findings }
-    },
+    run: (cli) =>
+      each(
+        [
+          ['q', ['q'], 0],
+          ['Ctrl+C', ['ctrl-c'], 130],
+          ['Ctrl+C in a box', ['i', 'ctrl-c'], 130],
+          ['Ctrl+C while searching', ['/', 'ctrl-c'], 130],
+          ['Esc on the confirmation', ['m', 'enter', 'esc'], 0],
+          ['Ctrl+C on the confirmation', ['m', 'enter', 'ctrl-c'], 130],
+        ] as const,
+        ([name]) => name,
+        ([, keys, exitCode]) =>
+          play({ preset: 'mixed', cli }, async (app, watch) => {
+            await app.loaded()
+            for (const key of keys) await app.terminal.press(key)
+            await app.terminal.ended()
+            watch.expect(app.changedFiles().length === 0, 'wrong-write', 'files were changed')
+            watch.expect(app.installs().length === 0, 'install', 'an install was run')
+            return watch.quit(exitCode)
+          })
+      ),
   },
   {
     name: 'dirty-tree',
