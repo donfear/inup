@@ -3,11 +3,11 @@
 //   pnpm build && node test/e2e/package-managers.mjs [npm|pnpm|yarn|bun ...]
 //
 // For each package manager: install the packed inup and start it, then upgrade a single package,
-// a workspace, and a project that lies in the workspace without being listed there. An upgrade
-// counts only when package.json has the new range, the package manager accepts the lockfile as it
-// is, and Node loads the new version.
+// a workspace, a project that lies in the workspace without being listed there, and a member that is
+// a link. An upgrade counts only when package.json has the new range, the package manager accepts the
+// lockfile as it is, and Node loads the new version.
 //
-// Yarn must be Corepack's (`corepack enable`): the checks are for Yarn 4, not Yarn 1.
+// Yarn must be Corepack's (`corepack enable`): the checks are for Yarn 4, and one for Yarn 1.
 import { exec } from 'node:child_process'
 import {
   existsSync,
@@ -16,6 +16,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -108,6 +109,27 @@ async function testManager(name, root, tarball) {
     }
   }
 
+  // Yarn 1 has the folders in its workspace that `!` excludes. The others leave them out.
+  const testYarn1 = async () => {
+    const packageManager = 'yarn@1.22.22'
+    const workspace = project('1-workspace', {
+      'package.json': {
+        name: 'workspace-1',
+        private: true,
+        packageManager,
+        workspaces: ['packages/*', '!packages/x'],
+      },
+      'packages/x/package.json': { name: 'x', version: '1.0.0', dependencies: { semver: OLD } },
+    })
+    await sh(workspace, 'yarn install')
+    await upgrade(workspace)
+    const range = rangeIn(workspace, 'packages/x/package.json', 'dependencies')
+    check(isNew(range), `an excluded folder is upgraded with Yarn 1 (${range})`)
+    const lockfile = readFileSync(join(workspace, 'yarn.lock'), 'utf-8')
+    check(lockfile.includes(`semver@${range}`), 'the lockfile of the workspace has its new version')
+    await sh(workspace, 'yarn install --frozen-lockfile')
+  }
+
   try {
     const packed = project('packed', { 'package.json': manifest({ name: 'packed' }) })
     // Relative: `yarn add` takes C:\… for the name of a package.
@@ -187,6 +209,22 @@ async function testManager(name, root, tarball) {
     const fromTemplate = rangeIn(template, 'package.json', 'dependencies')
     check(isNew(fromTemplate), `a template is upgraded (${fromTemplate})`)
     check(readdirSync(template).join() === 'package.json', 'no install adds files to the template')
+
+    // The workspace lists the link and not the folder, which is where inup finds the package.json.
+    const linked = project('workspace/src/linked', {
+      'package.json': { name: 'linked', version: '1.0.0', dependencies: { semver: OLD } },
+    })
+    rmSync(join(linked, pm.lockfile), { force: true })
+    symlinkSync(linked, join(workspace, 'packages/linked'), 'junction')
+    await sh(workspace, pm.install)
+    await upgrade(workspace)
+    const ofLink = rangeIn(linked, 'package.json', 'dependencies')
+    check(isNew(ofLink), `a member that is a link is upgraded (${ofLink})`)
+    check(!existsSync(join(linked, pm.lockfile)), 'it gets no lockfile of its own')
+    await sh(workspace, pm.frozen)
+    log.push('ok: the lockfile of the workspace has its new version')
+
+    if (name === 'yarn') await testYarn1()
     return { name, log }
   } catch (error) {
     return { name, log: [...log, error.stdout ?? '', error.stderr ?? ''], error }
