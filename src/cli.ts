@@ -7,6 +7,7 @@ import { Command, Option } from 'commander'
 import type { ApplyTarget } from './features/headless'
 import {
   findConfigFilesIn,
+  findProjectConfigDir,
   INIT_CONFIG_FILENAME,
   type InupProjectConfig,
   isValidConcurrency,
@@ -146,7 +147,10 @@ function resolveReleaseAge(
   projectDir: string | null
 ): Pick<
   UpgradeOptions,
-  'minimumReleaseAge' | 'minimumReleaseAgeExclude' | 'minimumReleaseAgeSource'
+  | 'minimumReleaseAge'
+  | 'minimumReleaseAgeExclude'
+  | 'minimumReleaseAgeSource'
+  | 'minimumReleaseAgeExcludeSetting'
 > {
   const exclude = config.minimumReleaseAgeExclude
   if (flag !== undefined) {
@@ -169,6 +173,7 @@ function resolveReleaseAge(
     minimumReleaseAge: native.minutes,
     minimumReleaseAgeExclude: [...native.exclude, ...(exclude ?? [])],
     minimumReleaseAgeSource: native.source,
+    minimumReleaseAgeExcludeSetting: native.excludeSetting,
   }
 }
 
@@ -248,8 +253,11 @@ export async function runCli(options: CliOptions): Promise<void> {
   // Global packages live outside any repository, so there is no tree to check.
   const gitState = interactive && !options.global ? getGitWorkingTreeState(cwd) : undefined
 
-  // Merge CLI exclude patterns with config
-  const excludePatterns = [...splitList(options.exclude), ...(projectConfig.exclude || [])]
+  // Kept apart from --exclude: the config's patterns are paths from the config file, which may sit
+  // above the directory inup runs in.
+  const configExclude = projectConfig.exclude?.length
+    ? { dir: findProjectConfigDir(cwd) ?? cwd, patterns: projectConfig.exclude }
+    : undefined
 
   // Merge CLI ignore patterns with config (CLI takes precedence / adds to config)
   const ignorePackages = [
@@ -317,7 +325,8 @@ export async function runCli(options: CliOptions): Promise<void> {
 
   const runnerOptions: UpgradeOptions = {
     cwd: scanDir,
-    excludePatterns,
+    excludePatterns: splitList(options.exclude),
+    configExclude,
     scanDirs: projectConfig.scanDirs,
     maxDepth,
     ignorePackages,
@@ -442,7 +451,10 @@ program
   .option('--no-native', 'use the TypeScript registry core for this run')
   .option('--no-audit', 'skip the vulnerability check (the picker still runs it when you press s)')
   .option('--json', 'print a machine-readable JSON report and exit (non-interactive, read-only)')
-  .option('-c, --check', 'exit non-zero if updates exist, without writing (for CI; read-only)')
+  .option(
+    '-c, --check',
+    'exit non-zero if updates exist or a security fix is held back, without writing (for CI; read-only)'
+  )
   .option(
     '--apply',
     'non-interactively write upgrades to package.json and run install (honors config file ignore/exclude)'
@@ -463,8 +475,8 @@ program
       'with --apply: how far to bump — minor (in-range: ^1.2.3 → 1.x, ^0.2.3 → 0.2.x, ~1.2.3 → 1.2.x) | patch (same major.minor only) | latest (default: minor)'
     ).choices(['minor', 'patch', 'latest'] satisfies ApplyTarget[])
   )
-  // Exit codes: 0 ok, 1 updates exist (--check), 2 error. Commander exits 1 on a usage error,
-  // which --check would read as "updates exist"; --help and --version keep their 0.
+  // Exit codes: 0 ok, 1 updates exist or a security fix is held back (--check), 2 error. Commander
+  // exits 1 on a usage error, which --check would read as that; --help and --version keep their 0.
   .exitOverride((error) => process.exit(error.exitCode === 0 ? 0 : 2))
   .action((packages: string[], options: CliOptions) => runCli({ ...options, packages }))
 

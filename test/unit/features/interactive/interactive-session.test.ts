@@ -19,6 +19,7 @@ import type {
 } from '../../../../src/shared/types'
 import { makeSelectionState } from '../../../fixtures/selection-state-factory'
 import { type FakeStdin, installFakeStdin } from '../../../helpers/fake-stdin'
+import { screenOf } from '../../../helpers/screen'
 import { captureStdout, type TerminalCapture } from '../../../helpers/terminal-capture'
 
 // The session reads and persists view filters and themes through the
@@ -910,6 +911,113 @@ describe('progressive rendering', () => {
     await promise
   })
 
+  it('sends each frame as one write the terminal shows at once', async () => {
+    const { promise } = startSession([makeSelectionState({ name: 'a' })])
+    const [, , first, ...rest] = stdout.writes // after claiming and clearing the screen
+    expect(rest).toEqual([])
+    const frame = (text: string) =>
+      text.startsWith('\x1b[?2026h\x1b[?7l') && text.endsWith('\x1b[?7h\x1b[?2026l')
+    expect(frame(first)).toBe(true)
+
+    for (const name of ['i', 'i', '!', '!', '?', '?', 't', 'escape', 'right']) {
+      stdout.clear()
+      fake.stdin.emit('keypress', name, { name })
+      await vi.waitFor(() => expect(stdout.writes.length).toBeGreaterThan(0))
+      expect(stdout.writes.filter((text) => !frame(text))).toEqual([])
+    }
+
+    // Nothing changed, nothing sent.
+    stdout.clear()
+    process.emit('SIGWINCH')
+    fake.stdin.emit('keypress', '', { name: 'home' })
+    expect(stdout.writes.length).toBeLessThanOrEqual(1)
+
+    fake.stdin.emit('keypress', '', { name: 'return' })
+    await promise
+  })
+
+  it('shows after every key exactly what a full redraw would show', async () => {
+    const [columns, rows] = [90, 24]
+    stdout.restore()
+    stdout = captureStdout({ columns, rows, isTTY: true })
+    const states = Array.from({ length: 30 }, (_, i) => makeSelectionState({ name: `pkg-${i}` }))
+    const { promise } = startSession(states)
+    let sent = stdout.output()
+    const arrows = ['down', 'down', 'up']
+    const keys = [
+      ...['down', 'right', 'i', ...arrows, 'tab', 'i'],
+      ...['!', ...arrows, '!', '?', ...arrows, '?', 't', ...arrows, 'escape', 'pagedown', 'end'],
+    ]
+    for (const name of keys) {
+      stdout.clear()
+      fake.stdin.emit('keypress', name, { name })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const shown = await screenOf(sent + stdout.output(), columns, rows)
+
+      stdout.clear()
+      process.emit('SIGWINCH')
+      // On a blank screen: a full redraw relies on nothing that was there before.
+      sent = stdout.output()
+      expect(shown, `after ${name}`).toEqual(await screenOf(sent, columns, rows))
+      expect(shown.scrolledLines, `after ${name}`).toBe(0)
+    }
+    fake.stdin.emit('keypress', '', { name: 'return' })
+    await promise
+  })
+
+  it('does not let a line that turns out wider than measured disturb the others', async () => {
+    const [columns, rows] = [60, 20]
+    stdout.restore()
+    stdout = captureStdout({ columns, rows, isTTY: true })
+    const description = '👩‍👩‍👧‍👦 '.repeat(40)
+    const { promise } = startSession([makeSelectionState({ name: 'emoji', description })])
+    fake.stdin.emit('keypress', 'i', { name: 'i' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const { text, scrolledLines } = await screenOf(stdout.output(), columns, rows)
+    expect(scrolledLines).toBe(0)
+    expect(text[0]).toBe('  inup')
+    expect(text.filter((line) => line.startsWith('│') !== line.endsWith('│'))).toEqual([])
+    fake.stdin.emit('keypress', 'i', { name: 'i' })
+    fake.stdin.emit('keypress', 'q', { name: 'q' })
+    await promise
+  })
+
+  it.each([
+    [40, 12],
+    [20, 8],
+    [4, 3],
+    [1, 1],
+  ])('draws every view inside a %ix%i terminal', async (columns, rows) => {
+    stdout.restore()
+    stdout = captureStdout({ columns, rows, isTTY: true })
+    const states = Array.from({ length: 30 }, (_, i) => makeSelectionState({ name: `pkg-${i}` }))
+    const { promise } = startSession(states)
+    let sent = stdout.output()
+    for (const name of [
+      'end',
+      'i',
+      'down',
+      'i',
+      '!',
+      'down',
+      '!',
+      '?',
+      'down',
+      '?',
+      't',
+      'escape',
+    ]) {
+      stdout.clear()
+      fake.stdin.emit('keypress', name, { name })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      sent += stdout.output()
+      expect((await screenOf(sent, columns, rows)).scrolledLines, `after ${name}`).toBe(0)
+    }
+    if (rows >= 8) expect((await screenOf(sent, columns, rows)).text.join('\n')).toContain('pkg-29')
+    fake.stdin.emit('keypress', 'q', { name: 'q' })
+    await promise
+  })
+
   it('rejects the session and restores the terminal when a keyboard frame throws', async () => {
     const { promise } = startSession([makeSelectionState()])
     const boom = vi.spyOn(UIRenderer.prototype, 'renderInterface').mockImplementation(() => {
@@ -997,7 +1105,7 @@ describe('closing once the scan finds nothing to upgrade', () => {
     })
 
   // Keys are emitted directly: sendKeys waits on setTimeout, which these tests fake.
-  const namedKeys: Record<string, string> = { '\r': 'return', '\x1b': 'escape' }
+  const namedKeys: Record<string, string> = { '\r': 'return', '\x1b': 'escape', '\x1b[B': 'down' }
   const press = (str: string) =>
     fake.stdin.emit('keypress', str, {
       name: namedKeys[str] ?? (/^[a-z]$/.test(str) ? str : undefined),
@@ -1066,6 +1174,78 @@ describe('closing once the scan finds nothing to upgrade', () => {
     await finishLoading()
     const result = await promise
     expect(result.map((state) => state.selectedOption)).toEqual(['none', 'none'])
+  })
+
+  const advisory = {
+    count: 1,
+    highestSeverity: 'critical' as const,
+    advisories: [{ id: 1, title: 'Hole', severity: 'critical' as const, url: 'https://a.example' }],
+  }
+  const auditing = { total: 2, completed: 0, failed: 0, isRunning: true, hasData: false }
+  const audited = { ...auditing, completed: 2, isRunning: false, hasData: true }
+
+  it('waits for the audit of the held rows, then closes when it finds nothing', async () => {
+    const { promise, tick, finishLoading, isSettled, vulnerabilityAuditController } = startLoading([
+      heldRow('held-a'),
+    ])
+    vulnerabilityAuditController.getProgress.mockReturnValue(auditing)
+    await finishLoading()
+    expect(isSettled()).toBe(false)
+
+    vulnerabilityAuditController.getProgress.mockReturnValue(audited)
+    await tick()
+    expect(await promise).toHaveLength(1)
+  })
+
+  it('lists a held row once the audit finds a vulnerability, and stays open for it', async () => {
+    const states = [heldRow('held-a'), heldRow('held-b')]
+    const { promise, tick, finishLoading, isSettled, vulnerabilityAuditController } =
+      startLoading(states)
+    vulnerabilityAuditController.getProgress.mockReturnValue(auditing)
+    await finishLoading()
+    expect(stripAnsi(stdout.output())).not.toContain('held-b')
+
+    states[1].vulnerability = advisory
+    vulnerabilityAuditController.getProgress.mockReturnValue(audited)
+    await tick()
+    expect(isSettled()).toBe(false)
+    expect(stripAnsi(stdout.output())).toMatch(/held-b -* \[CRIT\]/)
+    expect(stripAnsi(stdout.output())).not.toContain('held-a')
+
+    press('q')
+    await promise
+  })
+
+  it('keeps the cursor on its package when the audit lists a held row above it', async () => {
+    const render = vi.spyOn(UIRenderer.prototype, 'renderInterface')
+    const states = [
+      heldRow('a-held'),
+      heldRow('a-held'),
+      heldRow('b-held'),
+      makeSelectionState({ name: 'm-pkg' }),
+      makeSelectionState({ name: 'n-pkg' }),
+    ]
+    const { promise, tick, finishLoading } = startLoading(states)
+    await finishLoading()
+    press('\x1b[B')
+    const focused = () => {
+      const frame = lastFrame(render)
+      return frame.states[frame.row].name
+    }
+    expect(focused()).toBe('n-pkg')
+    expect(lastFrame(render).options?.cooldownHeldListed).toBe(0)
+
+    states[0].vulnerability = advisory
+    states[2].vulnerability = advisory
+    await tick()
+    expect(lastFrame(render).states).toHaveLength(4)
+    expect(focused()).toBe('n-pkg')
+    // The other a-held row is still not listed, so the header has to go on counting a-held.
+    expect(lastFrame(render).options?.cooldownHeldListed).toBe(1)
+
+    press('q')
+    await promise
+    render.mockRestore()
   })
 
   it('stays open while held rows are on show with c, and closes once they are hidden', async () => {

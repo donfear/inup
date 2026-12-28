@@ -58,13 +58,14 @@ export function renderInterface(
   // "fully held" because rows in the list carry `[HELD]` too, and those are a different
   // thing: they have an upgrade you can take AND something newer that was withheld. These
   // have nothing left to take at all. Without the word, the count reads as a claim that
-  // held packages are not listed, which every badge on screen contradicts.
+  // held packages are not listed, which every badge on screen contradicts. The ones with a
+  // known vulnerability are listed without `c`, so they don't count here.
   //
   // It disappears once they ARE listed. Its job is done at that point, and it counts unique
   // package NAMES while the list counts rows — one per (name, specifier, dependency type),
   // so a package declared twice is two rows. Both numbers are right and side by side they
   // look like a bug.
-  const heldCount = options.cooldown?.heldCount ?? 0
+  const heldCount = (options.cooldown?.heldCount ?? 0) - (options.cooldownHeldListed ?? 0)
   const heldSuffix = options.cooldown?.unsupported
     ? getThemeColor('warning')('  cooldown inactive: registry has no publish times')
     : heldCount > 0 && !options.cooldownHeldShown
@@ -130,63 +131,36 @@ export function renderInterface(
   const startItem = scrollOffset + 1
   const endItem = Math.min(scrollOffset + maxVisibleItems, totalPackages)
 
-  let statusLine = ''
-  if (filterMode) {
-    if (totalPackages === 0) {
-      statusLine =
-        getThemeColor('warning')(`No matches found`) +
-        '  ' +
-        chalk.bold.white('Esc ') +
-        chalk.gray('Clear')
-    } else if (totalPackages > maxVisibleItems) {
-      statusLine =
-        getThemeColor('textSecondary')(
-          `Showing ${chalk.white(startItem)}-${chalk.white(endItem)} of ${chalk.white(totalPackages)} matches`
-        ) +
-        '  ' +
-        chalk.bold.white('Enter ') +
-        chalk.gray('Apply') +
-        '  ' +
-        chalk.bold.white('Esc ') +
-        chalk.gray('Clear')
-    } else {
-      statusLine =
-        getThemeColor('textSecondary')(`Showing all ${chalk.white(totalPackages)} matches`) +
-        '  ' +
-        chalk.bold.white('Enter ') +
-        chalk.gray('Apply') +
-        '  ' +
-        chalk.bold.white('Esc ') +
-        chalk.gray('Clear')
-    }
-  } else if (totalPackages < totalBeforeFilter) {
-    // Footer already lists D/P/O, M, L, U — status line just shows count + Esc.
-    const matchCount =
-      totalPackages > maxVisibleItems
-        ? getThemeColor('textSecondary')(
-            `Showing ${chalk.white(startItem)}-${chalk.white(endItem)} of ${chalk.white(totalPackages)} matches`
-          )
-        : getThemeColor('textSecondary')(`Showing all ${chalk.white(totalPackages)} matches`)
-    statusLine = `${matchCount}  ${chalk.bold.white('Esc ')}${chalk.gray('Clear filter')}`
-  } else {
-    if (totalPackages > maxVisibleItems) {
-      statusLine =
-        chalk.gray(
-          `Showing ${chalk.white(startItem)}-${chalk.white(endItem)} of ${chalk.white(totalPackages)} packages`
-        ) +
-        '  ' +
-        chalk.bold.white('Enter ') +
-        chalk.gray('Confirm')
-    } else {
-      statusLine =
-        chalk.gray(`Showing all ${chalk.white(totalPackages)} packages`) +
-        '  ' +
-        chalk.bold.white('Enter ') +
-        chalk.gray('Confirm')
-    }
+  const isFiltered = filterMode || totalPackages < totalBeforeFilter
+  const quiet = isFiltered ? getThemeColor('textSecondary') : chalk.gray
+  const shown =
+    totalPackages > maxVisibleItems
+      ? `${chalk.white(startItem)}-${chalk.white(endItem)} of ${chalk.white(totalPackages)}`
+      : `all ${chalk.white(totalPackages)}`
+  let count = quiet(`Showing ${shown} ${isFiltered ? 'matches' : 'packages'}`)
+  let shortCount = quiet(shown)
+  if (filterMode && totalPackages === 0) {
+    count = getThemeColor('warning')('No matches found')
+    shortCount = count
+  } else if (totalPackages === 0 && scanStatus) {
+    count = getThemeColor('textSecondary')(scanStatus)
+    shortCount = count
   }
 
-  if (totalPackages === 0 && scanStatus) statusLine = getThemeColor('textSecondary')(scanStatus)
+  const keyHint = (key: string, label: string) =>
+    `  ${chalk.bold.white(`${key} `)}${chalk.gray(label)}`
+  let hint = ''
+  if (filterMode) {
+    hint = (totalPackages > 0 ? keyHint('Enter', 'Apply') : '') + keyHint('Esc', 'Clear')
+  } else if (isFiltered) {
+    // Footer already lists D/P/O, M, L, U — status line just shows count + Esc.
+    hint = keyHint('Esc', 'Clear filter')
+  } else if (!(totalPackages === 0 && scanStatus)) {
+    hint = keyHint('Enter', 'Confirm')
+  }
+
+  // What the user has to know, as opposed to the hint above.
+  let details = ''
 
   // Enter applies every selected row, including ones the filter hides, so the
   // count covers them all and says how many are out of view.
@@ -194,32 +168,42 @@ export function renderInterface(
   if (selectedCount > 0) {
     const hiddenCount = selectedCount - states.filter((s) => s.selectedOption !== 'none').length
     const hidden = hiddenCount > 0 ? getThemeColor('warning')(` (${hiddenCount} hidden)`) : ''
-    statusLine += `  ${getThemeColor('textSecondary')(`${selectedCount} selected`)}${hidden}`
+    details += `  ${getThemeColor('textSecondary')(`${selectedCount} selected`)}${hidden}`
   }
 
   // The loading line carries this count while packages resolve; once it is gone the count
   // stays here, so a failed lookup never passes for a package with nothing to upgrade.
   if (loadingProgress && !loadingProgress.isLoading && loadingProgress.failed > 0) {
-    statusLine += `  ${getThemeColor('warning')(`${loadingProgress.failed} unavailable`)}`
+    details += `  ${getThemeColor('warning')(`${loadingProgress.failed} unavailable`)}`
   }
 
   if (auditProgress?.off) {
     // --no-audit: rows without badges must not read as a clean audit.
-    statusLine += `  ${getThemeColor('textSecondary')('Audit off · s to run')}`
+    details += `  ${getThemeColor('textSecondary')('Audit off · s to run')}`
   } else if (auditProgress && auditProgress.total > 0) {
     // A failed request leaves rows without badges, exactly like a clean audit — say so,
     // or "no badge" would read as "no advisories".
     const auditLabel = auditProgress.isRunning
       ? getThemeColor('textSecondary')(`Audit ${auditProgress.completed}/${auditProgress.total}`)
       : auditProgress.failed > 0
-        ? getThemeColor('warning')('Audit failed')
+        ? getThemeColor('warning')(
+            auditProgress.failed < auditProgress.total
+              ? `Audit failed for ${auditProgress.failed} of ${auditProgress.total}`
+              : 'Audit failed'
+          )
         : getThemeColor('textSecondary')(`Audit ${auditProgress.total}/${auditProgress.total}`)
-    statusLine += `  ${auditLabel}`
+    details += `  ${auditLabel}`
   }
 
   // A one-shot notice (e.g. "nothing selected") replaces the status line for a
   // single render so the layout height stays constant.
-  const statusContent = notice ? getThemeColor('warning')(notice) : statusLine
+  // Otherwise a narrow terminal gets the longest form that fits: the hint goes first, then the
+  // words around the count, so that a selection or a failed lookup is never what gets cut off.
+  const statusContent = notice
+    ? getThemeColor('warning')(notice)
+    : ([count + hint + details, count + details].find(
+        (line) => VersionUtils.getVisualLength(line) + 2 <= terminalWidth
+      ) ?? shortCount + details)
   const statusLineFull = truncatePlainText(`  ${statusContent}`, terminalWidth)
   const statusPadding = Math.max(0, terminalWidth - VersionUtils.getVisualLength(statusLineFull))
   output.push(statusLineFull + ' '.repeat(statusPadding))

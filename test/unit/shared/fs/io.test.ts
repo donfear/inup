@@ -5,111 +5,95 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { debugLog } from '../../../../src/shared/debug-logger'
 import {
   collectDependenciesAsync,
-  detectJsonFormat,
   readPackageJson,
-  readPackageJsonAsync,
-  stringifyWithFormat,
-  stripBom,
+  replaceDependencyVersions,
 } from '../../../../src/shared/fs/io'
 
-describe('detectJsonFormat', () => {
-  it('detects 2-space indentation', () => {
-    const raw = '{\n  "name": "x",\n  "version": "1.0.0"\n}\n'
-    expect(detectJsonFormat(raw).indent).toBe('  ')
+describe('replaceDependencyVersions', () => {
+  const upgrade = (raw: string, versions: Record<string, string>, section = 'dependencies') =>
+    replaceDependencyVersions(raw, section, new Map(Object.entries(versions)))
+
+  it.each([
+    ['2 spaces', '{\n  "dependencies": {\n    "a": "^1.0.0"\n  }\n}\n'],
+    ['tabs, no last newline', '{\n\t"dependencies": {\n\t\t"a": "^1.0.0"\n\t}\n}'],
+    ['CRLF', '{\r\n    "dependencies": {\r\n        "a": "^1.0.0"\r\n    }\r\n}\r\n'],
+    ['mixed line endings', '{\r\n  "dependencies": {\n    "a": "^1.0.0"\r\n  }\n}\n'],
+    ['a byte order mark', '\uFEFF{\n  "dependencies": { "a": "^1.0.0" }\n}\n'],
+    ['one line', '{"dependencies":{"a":"^1.0.0"}}'],
+    [
+      'objects and lists on one line',
+      '{\n  "files": ["x", "y"],\n  "dependencies": { "a": "^1.0.0" }\n}\n',
+    ],
+    ['spaces around the colon', '{ "dependencies" : { "a"  :\n "^1.0.0" , "b":"1" } }\n\n\n'],
+    ['keys that look like numbers', '{"x":{"b":1,"2":1,"1":1},"dependencies":{"a":"^1.0.0"}}'],
+    ['numbers and escapes', '{"n":1.50e3,"s":"\\u00e9\\/","dependencies":{"a":"^1.0.0"}}'],
+  ])('changes nothing but the version in a file with %s', (_, raw) => {
+    expect(upgrade(raw, { a: '^2.0.0' })).toEqual({
+      content: raw.replace('^1.0.0', '^2.0.0'),
+      missing: [],
+    })
   })
 
-  it('detects 4-space indentation', () => {
-    const raw = '{\n    "name": "x"\n}\n'
-    expect(detectJsonFormat(raw).indent).toBe('    ')
+  it('changes several versions of different lengths', () => {
+    const raw = '{"dependencies":{"a":"1","b":"^1.0.0","@s/c":"~1.0.0","d":"1"}}'
+    expect(upgrade(raw, { '@s/c': '~1.20.300', a: '10.0.0', b: '2' }).content).toBe(
+      '{"dependencies":{"a":"10.0.0","b":"2","@s/c":"~1.20.300","d":"1"}}'
+    )
   })
 
-  it('detects tab indentation', () => {
-    const raw = '{\n\t"name": "x"\n}\n'
-    expect(detectJsonFormat(raw).indent).toBe('\t')
+  it('leaves the same name alone everywhere else', () => {
+    const elsewhere =
+      '"a":"1","devDependencies":{"a":"1"},"x":{"dependencies":{"a":"1"}},"l":["a",{"a":"1"}],'
+    expect(
+      upgrade(`{${elsewhere}"dependencies":{"a":"1","nested":{"a":"1"}}}`, { a: '2' }).content
+    ).toBe(`{${elsewhere}"dependencies":{"a":"2","nested":{"a":"1"}}}`)
+
+    const after = elsewhere.slice(0, -1)
+    expect(upgrade(`{"dependencies":{"a":"1"},${after}}`, { a: '2' }).content).toBe(
+      `{"dependencies":{"a":"2"},${after}}`
+    )
   })
 
-  it('preserves a trailing newline when present', () => {
-    expect(detectJsonFormat('{\n  "a": 1\n}\n').trailingNewline).toBe(true)
+  it('is not misled by brackets, quotes and backslashes inside strings', () => {
+    const scripts = String.raw`"scripts":{"x":"echo \"{ [ \\\" } \\"},`
+    expect(upgrade(`{${scripts}"dependencies":{"a":"1"}}`, { a: '2' }).content).toBe(
+      `{${scripts}"dependencies":{"a":"2"}}`
+    )
   })
 
-  it('reports no trailing newline when absent', () => {
-    expect(detectJsonFormat('{\n  "a": 1\n}').trailingNewline).toBe(false)
+  it('finds a name and a section written with escapes', () => {
+    expect(upgrade(String.raw`{"dep\u0065ndencies":{"\u0061":"1"}}`, { a: '2' }).content).toBe(
+      String.raw`{"dep\u0065ndencies":{"\u0061":"2"}}`
+    )
   })
 
-  it('falls back to 2-space for minified/single-line JSON', () => {
-    const result = detectJsonFormat('{"a":1}')
-    expect(result.indent).toBe(2)
-    expect(result.trailingNewline).toBe(false)
+  // Every JSON parser inup and the package managers use takes the last one.
+  it('changes the duplicate that counts', () => {
+    expect(upgrade('{"dependencies":{"a":"1","a":"2"}}', { a: '3' }).content).toBe(
+      '{"dependencies":{"a":"1","a":"3"}}'
+    )
+    expect(
+      upgrade('{"dependencies":{"a":"1","b":"1"},"dependencies":{"a":"1"}}', { a: '3', b: '3' })
+    ).toEqual({
+      content: '{"dependencies":{"a":"1","b":"1"},"dependencies":{"a":"3"}}',
+      missing: ['b'],
+    })
   })
 
-  it('falls back to 2-space but still detects a trailing newline on single-line JSON', () => {
-    const result = detectJsonFormat('{"a":1}\n')
-    expect(result.indent).toBe(2)
-    expect(result.trailingNewline).toBe(true)
+  it('names what the section no longer has, and writes the rest', () => {
+    expect(upgrade('{"dependencies":{"a":"1","b":{"a":"1"}}}', { a: '2', b: '2', c: '2' })).toEqual(
+      {
+        content: '{"dependencies":{"a":"2","b":{"a":"1"}}}',
+        missing: ['b', 'c'],
+      }
+    )
+    for (const raw of ['{}', '[]', 'null', '{"dependencies":["a","1"]}', '{"dependencies":"a"}']) {
+      expect(upgrade(raw, { a: '2' })).toEqual({ content: raw, missing: ['a'] })
+    }
   })
 
-  it('reports LF line endings for a plain LF document', () => {
-    expect(detectJsonFormat('{\n  "a": 1\n}\n').newline).toBe('\n')
-  })
-
-  it('detects CRLF line endings (Windows-authored files)', () => {
-    const result = detectJsonFormat('{\r\n  "a": 1\r\n}\r\n')
-    expect(result.newline).toBe('\r\n')
-    expect(result.indent).toBe('  ')
-    expect(result.trailingNewline).toBe(true)
-  })
-
-  it('detects tab indentation through CRLF line endings', () => {
-    expect(detectJsonFormat('{\r\n\t"a": 1\r\n}\r\n').indent).toBe('\t')
-  })
-
-  it('detects a missing trailing newline on a CRLF document', () => {
-    const result = detectJsonFormat('{\r\n  "a": 1\r\n}')
-    expect(result.newline).toBe('\r\n')
-    expect(result.trailingNewline).toBe(false)
-  })
-
-  it('detects a leading UTF-8 byte order mark (Windows editors add one)', () => {
-    expect(detectJsonFormat('\uFEFF{\n  "a": 1\n}\n').bom).toBe(true)
-    expect(detectJsonFormat('{\n  "a": 1\n}\n').bom).toBe(false)
-  })
-})
-
-describe('stringifyWithFormat', () => {
-  it('round-trips an unchanged LF document byte-for-byte', () => {
-    const raw = '{\n  "a": 1\n}\n'
-    expect(stringifyWithFormat(JSON.parse(raw), detectJsonFormat(raw))).toBe(raw)
-  })
-
-  it('round-trips an unchanged CRLF document byte-for-byte', () => {
-    const raw = '{\r\n  "a": 1,\r\n  "b": {\r\n    "c": 2\r\n  }\r\n}\r\n'
-    expect(stringifyWithFormat(JSON.parse(raw), detectJsonFormat(raw))).toBe(raw)
-  })
-
-  it('round-trips CRLF with tab indentation and no trailing newline', () => {
-    const raw = '{\r\n\t"a": 1\r\n}'
-    expect(stringifyWithFormat(JSON.parse(raw), detectJsonFormat(raw))).toBe(raw)
-  })
-
-  it('emits CRLF for every line, including the trailing newline', () => {
-    const out = stringifyWithFormat({ a: 1, b: 2 }, detectJsonFormat('{\r\n  "x": 0\r\n}\r\n'))
-    expect(out.split('\r\n').length).toBe(out.split('\n').length)
-    expect(out.endsWith('\r\n')).toBe(true)
-  })
-
-  it('never introduces carriage returns into an LF document', () => {
-    const out = stringifyWithFormat({ a: 1 }, detectJsonFormat('{\n  "x": 0\n}\n'))
-    expect(out.includes('\r')).toBe(false)
-  })
-
-  it('round-trips an unchanged BOM + CRLF document byte-for-byte', () => {
-    const raw = '\uFEFF{\r\n  "a": 1\r\n}\r\n'
-    expect(stringifyWithFormat(JSON.parse(stripBom(raw)), detectJsonFormat(raw))).toBe(raw)
-  })
-
-  it('never introduces a byte order mark into a document that had none', () => {
-    const out = stringifyWithFormat({ a: 1 }, detectJsonFormat('{\n  "x": 0\n}\n'))
-    expect(out.startsWith('{')).toBe(true)
+  it('refuses a file that is not JSON', () => {
+    expect(() => upgrade('{"dependencies":{"a":"1",}}', { a: '2' })).toThrow(SyntaxError)
   })
 })
 
@@ -134,8 +118,12 @@ describe('reading a package.json with a UTF-8 byte order mark', () => {
     expect(readPackageJson(writeBomManifest())).toMatchObject({ name: 'bom' })
   })
 
-  it('parses it asynchronously', async () => {
-    await expect(readPackageJsonAsync(writeBomManifest())).resolves.toMatchObject({ name: 'bom' })
+  it('collects its dependencies and name', async () => {
+    const localNames = new Set<string>()
+    const onUnreadable = vi.fn()
+    await collectDependenciesAsync(writeBomManifest(), localNames, onUnreadable)
+    expect([...localNames]).toEqual(['bom'])
+    expect(onUnreadable).not.toHaveBeenCalled()
   })
 
   it('still rejects a manifest that is malformed after the mark', () => {

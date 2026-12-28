@@ -143,19 +143,11 @@ export function buildReleaseNotesSections(
 
   if (!currentVersion) return sections
 
-  if (state.releaseNotesLoadingVersion === currentVersion) {
+  // Notes that are not there yet are on their way: a version's load starts shortly after it is shown.
+  if (state.releaseNotesLoadingVersion === currentVersion || !loaded?.has(currentVersion)) {
     sections.push({
       key: 'release-loading',
       rows: [chalk.gray(`Loading release notes for v${currentVersion}...`)],
-      behavior: 'status',
-    })
-    return sections
-  }
-
-  if (!loaded?.has(currentVersion)) {
-    sections.push({
-      key: 'release-pending',
-      rows: [chalk.gray(`Press ←/→ to load release notes for v${currentVersion}`)],
       behavior: 'status',
     })
     return sections

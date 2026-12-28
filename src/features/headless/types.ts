@@ -24,8 +24,11 @@ export const HEADLESS_SCHEMA_VERSION = 2
  */
 export interface HeadlessCooldownHold extends CooldownHold {
   name: string
+  current: string // Raw specifier from package.json (with ^/~ prefix)
   type: DependencyType
   packageJsonPath: string
+  vulnerability?: HeadlessVulnerability // As in `outdated`: a held package is audited too
+  auditFailed?: true // As in `outdated`
 }
 
 /**
@@ -54,6 +57,7 @@ export interface HeadlessReportEntry {
   deprecated?: string // npm deprecation message for the latest version, if any
   enginesNode?: string // declared engines.node range for the latest version, if any
   vulnerability?: HeadlessVulnerability // Advisories on the current version + whether upgrading clears them
+  auditFailed?: true // The advisory request for this package failed: no vulnerability does NOT mean none known
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
   heldByPatch?: string // --apply skipped it: this pnpm patch key is pinned to a version the bump would leave
   revertedByVerify?: string // --apply put it back: its upgrade fails this verify command
@@ -65,7 +69,9 @@ export interface HeadlessReport {
     total: number // Packages scanned
     outdated: number // Packages with an available update
     major: number // Of the outdated, how many have a latest beyond the in-range target
-    vulnerable: number | null // Of the outdated, how many have ≥1 known advisory on the current version; null with --no-audit
+    vulnerable: number | null // Of the outdated and the held, how many have ≥1 known advisory on the current version; null with --no-audit or when none of them could be audited
+    heldFixes: number | null // Packages with a known advisory whose fix the cooldown holds back (unique names); null when `vulnerable` is
+    auditFailed: number // Of the outdated and the held, how many could not be audited because their registry's advisory request failed (unique names)
     heldByCooldown: number // Packages with ≥1 version withheld by minimumReleaseAge (0 when disabled)
     failed: number // Packages whose registry lookup failed (unique names)
   }

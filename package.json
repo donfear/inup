@@ -79,6 +79,7 @@
     "@types/node": "^26.6.6",
     "@types/semver": "^7.8.0",
     "@vitest/coverage-v8": "^5.1.0",
+    "@xterm/headless": "^6.0.0",
     "ajv": "^8.20.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",

@@ -2,10 +2,11 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import chalk from 'chalk'
+import semver from 'semver'
 import { isValidMinimumReleaseAge } from './config'
 import { findUp } from './fs/find-up'
 import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
-import type { PackageManager } from './types'
+import type { PackageManager, ReleaseAgeExcludeSetting } from './types'
 
 /** The release-age cooldown a project already asks its package manager for. */
 export interface PackageManagerReleaseAge {
@@ -13,19 +14,28 @@ export interface PackageManagerReleaseAge {
   minutes: number
   /** Exempt packages: names or globs, each optionally with versions (`webpack@4.47.0 || 5.102.1`). */
   exclude: string[]
-  /** The file it is set in, as shown to the user. */
+  /** The file the age is set in, as shown to the user. */
+  source: string
+  /** Where one more package can be exempted. */
+  excludeSetting: ReleaseAgeExcludeSetting
+}
+
+/** The two raw values in one config file; undefined when the file doesn't set them. */
+interface RawSettings {
+  age?: unknown
+  exclude?: string[]
+}
+
+interface ConfigFile extends RawSettings {
+  path: string
+  /** As shown to the user. */
   source: string
 }
 
-/** The two raw values in one config file; `age` is undefined when the file doesn't set it. */
-interface RawSettings {
-  age?: unknown
-  exclude?: unknown
-}
-
 interface Reader {
-  /** Setting name, as the package manager spells it. */
+  /** The settings' names, as the package manager spells them. */
   key: string
+  excludeKey: string
   file: string
   /** The user-level file in the home directory, when the package manager has one. */
   homeFile?: string
@@ -33,6 +43,17 @@ interface Reader {
   /** The age in minutes; NaN when the value is not one the package manager accepts. */
   toMinutes(age: unknown): number
   expected: string
+  /**
+   * False for an entry that inup would read wider than the package manager does. inup then holds a
+   * release a little too eagerly rather than offering one the install would refuse.
+   */
+  exempts?(entry: string): boolean
+  /** Entries can name versions: `react@19.0.1`. */
+  takesVersions: boolean
+  /** The lists of all files count, instead of the nearest file's only. */
+  addsUpLists?: boolean
+  /** Reads the nearest file only, whatever it sets. */
+  nearestFileOnly?: boolean
 }
 
 const DAY = 24 * 60
@@ -44,55 +65,89 @@ const YARN_UNITS: Record<string, number> = {
   d: DAY,
   w: 7 * DAY,
 }
+/** `7d`, `7 days`, `1.5 hours`: the first letter tells the unit. */
+const BUN_DURATION =
+  /^(\d+\.?\d*|\.\d+) *(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?)$/
 
 const READERS: Record<PackageManager, Reader> = {
   pnpm: {
     key: 'minimumReleaseAge',
+    excludeKey: 'minimumReleaseAgeExclude',
     file: PNPM_WORKSPACE_FILE,
     parse: (content) => {
-      const config = parseYaml(content)
-      return { age: config.minimumReleaseAge, exclude: config.minimumReleaseAgeExclude }
+      const { minimumReleaseAge: age, minimumReleaseAgeExclude } = parseYaml(content)
+      return { age, exclude: strings(minimumReleaseAgeExclude) }
     },
-    toMinutes: (age) => (typeof age === 'number' ? age : Number.NaN),
+    toMinutes: (age) => (typeof age === 'number' ? age : numeric(expandEnv(age))),
     expected: 'a number of minutes',
+    takesVersions: true,
+    nearestFileOnly: true,
   },
   yarn: {
     key: 'npmMinimalAgeGate',
+    excludeKey: 'npmPreapprovedPackages',
     file: '.yarnrc.yml',
     homeFile: '.yarnrc.yml',
     parse: (content) => {
-      const config = parseYaml(content)
-      return { age: config.npmMinimalAgeGate, exclude: unscopedSafe(config.npmPreapprovedPackages) }
+      const { npmMinimalAgeGate: age, npmPreapprovedPackages: list } = parseYaml(content)
+      return {
+        age,
+        exclude: strings(typeof list === 'string' ? [list] : list)?.map((entry) =>
+          expandEnv(entry)
+        ),
+      }
     },
     // A bare number is minutes; otherwise "3d", "12h", …
     toMinutes: (age) => {
-      const match = /^(\d*\.?\d+)(ms|s|m|h|d|w)?$/.exec(String(age))
+      const match = /^(\d*\.?\d+)(ms|s|m|h|d|w)?$/.exec(expandEnv(age))
       return match ? Number(match[1]) * YARN_UNITS[match[2] ?? 'm'] : Number.NaN
     },
     expected: 'minutes or a duration such as 3d',
+    exempts: staysInScope,
+    takesVersions: true,
+    addsUpLists: true,
   },
   npm: {
     key: 'min-release-age',
+    excludeKey: 'min-release-age-exclude',
     file: '.npmrc',
     homeFile: '.npmrc',
     parse: parseNpmrc,
-    toMinutes: (age) => (String(age).trim() === '' ? Number.NaN : Number(age) * DAY),
+    toMinutes: (age) => numeric(expandEnv(age, false)) * DAY,
     expected: 'a number of days',
+    // `react@19.0.1` matches nothing in npm, not even react.
+    exempts: (entry) => entry.lastIndexOf('@') <= 0 && staysInScope(entry),
+    takesVersions: false,
   },
   bun: {
     key: 'minimumReleaseAge',
+    excludeKey: 'minimumReleaseAgeExcludes',
     file: 'bunfig.toml',
     homeFile: '.bunfig.toml',
     parse: parseBunfig,
-    toMinutes: (age) => (typeof age === 'number' ? age / 60 : Number.NaN),
-    expected: 'a number of seconds',
+    toMinutes: (age) => {
+      if (typeof age === 'number') return age / 60
+      const match = BUN_DURATION.exec(String(age))
+      return match ? Number(match[1]) * YARN_UNITS[match[2][0]] : numeric(String(age)) / 60
+    },
+    expected: 'a number of seconds or a duration such as "3d"',
+    // Whole names, and whole versions: no globs, no ranges.
+    exempts: (entry) => {
+      const at = entry.lastIndexOf('@')
+      const versions = at > 0 ? entry.slice(at + 1).split('||') : []
+      return !/[*?]/.test(entry) && versions.every((version) => semver.valid(version) !== null)
+    },
+    takesVersions: true,
   },
 }
 
 /**
- * The cooldown `pm` is configured with for the project at `startDir`: the nearest config file that
- * sets one, up to the repository root, then the user's own. `startDir` null reads the user's only,
- * which is what applies to global packages. Null when nothing sets it.
+ * The cooldown `pm` is configured with for the project at `startDir`: from the config files up to
+ * the repository root, nearest first, then the user's own. `startDir` null reads the user's only,
+ * which is what applies to global packages. Null when nothing sets one.
+ *
+ * As in the package managers, the age and the exempt packages may be in different files: each
+ * comes from the nearest one that has it, except that Yarn adds up the lists of them all.
  *
  * Only an explicit setting counts, not a default a newer package manager version has built in.
  * A value the package manager couldn't use is warned about, never dropped in silence: the run
@@ -103,46 +158,69 @@ export function readPackageManagerReleaseAge(
   startDir: string | null
 ): PackageManagerReleaseAge | null {
   const reader = READERS[pm]
-  const inProject =
-    startDir === null
-      ? undefined
-      : findUp<PackageManagerReleaseAge | null>(startDir, (dir) => {
-          const found = readFrom(reader, join(dir, reader.file), reader.file)
-          if (found !== undefined) return found
-          return existsSync(join(dir, '.git')) ? null : undefined
-        })
-  if (inProject) return inProject
-  if (!reader.homeFile) return null
-  return readFrom(reader, join(homedir(), reader.homeFile), `~/${reader.homeFile}`) ?? null
+  const files = configFiles(reader, startDir)
+
+  for (const { age, path, source } of files) {
+    if (age === undefined) continue
+    // Up, not down: a rounded window may hold a version a moment longer, never let one through early.
+    const minutes = Math.ceil(reader.toMinutes(age))
+    if (!isValidMinimumReleaseAge(minutes)) {
+      warn(
+        `ignoring ${reader.key} in ${path} (expected ${reader.expected}, got ${JSON.stringify(age)})`
+      )
+      continue
+    }
+    const lists = files.flatMap(({ exclude, source }) => (exclude ? [{ exclude, source }] : []))
+    const inForce = reader.addsUpLists ? lists : lists.slice(0, 1)
+    return {
+      minutes,
+      exclude: inForce
+        .flatMap((list) => list.exclude)
+        .filter((entry) => reader.exempts?.(entry) ?? true),
+      source,
+      excludeSetting: {
+        key: reader.excludeKey,
+        file: inForce[0]?.source ?? source,
+        takesVersions: reader.takesVersions,
+      },
+    }
+  }
+  return null
 }
 
-/** The cooldown one file sets; undefined when the file is missing, silent about it, or unusable. */
-function readFrom(
-  reader: Reader,
-  path: string,
-  source: string
-): PackageManagerReleaseAge | undefined {
+/** The files that mention either setting, the one that counts first. */
+function configFiles(reader: Reader, startDir: string | null): ConfigFile[] {
+  const files: ConfigFile[] = []
+  const add = (path: string, source: string) => {
+    const settings = readFrom(reader, path)
+    if (settings) files.push({ ...settings, path, source })
+  }
+  if (startDir !== null) {
+    findUp(startDir, (dir) => {
+      // Read below, under the name that says it is the user's own.
+      if (reader.file === reader.homeFile && dir === homedir()) return true
+      const path = join(dir, reader.file)
+      add(path, reader.file)
+      const last = existsSync(join(dir, '.git')) || (reader.nearestFileOnly && existsSync(path))
+      return last || undefined
+    })
+  }
+  if (reader.homeFile) add(join(homedir(), reader.homeFile), `~/${reader.homeFile}`)
+  return files
+}
+
+/** What one file sets; undefined when it is missing, silent about both settings, or unreadable. */
+function readFrom(reader: Reader, path: string): RawSettings | undefined {
   if (!existsSync(path)) return undefined
-  let settings: RawSettings
   try {
     const content = readFileSync(path, 'utf-8')
-    // Most files never mention it: skip parsing them, and any syntax error that isn't ours to report.
-    if (!content.includes(reader.key)) return undefined
-    settings = reader.parse(content)
+    // Most files mention neither: skip parsing them, and any syntax error that isn't ours to report.
+    if (!content.includes(reader.key) && !content.includes(reader.excludeKey)) return undefined
+    return reader.parse(content)
   } catch (error) {
     warn(`could not read ${reader.key} from ${path}: ${(error as Error).message}`)
     return undefined
   }
-  if (settings.age === undefined) return undefined
-  // Up, not down: a rounded window may hold a version a moment longer, never let one through early.
-  const minutes = Math.ceil(reader.toMinutes(settings.age))
-  if (!isValidMinimumReleaseAge(minutes)) {
-    warn(
-      `ignoring ${reader.key} in ${path} (expected ${reader.expected}, got ${JSON.stringify(settings.age)})`
-    )
-    return undefined
-  }
-  return { minutes, exclude: strings(settings.exclude), source }
 }
 
 /** stderr keeps `--json` stdout a pure document. */
@@ -150,40 +228,71 @@ function warn(message: string): void {
   console.error(chalk.yellow(`Warning: ${message}`))
 }
 
-function strings(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []
+function strings(value: unknown): string[] | undefined {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : undefined
+}
+
+/** `Number`, except that nothing is not 0: that would turn the cooldown off. */
+function numeric(text: string): number {
+  return text.trim() === '' ? Number.NaN : Number(text)
 }
 
 /**
- * npm and Yarn globs stop at a slash, so `*-config` never matches `@scope/x-config`; inup's (and
- * pnpm's) do. Those patterns are left out, so inup holds a release a little too eagerly rather
- * than offering one the install would refuse.
+ * `${AGE}`, and with `fallbacks` (pnpm, Yarn) also `${AGE-7}` and `${AGE:-7}`. A variable that is
+ * not set stays as written, which no setting accepts.
  */
-function unscopedSafe(value: unknown): string[] {
-  return strings(value).filter((entry) => !/^[*?]/.test(entry))
+function expandEnv(value: unknown, fallbacks = true): string {
+  return String(value).replace(
+    /\$\{(\w+)(?:(:?-)([^}]*))?\}/g,
+    (whole, name: string, operator: string | undefined, fallback: string) => {
+      const found = process.env[name]
+      if (!operator) return found ?? whole
+      if (!fallbacks) return whole
+      return (operator === ':-' ? found || undefined : found) ?? fallback
+    }
+  )
+}
+
+/**
+ * npm and Yarn globs stop at a slash, so `*-config` never matches `@scope/x-config`, nor `@my*`
+ * `@myorg/x`; inup's (and pnpm's) do. False for those patterns.
+ */
+function staysInScope(entry: string): boolean {
+  return !/^([*?]|@[^/]*[*?][^/]*$)/.test(entry)
 }
 
 function parseYaml(content: string): Record<string, unknown> {
   return (loadYaml().parse(content) as Record<string, unknown> | null) ?? {}
 }
 
-/** `key=value` lines; an array is `key[]=value` (or `key=value`) repeated. */
+/** `key=value` lines. `key[]=value` adds to a list, and each value may be several, `a,b`. */
 function parseNpmrc(content: string): RawSettings {
   let age: string | undefined
-  const exclude: string[] = []
+  let exclude: string[] | undefined
+  let isList = false
   for (const line of content.split(/\r?\n/)) {
-    const match = /^\s*([\w-]+)(?:\[\])?\s*=\s*(.*?)\s*$/.exec(line)
+    // npm reads no setting below a `[section]`.
+    if (/^\s*\[.*\]\s*$/.test(line)) break
+    const match = /^\s*([\w-]+)(\[\])?\s*(?:=\s*(.*?)\s*)?$/.exec(line)
     if (!match) continue
-    const value = match[2].replace(/^(["'])(.*)\1$/, '$2')
-    if (match[1] === 'min-release-age') age = value
-    else if (match[1] === 'min-release-age-exclude') exclude.push(value)
+    const [, key, brackets, raw = 'true'] = match
+    const quoted = /^(["'])(.*)\1$/.exec(raw)
+    const value = quoted ? quoted[2] : raw.replace(/[;#].*$/, '').trim()
+    if (key === 'min-release-age') age = value
+    else if (key === 'min-release-age-exclude') {
+      const names = expandEnv(value, false)
+        .split(',')
+        .map((name) => name.trim())
+      isList ||= brackets !== undefined
+      exclude = [...((isList && exclude) || []), ...names.filter(Boolean)]
+    }
   }
-  return { age, exclude: unscopedSafe(exclude) }
+  return { age, exclude }
 }
 
 /**
  * The two `[install]` settings of a bunfig.toml. Not a TOML parser: it knows tables, comments,
- * strings and string arrays, which is all these two keys can be written with.
+ * strings, numbers and string arrays, which is all these two keys can be written with.
  */
 function parseBunfig(content: string): RawSettings {
   // Drop comments, but not a `#` inside a string.
@@ -202,15 +311,14 @@ function parseBunfig(content: string): RawSettings {
     return (setting(key).exec(install) ?? setting(`install\\.${key}`).exec(top))?.[1]
   }
 
-  const age = find('minimumReleaseAge', '(.*)')?.trim()
-  const exclude = find('minimumReleaseAgeExcludes', '\\[([^\\]]*)\\]') ?? ''
+  const age = find('minimumReleaseAge', '(.*)')?.trim() ?? ''
+  const quoted = /^(["'])(.*)\1$/.exec(age)
+  const number = numeric(age.replaceAll('_', ''))
+  const names = find('minimumReleaseAgeExcludes', '\\[([^\\]]*)\\]') ?? ''
+  const exclude = [...names.matchAll(/"([^"]*)"|'([^']*)'/g)].map((match) => match[1] ?? match[2])
   return {
-    age:
-      age !== undefined && /^[\d_.]+$/.test(age) ? Number(age.replaceAll('_', '')) : unquote(age),
-    exclude: [...exclude.matchAll(/"([^"]*)"|'([^']*)'/g)].map((match) => match[1] ?? match[2]),
+    age: quoted ? quoted[2] : Number.isNaN(number) ? age || undefined : number,
+    // Bun takes an empty list for none, and goes on to the one in the home directory.
+    exclude: exclude.length > 0 ? exclude : undefined,
   }
-}
-
-function unquote(value: string | undefined): string | undefined {
-  return value?.replace(/^(["'])(.*)\1$/, '$2')
 }

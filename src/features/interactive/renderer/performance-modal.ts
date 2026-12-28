@@ -2,6 +2,8 @@ import chalk from 'chalk'
 import { clamp } from '../../../shared/math'
 import type { PerformanceSnapshot } from '../../debug'
 import {
+  getModalHeight,
+  getModalPadding,
   getModalWidth,
   type ModalRenderResult,
   type ModalSection,
@@ -144,18 +146,18 @@ export function renderPerformanceModal(
   scrollOffset: number = 0
 ): ModalRenderResult {
   const modalWidth = getModalWidth(terminalWidth, 60, 84)
-  const padding = Math.floor((terminalWidth - modalWidth) / 2)
-  const fixedModalHeight = Math.max(10, terminalHeight - 2)
+  const padding = getModalPadding(terminalWidth, modalWidth)
+  const fixedModalHeight = getModalHeight(terminalHeight)
 
   const { pinned, body } = buildSections(snapshot)
   const pinnedRowCount = pinned.reduce((sum, s) => sum + s.rows.length, 0)
   // frame: top border + pinned rows + separator + body rows + bottom border
-  const availableForBody = Math.max(3, fixedModalHeight - 2 - pinnedRowCount - 1)
+  const availableForBody = fixedModalHeight - 2 - pinnedRowCount - 1
 
   const bodyRows = body[0].rows
   const totalScrollableRows = bodyRows.length
   const needsScroll = totalScrollableRows > availableForBody
-  const visibleBodyRows = needsScroll ? Math.max(1, availableForBody - 1) : availableForBody
+  const visibleBodyRows = needsScroll ? availableForBody - 1 : availableForBody
   const maxScroll = Math.max(0, totalScrollableRows - visibleBodyRows)
   const clampedOffset = clamp(scrollOffset, 0, maxScroll)
   const visibleSlice = bodyRows.slice(clampedOffset, clampedOffset + visibleBodyRows)

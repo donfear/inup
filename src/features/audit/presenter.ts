@@ -1,6 +1,7 @@
 import chalk from 'chalk'
 import type {
   DependencyType,
+  PackageSelectionState,
   VulnerabilityDisplayOptions,
   VulnerabilitySummary,
 } from '../../shared/types'
@@ -40,6 +41,14 @@ export function shouldDisplayVulnerabilityForDependency(
     default:
       return true
   }
+}
+
+/** Whether the row of `state` shows a known vulnerability. */
+export function showsVulnerability(
+  { type, vulnerability }: Pick<PackageSelectionState, 'type' | 'vulnerability'>,
+  options: VulnerabilityDisplayOptions = {}
+): boolean {
+  return (vulnerability?.count ?? 0) > 0 && shouldDisplayVulnerabilityForDependency(type, options)
 }
 
 export function getVulnerabilityLinkLabel(detailsUrl: string): string {

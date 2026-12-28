@@ -1,7 +1,7 @@
 import { countHeldPackages, packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
 import type { CooldownHold, PackageInfo } from '../../shared/types'
-import type { HeadlessVulnerability } from '../audit'
+import { describeHeldFixes, type HeadlessVulnerability, type HeldFixNotice } from '../audit'
 import {
   HEADLESS_SCHEMA_VERSION,
   type HeadlessCooldownHold,
@@ -19,24 +19,59 @@ export function failedLookupNames(all: PackageInfo[]): string[] {
 }
 
 /**
+ * What the audit covers: the outdated packages, and those with nothing on offer only because the
+ * cooldown holds it back. Those are where a vulnerability with a fix would pass for up to date.
+ */
+export function packagesToAudit(all: PackageInfo[], outdated: PackageInfo[]): PackageInfo[] {
+  const shown = new Set(outdated)
+  return [...outdated, ...packagesWithHolds(all).filter((pkg) => !shown.has(pkg))]
+}
+
+/** The vulnerable packages whose fix the cooldown holds back. */
+export function heldFixNotices(vulnerabilities: VulnerabilityMap): HeldFixNotice[] {
+  const notices: HeldFixNotice[] = []
+  for (const [{ name, currentVersion }, { count, highestSeverity, heldFix }] of vulnerabilities) {
+    if (heldFix) notices.push({ name, current: currentVersion, count, highestSeverity, heldFix })
+  }
+  return notices
+}
+
+/**
  * Build the machine-readable `--json` payload from the scanned + outdated package sets.
- * `vulnerabilities` is null when the audit was skipped (--no-audit).
+ * `vulnerabilities` is null when the audit was skipped (--no-audit). `unaudited` holds the
+ * packages to audit whose advisory request failed: they carry `auditFailed`, and when it is every
+ * one of them the vulnerable count is null — nothing it counts was checked.
  */
 export function buildHeadlessReport(
   all: PackageInfo[],
   outdated: PackageInfo[],
   vulnerabilities: VulnerabilityMap | null,
-  cooldown?: HeadlessCooldownStatus | null
+  cooldown?: HeadlessCooldownStatus | null,
+  unaudited: ReadonlySet<PackageInfo> = new Set()
 ): HeadlessReport {
+  const toAudit = packagesToAudit(all, outdated)
+  const nothingAudited = toAudit.length > 0 && toAudit.every((pkg) => unaudited.has(pkg))
+  const unknown = vulnerabilities === null || nothingAudited
+  const auditResult = (
+    pkg: PackageInfo
+  ): Pick<HeadlessReportEntry, 'vulnerability' | 'auditFailed'> => {
+    const vulnerability = vulnerabilities?.get(pkg)
+    return {
+      ...(vulnerability ? { vulnerability } : {}),
+      ...(unaudited.has(pkg) ? { auditFailed: true } : {}),
+    }
+  }
   // Drawn from `all`, not `outdated`: a package whose only newer versions are inside the
   // cooldown window is not outdated, and is precisely the case that must stay visible.
   // One entry per location, matching `outdated` — the same package held in five workspaces
   // is five rows, because each names a different file.
   const held: HeadlessCooldownHold[] = packagesWithHolds(all).map((pkg) => ({
     name: pkg.name,
+    current: pkg.currentVersion,
     type: pkg.type,
     packageJsonPath: pkg.packageJsonPath,
     ...pkg.heldByCooldown,
+    ...auditResult(pkg),
   }))
   // Also from `all`: a failed lookup is not outdated either, and must not pass for up to date.
   const failed: HeadlessFailedLookup[] = all
@@ -56,7 +91,12 @@ export function buildHeadlessReport(
       outdated: outdated.length,
       major: outdated.filter((pkg) => pkg.hasMajorUpdate).length,
       // null when nothing was checked: 0 would read as "no known advisories".
-      vulnerable: vulnerabilities === null ? null : vulnerabilities.size,
+      vulnerable: unknown ? null : vulnerabilities.size,
+      heldFixes: unknown
+        ? null
+        : new Set(heldFixNotices(vulnerabilities).map((notice) => notice.name)).size,
+      // Unique names, like `failed`: packages whose advisory request failed.
+      auditFailed: new Set([...unaudited].map((pkg) => pkg.name)).size,
       // Unique packages, NOT array length: this is a risk count, and one package
       // held across five workspaces is one thing to think about, not five.
       heldByCooldown: countHeldPackages(all),
@@ -81,9 +121,7 @@ export function buildHeadlessReport(
       if (pkg.heldByCooldown) entry.heldByCooldown = pkg.heldByCooldown
       if (pkg.heldByPatch) entry.heldByPatch = pkg.heldByPatch
       if (pkg.revertedByVerify) entry.revertedByVerify = pkg.revertedByVerify
-      const vulnerability = vulnerabilities?.get(pkg)
-      if (vulnerability) entry.vulnerability = vulnerability
-      return entry
+      return { ...entry, ...auditResult(pkg) }
     }),
     heldByCooldown: held,
     failed,
@@ -95,36 +133,58 @@ export function buildHeadlessReport(
 export function renderPlainReport(
   outdated: PackageInfo[],
   vulnerabilities: VulnerabilityMap,
-  all: PackageInfo[] = outdated
+  all: PackageInfo[] = outdated,
+  cooldown?: HeadlessCooldownStatus | null
 ): string {
-  const held = packagesWithHolds(all).map((pkg) => ({ name: pkg.name, hold: pkg.heldByCooldown }))
   const failed = failedLookupNames(all).length
+  const heldFixes = cooldown ? describeHeldFixes(heldFixNotices(vulnerabilities), cooldown) : []
+  const blocks: string[][] = []
 
   if (outdated.length === 0) {
-    // "Up to date" would be a lie while the cooldown is holding something back, and cannot be
-    // known at all for a package whose registry lookup failed.
-    const headline =
-      failed === 0
-        ? 'All dependencies are up to date — no upgrades needed.'
-        : `No updates found, but ${failed} package(s) could not be checked.`
-    return held.length === 0 ? headline : [headline, '', ...heldLines(held)].join('\n')
+    // "Up to date" would be a lie while the cooldown is holding a fix back, and cannot be known at
+    // all for a package whose registry lookup failed.
+    if (failed > 0)
+      blocks.push([`No updates found, but ${failed} package(s) could not be checked.`])
+    else if (heldFixes.length === 0) {
+      blocks.push(['All dependencies are up to date — no upgrades needed.'])
+    }
+  } else {
+    blocks.push(
+      outdated.map((pkg) => {
+        const major = pkg.hasMajorUpdate ? ' (major)' : ''
+        const deprecated = pkg.deprecated ? '  [deprecated]' : ''
+        // With ignoreMajor in effect the actionable target is the in-range bump,
+        // so the arrow points there instead of at the suppressed major.
+        const displayTarget = pkg.majorIgnored ? pkg.rangeVersion : pkg.latestVersion
+        return `${pkg.name}  ${pkg.currentVersion} → ${displayTarget}  [${pkg.type}]${major}${vulnMarker(vulnerabilities.get(pkg))}${deprecated}`
+      })
+    )
+    const fileCount = new Set(outdated.map((pkg) => pkg.packageJsonPath)).size
+    const vulnerable = outdated.filter((pkg) => vulnerabilities.has(pkg)).length
+    const vulnNote = vulnerable > 0 ? ` — ${vulnerable} with known vulnerabilities` : ''
+    blocks.push([`${outdated.length} package(s) outdated across ${fileCount} file(s)${vulnNote}.`])
   }
 
-  const lines = outdated.map((pkg) => {
-    const major = pkg.hasMajorUpdate ? ' (major)' : ''
-    const deprecated = pkg.deprecated ? '  [deprecated]' : ''
-    // With ignoreMajor in effect the actionable target is the in-range bump,
-    // so the arrow points there instead of at the suppressed major.
-    const displayTarget = pkg.majorIgnored ? pkg.rangeVersion : pkg.latestVersion
-    return `${pkg.name}  ${pkg.currentVersion} → ${displayTarget}  [${pkg.type}]${major}${vulnMarker(vulnerabilities.get(pkg))}${deprecated}`
+  const shown = new Set(outdated)
+  const held = packagesWithHolds(all).map((pkg): HeldEntry => {
+    const vulnerability = vulnerabilities.get(pkg)
+    // An outdated package has its marker above, and a fix that waits is in the block about it.
+    const elsewhere = shown.has(pkg) || vulnerability?.heldFix
+    return {
+      name: pkg.name,
+      hold: pkg.heldByCooldown,
+      unfixed: elsewhere ? undefined : vulnerability,
+    }
   })
+  if (heldFixes.length > 0) blocks.push(heldFixes)
+  if (held.length > 0) blocks.push(heldLines(held))
+  return blocks.map((lines) => lines.join('\n')).join('\n\n')
+}
 
-  const fileCount = new Set(outdated.map((pkg) => pkg.packageJsonPath)).size
-  const vulnNote =
-    vulnerabilities.size > 0 ? ` — ${vulnerabilities.size} with known vulnerabilities` : ''
-  lines.push('', `${outdated.length} package(s) outdated across ${fileCount} file(s)${vulnNote}.`)
-  if (held.length > 0) lines.push('', ...heldLines(held))
-  return lines.join('\n')
+interface HeldEntry {
+  name: string
+  hold: CooldownHold
+  unfixed?: HeadlessVulnerability // A known vulnerability no version fixes, held or not
 }
 
 /**
@@ -134,19 +194,22 @@ export function renderPlainReport(
  * location, and the hold is a property of the published package, not of where it is depended
  * on — printing it once per workspace would be pure repetition.
  */
-function heldLines(held: Array<{ name: string; hold: CooldownHold }>): string[] {
-  const unique = new Map<string, { name: string; hold: CooldownHold }>()
+function heldLines(held: HeldEntry[]): string[] {
+  const unique = new Map<string, HeldEntry>()
   for (const entry of held) {
     const key = `${entry.name}@${entry.hold.version}`
-    if (!unique.has(key)) unique.set(key, entry)
+    if (!unique.has(key) || entry.unfixed) unique.set(key, entry)
   }
 
   const lines = [`Held by release-age cooldown (${unique.size}):`]
-  for (const { name, hold } of unique.values()) {
+  for (const { name, hold, unfixed } of unique.values()) {
     const extra = hold.count > 1 ? ` (+${hold.count - 1} more)` : ''
     const clears = hold.eligibleInMinutes > 0 ? `, ${formatAge(hold.eligibleInMinutes)} left` : ''
+    const vuln = unfixed
+      ? `  [vuln: ${unfixed.count} ${unfixed.highestSeverity} → not fixed by ${hold.version}]`
+      : ''
     lines.push(
-      `  ${name}  ${hold.version}  published ${formatAge(hold.ageMinutes)} ago${clears}${extra}`
+      `  ${name}  ${hold.version}  published ${formatAge(hold.ageMinutes)} ago${clears}${extra}${vuln}`
     )
   }
   return lines
@@ -155,11 +218,13 @@ function heldLines(held: Array<{ name: string; hold: CooldownHold }>): string[] 
 /** A compact `[vuln: N sev → verdict]` tag for the plain report; '' when there are none. */
 function vulnMarker(vulnerability: HeadlessVulnerability | undefined): string {
   if (!vulnerability) return ''
+  const { count, highestSeverity, fixedByRange, fixedByLatest, heldFix } = vulnerability
   // Prefer the cheaper fix: if the in-range bump already clears it, that's the safer action.
-  const verdict = vulnerability.fixedByRange
+  const verdict = fixedByRange
     ? 'fixed by range upgrade'
-    : vulnerability.fixedByLatest
+    : fixedByLatest
       ? 'fixed by latest only'
       : 'not fixed by upgrade'
-  return `  [vuln: ${vulnerability.count} ${vulnerability.highestSeverity} → ${verdict}]`
+  const held = heldFix ? `, fix ${heldFix.version} held by the cooldown` : ''
+  return `  [vuln: ${count} ${highestSeverity} → ${verdict}${held}]`
 }

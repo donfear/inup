@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -54,15 +55,63 @@ describe.skipIf(!bashAvailable)('action.yml minimum-release-age validation', () 
     const result = runValidation('7 days')
     expect(result.stdout + result.stderr).toContain("'7 days' is not valid")
     expect(result.stdout + result.stderr).toContain('whole number of minutes')
+    // Empty does not turn a cooldown off that the project or its package manager sets; 0 does.
+    expect(result.stdout + result.stderr).toContain('0 to turn the cooldown off')
+    expect(result.stdout + result.stderr).not.toContain('empty to disable')
   })
 })
 
 describe('action.yml wiring', () => {
   it('declares the input and forwards it to the CLI only when set', () => {
     expect(actionYml).toContain('minimum-release-age:')
-    // Empty means "no cooldown", and an empty --minimum-release-age would be rejected
-    // by the CLI, so the flag must be omitted rather than passed blank.
+    // Empty leaves the cooldown to the config files, and an empty --minimum-release-age would
+    // be rejected by the CLI, so the flag must be omitted rather than passed blank.
     expect(actionYml).toContain('if [ -n "$MINIMUM_RELEASE_AGE" ]; then')
     expect(actionYml).toContain('ARGS+=(--minimum-release-age "$MINIMUM_RELEASE_AGE")')
+  })
+})
+
+describe.skipIf(!bashAvailable)('action.yml run step', () => {
+  /** What the step prints and outputs after an inup that printed `report`. */
+  const runStep = (report: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'inup-action-'))
+    try {
+      const start = actionYml.search(/REPORT="\$\{RUNNER_TEMP\}/)
+      const script = actionYml.slice(start, actionYml.indexOf('- name: Render PR body', start))
+      const result = spawnSync(
+        'bash',
+        ['-c', `set -euo pipefail\nINUP=(printf %s)\nARGS=("$FAKE_REPORT")\n${script}`],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            FAKE_REPORT: report,
+            RUNNER_TEMP: dir,
+            GITHUB_OUTPUT: join(dir, 'output'),
+          },
+        }
+      )
+      return { ...result, output: readFileSync(join(dir, 'output'), 'utf8') }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  it('annotates the run when the cooldown holds back a security fix', () => {
+    const held = runStep('{"summary":{"outdated":0,"vulnerable":2,"heldFixes":1}}')
+    expect(held.status, held.stderr).toBe(0)
+    expect(held.output).toContain('outdated=0\nvulnerable=2\n')
+    expect(held.stdout).toContain('::warning title=inup: security fix held back::1 package(s)')
+  })
+
+  it.each([
+    ['none held', '{"summary":{"outdated":3,"vulnerable":2,"heldFixes":0}}', 3, 2],
+    ['an older inup', '{"summary":{"outdated":3,"vulnerable":2}}', 3, 2],
+    ['no report', '', 0, 0],
+  ])('says nothing with %s', (_label, report, outdated, vulnerable) => {
+    const result = runStep(report)
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.output).toContain(`outdated=${outdated}\nvulnerable=${vulnerable}\n`)
+    expect(result.stdout).not.toContain('::warning')
   })
 })

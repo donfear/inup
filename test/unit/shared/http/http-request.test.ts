@@ -1,7 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { HeadersTimeoutError, httpRequest } from '../../../../src/shared/http/http-request'
+import {
+  type HttpResponseBody,
+  httpRequest,
+  SilenceTimeoutError,
+} from '../../../../src/shared/http/http-request'
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => void
 
@@ -28,7 +32,7 @@ afterEach(async () => {
 })
 
 const get = (origin: string, path = '/', extra: Partial<Parameters<typeof httpRequest>[1]> = {}) =>
-  httpRequest(origin, { path, headers: {}, headersTimeoutMs: 2000, ...extra })
+  httpRequest(origin, { path, headers: {}, silenceTimeoutMs: 2000, ...extra })
 
 async function readAll(body: AsyncIterable<Buffer>) {
   const chunks: Buffer[] = []
@@ -86,23 +90,51 @@ describe('httpRequest', () => {
     expect(server.connections()).toBe(1)
   })
 
-  it('rejects with a HeadersTimeoutError when headers never arrive', async () => {
+  it('rejects with a SilenceTimeoutError when headers never arrive', async () => {
     const { port } = await serve(() => {})
-    const error = await get(`http://127.0.0.1:${port}`, '/', { headersTimeoutMs: 50 }).catch(
+    const error = await get(`http://127.0.0.1:${port}`, '/', { silenceTimeoutMs: 50 }).catch(
       (e: unknown) => e
     )
-    expect(error).toBeInstanceOf(HeadersTimeoutError)
-    expect(error).toMatchObject({ name: 'HeadersTimeoutError' })
+    expect(error).toBeInstanceOf(SilenceTimeoutError)
+    expect(error).toMatchObject({ name: 'SilenceTimeoutError' })
   })
 
-  it('does not time out a body that streams slowly after the headers', async () => {
+  it('does not time out a body that keeps coming, however long it takes in all', async () => {
     const { port } = await serve((_req, res) => {
       res.writeHead(200)
-      res.write('a')
-      setTimeout(() => res.end('b'), 120)
+      let sent = 0
+      const timer = setInterval(() => {
+        res.write('x')
+        if (++sent < 10) return
+        clearInterval(timer)
+        res.end()
+      }, 50)
     })
-    const response = await get(`http://127.0.0.1:${port}`, '/', { headersTimeoutMs: 50 })
-    expect(await readAll(response.body)).toBe('ab')
+    const response = await get(`http://127.0.0.1:${port}`, '/', { silenceTimeoutMs: 300 })
+    expect(await readAll(response.body)).toBe('x'.repeat(10))
+  })
+
+  it.each([
+    ['read', readAll],
+    ['discarded', (body: HttpResponseBody) => body.dump()],
+  ])('rejects a body that stops halfway while it is %s', async (_how, consume) => {
+    const { port } = await serve((_req, res) => {
+      res.writeHead(200, { 'content-length': '100' })
+      res.write('half')
+    })
+    const response = await get(`http://127.0.0.1:${port}`, '/', { silenceTimeoutMs: 80 })
+    await expect(consume(response.body)).rejects.toBeInstanceOf(SilenceTimeoutError)
+  })
+
+  it('keeps an unused connection for the next request, past the timeout of the last one', async () => {
+    const server = await serve((_req, res) => res.end('ok'))
+    const origin = `http://127.0.0.1:${server.port}`
+    for (let i = 0; i < 2; i++) {
+      const response = await get(origin, '/', { silenceTimeoutMs: 60 })
+      expect(await readAll(response.body)).toBe('ok')
+      await new Promise((resolve) => setTimeout(resolve, 150))
+    }
+    expect(server.connections()).toBe(1)
   })
 
   it('rejects when the signal aborts', async () => {

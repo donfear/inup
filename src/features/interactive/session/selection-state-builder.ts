@@ -105,6 +105,7 @@ export function createSelectionStates(
       deprecated: pkg.deprecated,
       enginesNode: pkg.enginesNode,
       heldByCooldown: pkg.heldByCooldown,
+      heldUpgrades: pkg.heldUpgrades,
       patchHold:
         rangePatch || latestPatch
           ? {

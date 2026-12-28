@@ -1,8 +1,8 @@
-import { dirname } from 'node:path'
+import { dirname, relative } from 'node:path'
 import * as semver from 'semver'
 import { isPackageIgnored } from '../../shared/config'
 import { configManager } from '../../shared/config/user-config'
-import { applyReleaseAgeCooldown, releaseAgeExemption } from '../../shared/cooldown'
+import { applyReleaseAgeCooldown, releaseAgeExemption, takeEarlyHint } from '../../shared/cooldown'
 import { debugLog } from '../../shared/debug-logger'
 import {
   collectDependenciesAsync,
@@ -24,11 +24,13 @@ import { useNpmConfigFrom } from '../../shared/registry/registry-config'
 import type {
   CooldownHold,
   DependencyEntry,
+  HeldUpgrade,
   NetworkProfile,
   OnPackageReadyCallback,
   PackageInfo,
   PackageLoadProgress,
   RegistryPackageResult,
+  ReleaseAgeExcludeSetting,
   StreamOutdatedPackagesCallback,
   StreamOutdatedPackagesInitialPayload,
   UpgradeOptions,
@@ -58,6 +60,15 @@ interface PreparedDependencies {
   declaredVersions: Array<{ name: string; version: string }>
 }
 
+const MAX_LISTED = 5
+
+/** The lines of a warning's list: a few entries and a count, as there can be hundreds. */
+function listSome(entries: string[]): string {
+  const lines = entries.slice(0, MAX_LISTED).map((entry) => `   - ${entry}`)
+  if (entries.length > MAX_LISTED) lines.push(`   … and ${entries.length - MAX_LISTED} more`)
+  return lines.join('\n')
+}
+
 /** The fields a PackageInfo carries over from where the dependency is declared. */
 function declarationFields(
   dep: DependencyEntry,
@@ -81,6 +92,7 @@ export class PackageDetector {
   private packageJson: Record<string, unknown> | null = null
   private cwd: string
   private excludePatterns: string[]
+  private configExclude: UpgradeOptions['configExclude']
   private scanDirs: string[]
   private ignorePackages: string[]
   private onlyPackages: string[]
@@ -89,6 +101,7 @@ export class PackageDetector {
   private minimumReleaseAge: number
   private minimumReleaseAgeExclude: string[]
   private minimumReleaseAgeSource: string
+  private minimumReleaseAgeExcludeSetting: ReleaseAgeExcludeSetting
 
   /** Pinned parallelism (flag / the config file); undefined lets the controller adapt. */
   private readonly concurrency?: number
@@ -104,6 +117,7 @@ export class PackageDetector {
     // read the scanned project's .npmrc, as npm would when run from there.
     useNpmConfigFrom(this.cwd)
     this.excludePatterns = options?.excludePatterns || []
+    this.configExclude = options?.configExclude
     this.scanDirs = options?.scanDirs || []
     this.ignorePackages = options?.ignorePackages || []
     this.onlyPackages = options?.onlyPackages || []
@@ -114,6 +128,11 @@ export class PackageDetector {
     this.minimumReleaseAge = options?.minimumReleaseAge ?? 0
     this.minimumReleaseAgeExclude = options?.minimumReleaseAgeExclude ?? []
     this.minimumReleaseAgeSource = options?.minimumReleaseAgeSource ?? 'minimumReleaseAge'
+    this.minimumReleaseAgeExcludeSetting = options?.minimumReleaseAgeExcludeSetting ?? {
+      key: 'minimumReleaseAgeExclude',
+      file: 'the inup config file',
+      takesVersions: true,
+    }
     this.packageJsonPath = findPackageJson(this.cwd)
     if (this.packageJsonPath) {
       this.packageJson = readPackageJson(this.packageJsonPath)
@@ -382,8 +401,11 @@ export class PackageDetector {
     // right away. Manifests are folded in the order they were found, as a finished list would
     // be, so the first declaration still wins whichever read completes first.
     let folded = Promise.resolve()
+    const unreadable = new Map<string, string>()
     const onPackageJson = (packageJsonPath: string) => {
-      const read = collectDependenciesAsync(packageJsonPath, localPackageNames)
+      const read = collectDependenciesAsync(packageJsonPath, localPackageNames, (reason) =>
+        unreadable.set(packageJsonPath, reason)
+      )
       folded = folded.then(async () => {
         const deps = await read
         rawDependencyCount += deps.length
@@ -424,6 +446,7 @@ export class PackageDetector {
       tDeps
     )
     performanceTracker.recordPhaseDuration('depCollection', Date.now() - tDeps)
+    this.warnUnreadableManifests(unreadable, onEvent)
     this.warnUnmatchedFilters(dependenciesByName, seenIgnored, onEvent)
     performanceTracker.recordCounts({ rawDependencies: rawDependencyCount })
 
@@ -509,7 +532,11 @@ export class PackageDetector {
 
         // Versions still inside the release-age window are never offered, on
         // either channel, and the pools below are the gated ones.
-        const { data: gated, held } = this.applyReleaseAgePolicy(dep, packageData, installed)
+        const {
+          data: gated,
+          held,
+          heldUpgrades,
+        } = this.applyReleaseAgePolicy(dep, packageData, installed)
         const gatedStable = gated.allVersions
         const gatedPrereleases = gated.prereleaseVersions
 
@@ -548,12 +575,7 @@ export class PackageDetector {
         // latest the range doesn't reach (a new minor past ~x.y.z, a same-major
         // prerelease on the prerelease channel).
         let majorIgnored = false
-        if (
-          hasMajorUpdate &&
-          isBreakingUpdate(installed, latestClean) &&
-          this.ignoreMajorPackages.length > 0 &&
-          isPackageIgnored(dep.name, this.ignoreMajorPackages)
-        ) {
+        if (hasMajorUpdate && this.isIgnoredMajor(dep.name, installed, latestClean)) {
           majorIgnored = true
           hasMajorUpdate = false
         }
@@ -584,6 +606,7 @@ export class PackageDetector {
           deprecated: gated.deprecated,
           enginesNode: gated.enginesNode,
           heldByCooldown: held,
+          heldUpgrades,
         }
         resolvedBySpecifier.set(dep.version, info)
         return info
@@ -592,6 +615,14 @@ export class PackageDetector {
         return this.createFailedPackageInfo(dep)
       }
     })
+  }
+
+  private isIgnoredMajor(name: string, installed: semver.SemVer, version: string): boolean {
+    return (
+      isBreakingUpdate(installed, version) &&
+      this.ignoreMajorPackages.length > 0 &&
+      isPackageIgnored(name, this.ignoreMajorPackages)
+    )
   }
 
   /**
@@ -608,17 +639,18 @@ export class PackageDetector {
   private applyReleaseAgePolicy(
     dep: DependencyEntry,
     packageData: PackageVersionData,
-    installed: semver.SemVer | null
-  ): { data: PackageVersionData; held?: CooldownHold } {
+    installed: semver.SemVer
+  ): { data: PackageVersionData; held?: CooldownHold; heldUpgrades?: HeldUpgrade[] } {
     if (this.minimumReleaseAge <= 0) return { data: packageData }
     const exemption = releaseAgeExemption(dep.name, this.minimumReleaseAgeExclude)
     if (exemption === 'all') return { data: packageData }
 
-    const { data, held, withheldTotal } = applyReleaseAgeCooldown(packageData, {
+    const { data, held, heldUpgrades, withheldTotal } = applyReleaseAgeCooldown(packageData, {
       minimumReleaseAgeMinutes: this.minimumReleaseAge,
       installed,
       specifier: dep.version,
       exemptRanges: exemption,
+      neverOffered: (version) => this.isIgnoredMajor(dep.name, installed, version),
     })
     if (withheldTotal === 0) return { data }
 
@@ -630,7 +662,14 @@ export class PackageDetector {
       `release-age gate: ${withheldTotal} version(s) of ${dep.name} younger than ${this.minimumReleaseAge}min withheld (effective latest: ${data.latestVersion})`
     )
 
-    return { data, held }
+    return {
+      data,
+      held,
+      heldUpgrades: heldUpgrades?.map((upgrade) => ({
+        ...upgrade,
+        takeEarly: takeEarlyHint(dep.name, upgrade.version, this.minimumReleaseAgeExcludeSetting),
+      })),
+    }
   }
 
   /** Cooldown support probe: packages whose data arrived, and whether any carried `time`. */
@@ -750,6 +789,7 @@ export class PackageDetector {
             },
             {
               scanDirs: this.scanDirs,
+              configExclude: this.configExclude,
               onSkippedPackageDir: (relativePath) => skippedPackageDirs.add(relativePath),
               onPackageJson,
             }
@@ -795,8 +835,29 @@ export class PackageDetector {
           `⚠️  Skipped ${list.length} package.json-bearing director${
             list.length === 1 ? 'y' : 'ies'
           } matching the default ignore list:\n` +
-          list.map((dir) => `   - ${dir}`).join('\n') +
+          listSome(list) +
           `\n   Add the directory name(s) to "scanDirs" in the config file to include them.`,
+      },
+    })
+  }
+
+  /**
+   * Names every package.json the scan found but could not read. Its dependencies are not checked,
+   * and without this a stray comma would look exactly like a package with nothing to update.
+   */
+  private warnUnreadableManifests(
+    unreadable: Map<string, string>,
+    onEvent: StreamOutdatedPackagesCallback
+  ): void {
+    if (unreadable.size === 0) return
+    const list = Array.from(
+      unreadable,
+      ([path, reason]) => `${relative(this.cwd, path).replaceAll('\\', '/')}: ${reason}`
+    ).sort()
+    onEvent({
+      type: 'warning',
+      payload: {
+        message: `⚠️  ${unreadable.size} package.json file(s) could not be read, so their dependencies were not checked:\n${listSome(list)}`,
       },
     })
   }

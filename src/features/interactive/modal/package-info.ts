@@ -3,6 +3,8 @@ import type { PackageSelectionState } from '../../../shared/types'
 import {
   fitModalSections,
   getModalFrameHeight,
+  getModalHeight,
+  getModalPadding,
   getModalSectionRowCount,
   getModalWidth,
   renderModalFrame,
@@ -55,12 +57,11 @@ export function renderPackageInfoModal(
 ): ModalRenderResult {
   const modalWidth = getModalWidth(terminalWidth, 60, 120)
   const allSections = buildPackageInfoSections(state, modalWidth, activeTab)
-  const maxHeight = Math.max(10, terminalHeight - 2)
+  const maxHeight = getModalHeight(terminalHeight)
   const trimOrder = ['homepage', 'changelog', 'description']
   const compactSections = fitModalSections(allSections, maxHeight, trimOrder)
-  const hasScrollableBody = allSections.some((section) => section.behavior === 'body')
 
-  if (!hasScrollableBody || getModalFrameHeight(compactSections) <= maxHeight) {
+  if (getModalFrameHeight(compactSections) <= maxHeight) {
     return {
       lines: renderModalFrame(compactSections, {
         terminalWidth,
@@ -75,22 +76,26 @@ export function renderPackageInfoModal(
   }
 
   const fixedModalHeight = maxHeight
-  const padding = Math.floor((terminalWidth - modalWidth) / 2)
+  const padding = getModalPadding(terminalWidth, modalWidth)
 
-  // Every section built by buildPackageInfoSections declares a behavior, so we
-  // partition directly: 'pinned' stays fixed, everything else scrolls.
-  const pinnedSections = allSections.filter((section) => section.behavior === 'pinned')
-  const bodySections = allSections.filter((section) => section.behavior !== 'pinned')
-  const minBodyRows = 3
-  // hasScrollableBody guaranteed a 'body' section above, so bodySections is
-  // non-empty and always reserves its separator row.
-  const reservedBodyRows = minBodyRows + 1
-  const maxPinnedHeight = Math.max(6, fixedModalHeight - reservedBodyRows)
-  const fittedPinned = fitModalSections(pinnedSections, maxPinnedHeight, trimOrder)
-  const pinnedRowCount = getModalSectionRowCount(fittedPinned)
-  // bodySections is non-empty here (see reservedBodyRows), so its separator
-  // row is always subtracted.
-  const availableForBody = Math.max(minBodyRows, fixedModalHeight - 2 - pinnedRowCount - 1)
+  // 'pinned' sections stay in place above the ones that scroll, as long as they leave a few rows
+  // to scroll in. In a window too low for that only the title stays, so every row can be reached.
+  const reservedBodyRows = 3 + 1 // and the separator above them
+  const fittedPinned = fitModalSections(
+    allSections.filter((section) => section.behavior === 'pinned'),
+    fixedModalHeight - reservedBodyRows,
+    trimOrder
+  )
+  const pinnedFit =
+    allSections.some((section) => section.behavior !== 'pinned') &&
+    getModalFrameHeight(fittedPinned) <= fixedModalHeight - reservedBodyRows
+  const pinnedSections = pinnedFit ? fittedPinned : allSections.slice(0, 1)
+  const bodySections = pinnedFit
+    ? allSections.filter((section) => section.behavior !== 'pinned')
+    : allSections.slice(1)
+  const pinnedRowCount = getModalSectionRowCount(pinnedSections)
+  // Something always scrolls here, so its separator row is always subtracted.
+  const availableForBody = fixedModalHeight - 2 - pinnedRowCount - 1
 
   const bodyRows: Array<{ row: string; sectionIndex: number }> = []
   bodySections.forEach((section, index) => {
@@ -102,47 +107,20 @@ export function renderPackageInfoModal(
     }
   })
 
+  // The sections did not fit even after trimming, so the rows below the title or the pinned
+  // sections always overflow, and the last line always tells where the reader is.
   const totalScrollableRows = bodyRows.length
-  const totalVersions = state.releaseNotesVersions?.length ?? 0
-  const viewIndex = state.releaseNotesViewIndex ?? 0
-  const canGoNewer = viewIndex > 0
-  const canGoOlder = viewIndex < totalVersions - 1
-  const footerStatus = state.releaseNotesLoadingVersion
-    ? chalk.gray(`Loading release notes for v${state.releaseNotesLoadingVersion}`)
-    : totalScrollableRows > availableForBody
-      ? chalk.gray('')
-      : canGoNewer || canGoOlder
-        ? chalk.gray(
-            [canGoNewer ? '← newer version' : null, canGoOlder ? '→ older version' : null]
-              .filter((hint): hint is string => Boolean(hint))
-              .join('  ·  ')
-          )
-        : null
-  const visibleBodyRows = footerStatus ? Math.max(1, availableForBody - 1) : availableForBody
-  const maxScroll = Math.max(0, totalScrollableRows - visibleBodyRows)
+  const visibleBodyRows = availableForBody - 1
+  const maxScroll = totalScrollableRows - visibleBodyRows
   const clampedOffset = Math.min(scrollOffset, maxScroll)
-  const resolvedFooterStatus = state.releaseNotesLoadingVersion
-    ? chalk.gray(`Loading release notes for v${state.releaseNotesLoadingVersion}`)
-    : maxScroll > 0
-      ? clampedOffset < maxScroll
-        ? chalk.gray(
-            `Lines ${clampedOffset + 1}-${Math.min(clampedOffset + visibleBodyRows, totalScrollableRows)} of ${totalScrollableRows}`
-          )
-        : chalk.gray('End of release notes')
-      : // A truthy hint footer shrinks visibleBodyRows, which forces
-        // maxScroll ≥ 1 whenever the scroll path is entered — so this arm can
-        // only resolve to the hints when maxScroll is 0, which cannot happen.
-        // Kept as a safety net for future layout changes.
-        /* v8 ignore start */
-        canGoNewer || canGoOlder
-        ? chalk.gray(
-            [canGoNewer ? '← newer version' : null, canGoOlder ? '→ older version' : null]
-              .filter((hint): hint is string => Boolean(hint))
-              .join('  ·  ')
-          )
-        : null
-  /* v8 ignore stop */
-  const visibleSlice = bodyRows.slice(clampedOffset, clampedOffset + visibleBodyRows)
+  const lastVisibleRow = clampedOffset + visibleBodyRows
+  const atEndOfNotes = lastVisibleRow === totalScrollableRows && pinnedFit && activeTab === 'info'
+  const footer = state.releaseNotesLoadingVersion
+    ? `Loading release notes for v${state.releaseNotesLoadingVersion}`
+    : atEndOfNotes
+      ? 'End of release notes'
+      : `Lines ${clampedOffset + 1}-${lastVisibleRow} of ${totalScrollableRows}`
+  const visibleSlice = bodyRows.slice(clampedOffset, lastVisibleRow)
   const lines: string[] = []
   const topPadding = Math.max(0, Math.floor((terminalHeight - fixedModalHeight) / 2))
   for (let i = 0; i < topPadding; i++) {
@@ -151,7 +129,7 @@ export function renderPackageInfoModal(
 
   lines.push(' '.repeat(padding) + chalk.gray(`╭${'─'.repeat(modalWidth - 2)}╮`))
 
-  fittedPinned.forEach((section, sectionIndex) => {
+  pinnedSections.forEach((section, sectionIndex) => {
     if (sectionIndex > 0) {
       lines.push(renderModalSeparator(padding, modalWidth))
     }
@@ -164,33 +142,14 @@ export function renderPackageInfoModal(
   // separator between the pinned rows and the body is always drawn.
   lines.push(renderModalSeparator(padding, modalWidth))
 
-  let renderedScrollRows = 0
   for (const entry of visibleSlice) {
-    if (entry.row === '__SEPARATOR__') {
-      lines.push(renderModalSeparator(padding, modalWidth))
-    } else {
-      lines.push(renderModalRow(padding, modalWidth, entry.row))
-    }
-    renderedScrollRows++
+    lines.push(
+      entry.row === '__SEPARATOR__'
+        ? renderModalSeparator(padding, modalWidth)
+        : renderModalRow(padding, modalWidth, entry.row)
+    )
   }
-
-  const usedContentRows =
-    // bodySections is non-empty on this path, so its separator row always counts.
-    pinnedRowCount + 1 + renderedScrollRows + (resolvedFooterStatus ? 1 : 0)
-  const totalContentSlots = fixedModalHeight - 2
-  // The scroll path is only entered when content overflows the frame, so the
-  // window is always full and there are never filler rows to add.
-  /* v8 ignore start */
-  const emptyRows = Math.max(0, totalContentSlots - usedContentRows)
-  for (let i = 0; i < emptyRows; i++) {
-    lines.push(renderModalRow(padding, modalWidth, ''))
-  }
-  /* v8 ignore stop */
-
-  if (resolvedFooterStatus) {
-    lines.push(renderModalRow(padding, modalWidth, resolvedFooterStatus))
-  }
-
+  lines.push(renderModalRow(padding, modalWidth, chalk.gray(footer)))
   lines.push(' '.repeat(padding) + chalk.gray(`╰${'─'.repeat(modalWidth - 2)}╯`))
 
   return {
