@@ -37,8 +37,11 @@ function known(check: string, why: string, special: Partial<UpgradeCase>): Known
 }
 
 export const KNOWN: Known[] = [
-  known('silent-skip', 'the picker says "up to date" and nothing of a catalog that is missing', {
-    ...{ ...root('catalog:'), how: 'picker' },
+  known('silent-skip', 'says "up to date" and nothing of a range it left alone, as 1.x', {
+    ...root('1.x'),
+  }),
+  known('silent-skip', 'says "up to date" and nothing of a catalog that is missing', {
+    ...root('catalog:'),
   }),
   known('should-have-stayed', 'the scan follows links out of the repository', {
     ...nested({ dir: 'linked', linked: true }),
@@ -48,14 +51,6 @@ export const KNOWN: Known[] = [
   }),
   known('install', 'a nested project outside the workspace is installed at the root of it', {
     ...nested({ own: 'npm' }, 'packages/one'),
-  }),
-  known('not-upgraded', 'a catalog entry counts as a peer range when a peer is read first', {
-    manager: 'pnpm',
-    manifests: [
-      { dir: '', declares: uses('catalog:', 'peerDependencies') },
-      { dir: 'packages/one', declares: uses('catalog:') },
-    ],
-    catalogs: [{ catalog: 'default', name: 'pkg', spec: '^1.0.0' }],
   }),
   known('wrong-version', '--target latest takes a beta to the release candidate of another major', {
     ...{ ...root('^1.0.0-beta.1'), target: 'latest' },
