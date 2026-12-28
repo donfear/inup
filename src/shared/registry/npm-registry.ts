@@ -35,11 +35,12 @@ export type PackageVersionData = ParsedVersions
 
 const inFlightLookups = new InflightMap<PackageVersionData>()
 
-// Time allowed until a registry response's headers arrive. A stalled connection
-// that never answers would otherwise stay invisible to the completion-based
-// adaptive controller; with the timeout it surfaces as a transient error the
-// controller reacts to and the retry loop handles. Bodies have no timeout.
-const HEADERS_TIMEOUT_MS = 30_000
+// Time allowed until a registry response's headers arrive, then between the chunks
+// of its body. A stalled connection would otherwise stay invisible to the
+// completion-based adaptive controller, and keep the run waiting forever; with the
+// timeout it surfaces as a transient error the controller reacts to and the retry
+// loop handles. A body that keeps coming has no time limit.
+const SILENCE_TIMEOUT_MS = 30_000
 
 const MAX_REGISTRY_ATTEMPTS = 3
 const RETRY_BACKOFF_MS = [500, 1500, 3000]
@@ -303,7 +304,7 @@ async function attemptWithNodeHttp(
     const { statusCode, headers, body } = await httpRequest(target.origin, {
       path,
       headers: requestHeaders,
-      headersTimeoutMs: HEADERS_TIMEOUT_MS,
+      silenceTimeoutMs: SILENCE_TIMEOUT_MS,
       signal,
     })
 

@@ -67,6 +67,13 @@ describe('parseRetryAfterMs', () => {
     expect(parseRetryAfterMs(date, now)).toBe(0)
   })
 
+  it('waits half a minute at most, whatever the registry asks for', () => {
+    const now = 1_700_000_000_000
+
+    expect(parseRetryAfterMs('3600')).toBe(30_000)
+    expect(parseRetryAfterMs(new Date(now + 3_600_000).toUTCString(), now)).toBe(30_000)
+  })
+
   it('returns null for unparseable values', () => {
     expect(parseRetryAfterMs('soon')).toBeNull()
   })
