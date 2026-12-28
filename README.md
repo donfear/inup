@@ -87,7 +87,7 @@ Review the diff and run your tests after upgrading.
 
 ## One project or a whole monorepo
 
-inup detects your package manager and finds dependencies across workspaces. Private registries use your `.npmrc`. pnpm catalog entries are updated in `pnpm-workspace.yaml`.
+inup detects your package manager and finds dependencies across workspaces. Private registries are the ones that your package manager is configured with. pnpm catalog entries are updated in `pnpm-workspace.yaml`.
 
 Only after a few packages? Name them: `npx inup react "eslint-*"`, or for every run with [`only`](docs/guide/configuration.md#only) in the config file. Global tools too: `npx inup -g` upgrades what you installed with `npm install -g` (or pnpm and Bun with `--package-manager`). Need to leave a package alone? Run `npx inup --ignore "react,react-dom"`, or save your rules in [the config file](docs/guide/configuration.md).
 

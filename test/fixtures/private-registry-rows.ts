@@ -896,6 +896,25 @@ export const ROWS: Record<string, Row[]> = {
         },
         { [MEMBER]: ['@acme/secret'], [COMPANY]: ['tools'] }
       ),
+      ...['pnpm@11.27.0', 'pnpm@12.5.0'].map((packageManager) => ({
+        ...member(
+          `except in ${packageManager}, which ignores the one of the project, too`,
+          {
+            'work/package.json': { packageManager },
+            'work/pnpm-workspace.yaml': PNPM_WORKSPACE,
+            'work/.npmrc': `registry=${OUTER}`,
+            'work/examples/r/package.json': APP,
+            'work/examples/r/.npmrc': `@acme:registry=${MEMBER}`,
+          },
+          { [OUTER]: BOTH },
+          {
+            warns: [
+              '<root>/work/examples/r/.npmrc is ignored: in a workspace, only the .npmrc of the root counts',
+            ],
+          }
+        ),
+        dir: 'work/examples/r',
+      })),
       member(
         'pnpm, listed again after an exclusion',
         {
@@ -1380,16 +1399,18 @@ export const ROWS: Record<string, Row[]> = {
         ],
       }
     ),
-    projectOf(
-      'a value with bad quotes: nobody is asked',
-      'yarn@1.22.22',
-      { 'app/.yarnrc': `registry "${COMPANY}\\x"\n` },
-      {},
-      {
-        warns: [
-          'could not read <root>/app/.yarnrc (it is not valid Yarn config), so packages whose registry it may name are not looked up',
-        ],
-      }
+    ...[`"${COMPANY}`, `"${COMPANY}\\x"`].map((value) =>
+      projectOf(
+        `${JSON.stringify(value)}, which is no text in quotes: nobody is asked`,
+        'yarn@1.22.22',
+        { 'app/.yarnrc': `registry ${value}\n` },
+        {},
+        {
+          warns: [
+            'could not read <root>/app/.yarnrc (it is not valid Yarn config), so packages whose registry it may name are not looked up',
+          ],
+        }
+      )
     ),
   ],
 
@@ -1484,25 +1505,29 @@ export const ROWS: Record<string, Row[]> = {
       },
       { [ROOT]: ['@acme/secret'], [COMPANY]: ['tools'] }
     ),
-    ...['pnpm@10.34.10', PNPM_12].map((packageManager) => ({
-      ...member(
-        `a project that the workspace does not list, with ${packageManager}`,
-        {
-          'work/package.json': { packageManager },
-          'work/pnpm-workspace.yaml': yml({
-            packages: ['packages/*'],
-            registries: { '@acme': ROOT },
-          }),
-          'work/examples/r/package.json': APP,
-        },
-        packageManager === PNPM_12
-          ? { [COMPANY]: BOTH }
-          : { [ROOT]: ['@acme/secret'], [COMPANY]: ['tools'] }
-      ),
-      dir: 'work/examples/r',
-      // pnpm 10 stops there: `registries` names no default one.
-      unlikeTheTool: packageManager !== PNPM_12,
-    })),
+    ...['pnpm@10.34.10', 'pnpm@11.27.0', 'pnpm@11.28.0', 'pnpm@12.5.0', 'pnpm@12.6.0'].map(
+      (packageManager) => {
+        // The last versions that take every project below the file for a member.
+        const isOuter = /@(10|11\.27|12\.5)\./.test(packageManager)
+        return {
+          ...member(
+            `a project that the workspace does not list, with ${packageManager}`,
+            {
+              'work/package.json': { packageManager },
+              'work/pnpm-workspace.yaml': yml({
+                packages: ['packages/*'],
+                registries: { '@acme': ROOT },
+              }),
+              'work/examples/r/package.json': APP,
+            },
+            isOuter ? { [ROOT]: ['@acme/secret'], [COMPANY]: ['tools'] } : { [COMPANY]: BOTH }
+          ),
+          dir: 'work/examples/r',
+          // pnpm 10 stops there: `registries` names no default one.
+          unlikeTheTool: packageManager.startsWith('pnpm@10'),
+        }
+      }
+    ),
     projectOf(
       'a variable, which pnpm does not fill in there: nobody is asked',
       PNPM_12,
@@ -1517,6 +1542,16 @@ export const ROWS: Record<string, Row[]> = {
           `@acme:registry in <root>/app/pnpm-workspace.yaml has a variable in it, which is not filled in there, ${NO_ACME}`,
         ],
       }
+    ),
+    projectOf(
+      'nothing for the scope: nobody is asked',
+      PNPM_12,
+      {
+        'app/pnpm-workspace.yaml': 'registries:\n  "@acme":\n',
+        'app/.npmrc': `registry=${COMPANY}`,
+      },
+      { [COMPANY]: ['tools'] },
+      { warns: [`@acme:registry in <root>/app/pnpm-workspace.yaml is empty, ${NO_ACME}`] }
     ),
     projectOf(
       'a number: nobody is asked',

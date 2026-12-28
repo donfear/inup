@@ -51,9 +51,9 @@ const credentialsOf = (source: NpmrcSource): NpmrcSource => ({
  * manager reads, in its order.
  *
  * In a member of a workspace, npm, Bun, pnpm 11 and newer versions read the files of the root and
- * ignore the member's own `.npmrc`. Older versions of pnpm put the member's before the root's, and do
- * so in every project below the root, listed or not. Yarn 1 knows no root: it reads the member's,
- * then the user's, then those of all folders above.
+ * ignore the member's own `.npmrc`. Older versions of pnpm put the member's before the root's. They do
+ * so in every project below the root, listed or not, and some newer versions read only the root's there.
+ * Yarn 1 knows no root: it reads the member's, then the user's, then those of all folders above.
  *
  * Yarn 2 and newer read no `.npmrc`, and pnpm 11 and newer no `npm_config_registry`. Both still count
  * where nothing else names a registry: the public one would learn the names otherwise.
@@ -101,27 +101,30 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
         },
       ]
     },
-    pnpm: () => [
-      {
-        since: '11.0.0',
-        groups: (top) => {
-          const counts = pnpm && (pnpm.lists || pnpm.root === dir)
-          const workspace = counts ? [pnpmSource(pnpm.file, pnpm.settings)] : []
-          return [[credentialsOf(env), ...workspace, npmrcIn(top), ...machine], [env]]
+    pnpm: () => {
+      const outer = pnpm?.root ?? dir
+      const newer = (top: string) => {
+        const workspace = pnpm?.root === top ? [pnpmSource(pnpm.file, pnpm.settings)] : []
+        return [[credentialsOf(env), ...workspace, npmrcIn(top), ...machine], [env]]
+      }
+      return [
+        { since: '12.6.0', groups: newer },
+        // These take every project below a pnpm-workspace.yaml for one of its members.
+        { since: '12.0.0', groups: () => newer(outer) },
+        { since: '11.28.0', groups: newer },
+        { since: '11.0.0', groups: () => newer(outer) },
+        {
+          since: '0.0.0',
+          groups: () => {
+            // Where the file has `registries`, pnpm forgets those in every `.npmrc`. Nothing else in
+            // it counts.
+            const { registries } = pnpm?.settings ?? {}
+            const workspace = pnpm ? [pnpmSource(pnpm.file, { registries })] : []
+            return [workspace, [env, own, npmrcIn(outer), ...machine]]
+          },
         },
-      },
-      {
-        since: '0.0.0',
-        groups: () => {
-          if (!pnpm) return [[env, own, ...machine]]
-          // Where this file has `registries`, pnpm forgets those in every `.npmrc`. It counts in all
-          // folders below, and nothing else in it does.
-          const { registries } = pnpm.settings
-          const workspace = pnpmSource(pnpm.file, { registries })
-          return [[workspace], [env, own, npmrcIn(pnpm.root), ...machine]]
-        },
-      },
-    ],
+      ]
+    },
     bun: () => {
       const variables = [readBunEnvironment(), env]
       const user = readUserBunfig()

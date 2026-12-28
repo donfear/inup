@@ -200,6 +200,15 @@ describe('credentials', () => {
       }),
     },
     {
+      name: 'Yarn: a login in base64',
+      files: yarn({
+        npmRegistryServer: THEIRS,
+        npmAuthIdent: 'dXNlcjpzM2NyZXQ=',
+        npmScopes: { acme: { npmRegistryServer: OURS } },
+      }),
+      others: LOGIN,
+    },
+    {
       name: 'Yarn: a token of the user goes to the address it is written for',
       files: yarn(
         { npmRegistryServer: THEIRS, npmScopes: { acme: { npmRegistryServer: OURS } } },

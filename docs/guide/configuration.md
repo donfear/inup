@@ -156,7 +156,7 @@ These are not read. If your cooldown is set in one of them, set this field too:
 - environment variables such as `npm_config_min_release_age`, and Yarn's per-scope gates
 - pnpm's global `config.yaml`, and `minimum-release-age` in an `.npmrc` (pnpm 10)
 - npm's `before`, a date instead of an age
-- Bun's `$XDG_CONFIG_HOME/.bunfig.toml`, and the settings written as an inline table (`install = { … }`)
+- Bun's `$XDG_CONFIG_HOME/.bunfig.toml`
 
 **A security fix can be too young as well.** When the installed version has a known vulnerability and the version that fixes it is still held back, inup doesn't install the fix, but it doesn't call the project up to date either. The report, stderr with `--apply` and `--json`, the picker and the GitHub Action's PR body all name the version, how long it has to wait, and the line to add if you don't want to: `"name@version"` in `minimumReleaseAgeExclude`, or in the package manager's own list when the cooldown comes from there. `--check` exits `1` until the fix is in.
 

@@ -38,7 +38,7 @@ function yarnSource(name: string, data: Record<string, unknown>): NpmrcSource {
   }
   const add = (entry: Record<string, unknown>, key: string, scope?: string) => {
     const { npmRegistryServer: server } = entry
-    if (server !== undefined) settings.set(key, expandVariables(String(server ?? '')))
+    if (server !== undefined) settings.set(key, expandVariables(String(server)))
     // Yarn would send a token that stands alone to a registry that another file names. The user can
     // write it for that registry instead, in npmRegistries.
     addCredential(entry, settings.get(key)?.value ?? NPM_REGISTRY_URL, scope)

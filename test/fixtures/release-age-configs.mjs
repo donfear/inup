@@ -74,6 +74,9 @@ export const CONFIGS = [
   ),
   config('bun', 'an age of "1s"', '[install]\nminimumReleaseAge = "1s"\n', ALL),
   config('bun', 'an age of 0', '[install]\nminimumReleaseAge = 0\n', ALL),
+  config('bun', 'a name in quotes', '[install]\n"minimumReleaseAge" = "7d"\n', []),
+  config('bun', 'a table in quotes', '["install"]\nminimumReleaseAge = "7d"\n', []),
+  config('bun', 'an inline table', 'install = { minimumReleaseAge = "7d" }\n', []),
 
   // For which packages: an entry means less in some package managers.
   excluding('npm', '@myco/*', ['@myco/a']),

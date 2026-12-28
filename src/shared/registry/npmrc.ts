@@ -96,7 +96,7 @@ export function unreadableSource({
 
 /** The folder of the user, and on Windows also the one that HOME names, if that is another one. */
 export function homeFolders(): string[] {
-  return [...new Set([homedir(), process.env.HOME || homedir()])]
+  return [...new Set([homedir(), process.env.HOME].filter(Boolean))] as string[]
 }
 
 /** `dir` and all folders above it, the nearest first. */
