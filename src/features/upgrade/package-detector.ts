@@ -640,7 +640,7 @@ export class PackageDetector {
           deprecated: noteOn(gated.deprecations, effectiveLatest),
           enginesNode: noteOn(gated.engines, effectiveLatest),
           notOffered,
-          newerVersions: () => this.withCooldown(dep.name, offers),
+          newerVersions: () => this.withPolicies(dep.name, installed, offers),
           heldByCooldown: held,
           heldUpgrades,
           heldMajors,
@@ -665,8 +665,12 @@ export class PackageDetector {
     return isBreakingUpdate(installed, version) && this.ignoresMajor(name)
   }
 
-  /** The newer versions, with a mark on those that the release-age cooldown would hold back. */
-  private withCooldown(name: string, { data, newerVersions }: Offers): NotOffered[] {
+  /** The newer versions, with a mark on those that the cooldown or `ignoreMajor` would hold back. */
+  private withPolicies(
+    name: string,
+    installed: semver.SemVer,
+    { data, newerVersions }: Offers
+  ): NotOffered[] {
     const versions = newerVersions()
     const exemption = releaseAgeExemption(name, this.minimumReleaseAgeExclude)
     const held = versionsInCooldown(
@@ -677,7 +681,11 @@ export class PackageDetector {
         exemptRanges: exemption === 'all' ? [] : exemption,
       }
     )
-    return versions.map((one) => (held.has(one.version) ? { ...one, inCooldown: true } : one))
+    return versions.map((one) => ({
+      ...one,
+      ...(held.has(one.version) ? { inCooldown: true } : {}),
+      ...(this.isIgnoredMajor(name, installed, one.version) ? { majorIgnored: true } : {}),
+    }))
   }
 
   /**

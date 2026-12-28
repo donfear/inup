@@ -895,6 +895,10 @@
               "const": true,
               "description": "The release-age cooldown would hold it back as well."
             },
+            "majorIgnored": {
+              "const": true,
+              "description": "The config file's ignoreMajor would hold it back as well."
+            },
             "clears": {
               "type": "integer",
               "minimum": 1,

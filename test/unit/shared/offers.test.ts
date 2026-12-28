@@ -350,8 +350,9 @@ describe('describeNotOffered()', () => {
       'not the newest version and deprecated'
     )
     const above = { reason: 'aboveLatestTag' as const, latestTag: '1.5.0' }
-    expect(describeNotOffered({ ...above, inCooldown: true, deprecated })).toBe(
-      "above the registry's latest tag (1.5.0), still inside the cooldown and deprecated"
+    const all = { ...above, inCooldown: true as const, majorIgnored: true as const, deprecated }
+    expect(describeNotOffered(all)).toBe(
+      "above the registry's latest tag (1.5.0), still inside the cooldown, held back by ignoreMajor and deprecated"
     )
   })
 })

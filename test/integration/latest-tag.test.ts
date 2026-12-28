@@ -76,6 +76,7 @@ const PACKAGES: Record<string, Record<string, number>> = {
   between: published('1.0.0', '1.1.0', '1.2.0'),
   hopeless: published('1.0.0', '1.1.0'),
   hasty: { '1.0.0': OLD, '1.1.0': 1 },
+  steps: published('1.0.0', '2.0.0', '3.0.0'),
   // The release candidate is out, and somebody is still on the previews.
   preview: published('0.9.0', '1.0.0-preview.2', '1.0.0-rc.1', '1.0.0-rc-2363bc2b-20261105'),
   nightly: published('0.9.0', '1.0.0-canary-1620f7b9-20261111', '1.0.0-canary-2363bc2b-20261105'),
@@ -128,6 +129,7 @@ const ADVISORIES = {
   between: affected('1.0.0 || 1.2.0'),
   hopeless: affected('>=1.0.0'),
   hasty: affected('<1.1.0'),
+  steps: affected('1.0.0 || 3.0.0'),
 }
 
 const above = (name: string, version: string, latestTag: string) => ({
@@ -518,6 +520,28 @@ describe('the version on offer is the one the author means', () => {
     const agent = await run(manifest, { agent: true })
     expect(agent.stdout).toContain('no newer version fixes it')
     expect(agent.stdout).not.toContain('there is no newer version')
+  }, 30_000)
+
+  it('says of a fix that ignoreMajor would hold it back too', async () => {
+    const ignoring = { 'inup.config.json': '{ "ignoreMajor": ["steps"] }' }
+    const manifest = { dependencies: { steps: '^1.0.0' } }
+    const { stdout } = await run(manifest, { check: true }, ignoring)
+    expect(stdout).toContain(
+      'steps  ^1.0.0  [vuln: 1 high → fixed by 2.0.0, which is not the newest version and held back by ignoreMajor]'
+    )
+    const { vulnerableWithoutUpdate } = JSON.parse(
+      (await run(manifest, { json: true }, ignoring)).stdout
+    )
+    expect(vulnerableWithoutUpdate[0].vulnerability.notOfferedFix).toEqual({
+      version: '2.0.0',
+      reason: 'notNewest',
+      majorIgnored: true,
+      clears: 1,
+    })
+    const [plain] = JSON.parse(
+      (await run(manifest, { json: true }, { 'inup.config.json': '{}' })).stdout
+    ).outdated
+    expect(plain.vulnerability.notOfferedFix).not.toHaveProperty('majorIgnored')
   }, 30_000)
 
   it('says of a fix above the tag that it is still inside the cooldown', async () => {

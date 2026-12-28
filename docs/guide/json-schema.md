@@ -287,7 +287,7 @@ itself: it is free of them when `clears` equals the `count` of the vulnerability
 | `publishedAt`, `ageMinutes`, `eligibleInMinutes` | | As on [`CooldownHold`](#cooldownhold), for this version. Not on a `NotOfferedFix`. |
 | `reason`, `latestTag` | | `NotOfferedFix` only. As on [`NotOffered`](#notoffered), and one reason more, `notNewest`: it is older than the version on offer, which doesn't have the fix. |
 | `deprecated` | `string?` | `NotOfferedFix` only. The author's message when the version is deprecated, whatever the `reason` is. |
-| `inCooldown` | `true?` | `NotOfferedFix` only. The release-age cooldown would hold it back as well. |
+| `inCooldown`, `majorIgnored` | `true?` | `NotOfferedFix` only. The release-age cooldown or [`ignoreMajor`](configuration.md#ignoremajor) would hold it back as well. |
 | `clears` | `number` | How many of the `count` advisories it doesn't have. |
 | `adds` | `number?` | How many it has that are not among them. Absent when there are none. |
 | `takeEarly` | `string` | `HeldFix` only. What to do to get it now, for example `add "undici@7.10.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`. Names two lists when the package manager has a cooldown of its own that holds the version too. For people and agents: the wording may change. |

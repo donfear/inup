@@ -148,6 +148,7 @@ export function describeNotOffered({
   latestTag,
   deprecated,
   inCooldown,
+  majorIgnored,
 }: Omit<NotOffered, 'version'>): string {
   const why = {
     aboveLatestTag: `above the registry's latest tag (${latestTag})`,
@@ -159,6 +160,7 @@ export function describeNotOffered({
   const reasons = [
     why[reason],
     ...(inCooldown ? ['still inside the cooldown'] : []),
+    ...(majorIgnored ? ['held back by ignoreMajor'] : []),
     ...(deprecated && reason !== 'deprecated' ? ['deprecated'] : []),
   ]
   const last = reasons.pop()

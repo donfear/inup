@@ -59,6 +59,7 @@ export interface NotOffered {
   latestTag?: string // With aboveLatestTag: the version the tag is on
   deprecated?: string // What its author says, if it is deprecated, whatever the reason is
   inCooldown?: true // The release-age cooldown would hold it back as well. Only known of a fix
+  majorIgnored?: true // And so would ignoreMajor. Only known of a fix
 }
 
 /** The same for one that fixes a known vulnerability nothing on offer fixes. */
