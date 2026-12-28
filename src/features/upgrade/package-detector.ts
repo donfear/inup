@@ -106,6 +106,7 @@ export class PackageDetector {
   private minimumReleaseAgeExclude: string[]
   private minimumReleaseAgeSource: string
   private minimumReleaseAgeExcludeSetting: ReleaseAgeExcludeSetting
+  private installReleaseAge: UpgradeOptions['installReleaseAge']
 
   /** Pinned parallelism (flag / the config file); undefined lets the controller adapt. */
   private readonly concurrency?: number
@@ -137,6 +138,7 @@ export class PackageDetector {
       file: 'the inup config file',
       takesVersions: true,
     }
+    this.installReleaseAge = options?.installReleaseAge
     this.packageJsonPath = findPackageJson(this.cwd)
     if (this.packageJsonPath) {
       this.packageJson = readPackageJson(this.packageJsonPath)
@@ -675,7 +677,12 @@ export class PackageDetector {
       ...decision,
       heldUpgrades: decision.heldUpgrades?.map((upgrade) => ({
         ...upgrade,
-        takeEarly: takeEarlyHint(dep.name, upgrade.version, this.minimumReleaseAgeExcludeSetting),
+        takeEarly: takeEarlyHint(
+          dep.name,
+          upgrade,
+          this.minimumReleaseAgeExcludeSetting,
+          this.installReleaseAge
+        ),
       })),
     }
   }

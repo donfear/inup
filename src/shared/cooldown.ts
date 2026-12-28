@@ -1,6 +1,11 @@
 import semver from 'semver'
 import { isPackageIgnored } from './config'
-import type { CooldownHold, HeldVersion, ReleaseAgeExcludeSetting } from './types/domain'
+import type {
+  CooldownHold,
+  HeldVersion,
+  InstallReleaseAge,
+  ReleaseAgeExcludeSetting,
+} from './types/domain'
 import {
   buildRangeCandidates,
   findRangeTargetVersion,
@@ -102,13 +107,33 @@ function describeHeldVersion(
   }
 }
 
-/** What a user has to add, and where, to get `version` before the cooldown lets it through. */
+/**
+ * What a user has to add, and where, to get `held` before the cooldown lets it through. Two lists
+ * when the package manager has a cooldown of its own (`install`) that would refuse the version.
+ */
 export function takeEarlyHint(
   name: string,
-  version: string,
-  { key, file, takesVersions }: ReleaseAgeExcludeSetting
+  held: Pick<HeldVersion, 'version' | 'ageMinutes'>,
+  setting: ReleaseAgeExcludeSetting,
+  install?: InstallReleaseAge
 ): string {
-  return `add "${takesVersions ? `${name}@${version}` : name}" to ${key} in ${file}`
+  const settings = [setting]
+  if (install && refusesInstall(name, held, install)) settings.push(install.excludeSetting)
+  const places = settings.map(
+    ({ key, file, takesVersions }) =>
+      `"${takesVersions ? `${name}@${held.version}` : name}" to ${key} in ${file}`
+  )
+  return `add ${places.join(' and ')}`
+}
+
+function refusesInstall(
+  name: string,
+  { version, ageMinutes }: Pick<HeldVersion, 'version' | 'ageMinutes'>,
+  { minutes, exclude }: InstallReleaseAge
+): boolean {
+  if (ageMinutes >= minutes) return false
+  const exemption = releaseAgeExemption(name, exclude)
+  return exemption !== 'all' && !exemption.some((range) => semver.satisfies(version, range))
 }
 
 /**

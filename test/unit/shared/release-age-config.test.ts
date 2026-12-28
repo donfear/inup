@@ -9,7 +9,10 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...actual, homedir: () => home.dir }
 })
 
-import { readPackageManagerReleaseAge } from '../../../src/shared/release-age-config'
+import {
+  readInstallReleaseAge,
+  readPackageManagerReleaseAge,
+} from '../../../src/shared/release-age-config'
 import type { PackageManager } from '../../../src/shared/types'
 
 /** `${AGE}` as written in a config file. */
@@ -442,5 +445,84 @@ describe('readPackageManagerReleaseAge', () => {
     write('repo/.npmrc', 'min-release-age=soon\n')
     expect(read('npm')).toMatchObject({ minutes: 10080, source: '~/.npmrc' })
     expect(warn).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('readInstallReleaseAge', () => {
+  let root: string
+  let warn: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'inup-install-age-'))
+    home.dir = join(root, 'home')
+    mkdirSync(join(root, 'member'))
+    warn = vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const write = (path: string, content: string) => writeFileSync(join(root, path), content)
+  const yarnProject = (packageManager: string) =>
+    write('package.json', JSON.stringify({ packageManager, workspaces: ['member'] }))
+
+  it('reads what the package manager is configured with', () => {
+    write('.npmrc', 'min-release-age=7\nmin-release-age-exclude=react\n')
+    expect(readInstallReleaseAge('npm', root)).toMatchObject({
+      minutes: 10080,
+      exclude: ['react'],
+      excludeSetting: { key: 'min-release-age-exclude', file: '.npmrc' },
+    })
+    expect(readInstallReleaseAge('pnpm', root)).toBeNull()
+  })
+
+  it('does not warn: the cooldown in effect is set somewhere else', () => {
+    write('.npmrc', 'min-release-age=soon\n')
+    expect(readInstallReleaseAge('npm', root)).toBeNull()
+    write('pnpm-workspace.yaml', 'minimumReleaseAge: 10\n  bad: [unclosed\n')
+    expect(readInstallReleaseAge('pnpm', root)).toBeNull()
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['yarn@4.15.0', 1440],
+    ['yarn@4.19.0+sha512.abc', 1440],
+    ['yarn@5.0.0', 1440],
+    ['yarn@4.14.1', undefined],
+    ['yarn@4', undefined],
+    ['yarn@stable', undefined],
+    ['pnpm@12.0.0', undefined],
+  ])("knows Yarn's built-in day from %s", (packageManager, minutes) => {
+    yarnProject(packageManager)
+    for (const dir of [root, join(root, 'member')]) {
+      expect(readInstallReleaseAge('yarn', dir)?.minutes).toBe(minutes)
+    }
+  })
+
+  it('names where to exempt a package from the built-in day, and what already is', () => {
+    yarnProject('yarn@4.19.0')
+    const key = 'npmPreapprovedPackages'
+    expect(readInstallReleaseAge('yarn', root)).toMatchObject({
+      exclude: [],
+      excludeSetting: { key, file: '.yarnrc.yml', takesVersions: true },
+    })
+    write('.yarnrc.yml', 'npmPreapprovedPackages: [react]\n')
+    expect(readInstallReleaseAge('yarn', root)?.exclude).toEqual(['react'])
+  })
+
+  it('takes what is configured over the built-in day, also a 0', () => {
+    yarnProject('yarn@4.19.0')
+    write('.yarnrc.yml', 'npmMinimalAgeGate: 0\n')
+    expect(readInstallReleaseAge('yarn', root)?.minutes).toBe(0)
+    write('.yarnrc.yml', 'npmMinimalAgeGate: 3d\n')
+    expect(readInstallReleaseAge('yarn', root)?.minutes).toBe(4320)
+  })
+
+  it('knows no built-in day for global packages or another package manager', () => {
+    yarnProject('yarn@4.19.0')
+    expect(readInstallReleaseAge('yarn', null)).toBeNull()
+    expect(readInstallReleaseAge('npm', root)).toBeNull()
   })
 })

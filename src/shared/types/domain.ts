@@ -47,6 +47,16 @@ export interface ReleaseAgeExcludeSetting {
 }
 
 /**
+ * The package manager's own cooldown, for a run whose cooldown was set somewhere else (a flag, the
+ * inup config file). The install obeys it all the same.
+ */
+export interface InstallReleaseAge {
+  minutes: number
+  exclude: string[] // Packages exempt from it, as in `minimumReleaseAgeExclude`
+  excludeSetting: ReleaseAgeExcludeSetting
+}
+
+/**
  * Evidence that the release-age cooldown withheld one or more versions from this package.
  *
  * Present only when the cooldown actually changed what was on offer, so its presence alone
@@ -166,6 +176,7 @@ export interface UpgradeOptions extends VulnerabilityDisplayOptions {
   minimumReleaseAgeExclude?: string[] // Package names/patterns exempt from minimumReleaseAge, optionally only at some versions (name@1.2.3)
   minimumReleaseAgeSource?: string // Where minimumReleaseAge was set, for reports: a flag, inup's config file or the package manager's
   minimumReleaseAgeExcludeSetting?: ReleaseAgeExcludeSetting // Where to exempt a package from it, for reports
+  installReleaseAge?: InstallReleaseAge // What the package manager will hold back on top, for reports
   global?: boolean // `inup -g`: the packages are global installs listed in a throwaway manifest
   audit?: boolean // Check vulnerabilities on every run; false skips it (--no-audit). Defaults to true
   verify?: string // Command the upgrades must keep passing (--verify or the config file); the ones it fails are reverted

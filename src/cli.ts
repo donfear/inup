@@ -22,7 +22,7 @@ import { enableDebugLogging } from './shared/debug-logger'
 import { type GitWorkingTreeState, getGitWorkingTreeState } from './shared/git'
 import { PACKAGE_MANAGER_NAMES, PackageManagerDetector } from './shared/package-manager'
 import { checkForUpdateAsync, type VersionCheckResult } from './shared/registry/version-checker'
-import { readPackageManagerReleaseAge } from './shared/release-age-config'
+import { readInstallReleaseAge, readPackageManagerReleaseAge } from './shared/release-age-config'
 import { applyColorSetting, isInteractiveTerminal, TerminalInput } from './shared/terminal'
 import type { PackageManager, UpgradeOptions } from './shared/types'
 
@@ -151,20 +151,18 @@ function resolveReleaseAge(
   | 'minimumReleaseAgeExclude'
   | 'minimumReleaseAgeSource'
   | 'minimumReleaseAgeExcludeSetting'
+  | 'installReleaseAge'
 > {
   const exclude = config.minimumReleaseAgeExclude
-  if (flag !== undefined) {
+  const own = flag ?? config.minimumReleaseAge
+  if (own !== undefined) {
     return {
-      minimumReleaseAge: flag,
+      minimumReleaseAge: own,
       minimumReleaseAgeExclude: exclude,
-      minimumReleaseAgeSource: '--minimum-release-age',
-    }
-  }
-  if (config.minimumReleaseAge !== undefined) {
-    return {
-      minimumReleaseAge: config.minimumReleaseAge,
-      minimumReleaseAgeExclude: exclude,
-      minimumReleaseAgeSource: 'the inup config file',
+      minimumReleaseAgeSource:
+        flag === undefined ? 'the inup config file' : '--minimum-release-age',
+      installReleaseAge:
+        (own > 0 && readInstallReleaseAge(packageManager(), projectDir)) || undefined,
     }
   }
   const native = readPackageManagerReleaseAge(packageManager(), projectDir)

@@ -5,19 +5,18 @@ import chalk from 'chalk'
 import semver from 'semver'
 import { isValidMinimumReleaseAge } from './config'
 import { findUp } from './fs/find-up'
+import { PackageManagerDetector } from './package-manager'
 import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
-import type { PackageManager, ReleaseAgeExcludeSetting } from './types'
+import type { InstallReleaseAge, PackageManager } from './types'
+import { findDeclaringWorkspace } from './workspace'
 
-/** The release-age cooldown a project already asks its package manager for. */
-export interface PackageManagerReleaseAge {
-  /** Rounded up to whole minutes, whatever unit the package manager uses. */
-  minutes: number
-  /** Exempt packages: names or globs, each optionally with versions (`webpack@4.47.0 || 5.102.1`). */
-  exclude: string[]
+/**
+ * The release-age cooldown a project already asks its package manager for. `minutes` is rounded up,
+ * whatever unit the package manager uses.
+ */
+export interface PackageManagerReleaseAge extends InstallReleaseAge {
   /** The file the age is set in, as shown to the user. */
   source: string
-  /** Where one more package can be exempted. */
-  excludeSetting: ReleaseAgeExcludeSetting
 }
 
 /** The two raw values in one config file; undefined when the file doesn't set them. */
@@ -157,8 +156,64 @@ export function readPackageManagerReleaseAge(
   pm: PackageManager,
   startDir: string | null
 ): PackageManagerReleaseAge | null {
-  const reader = READERS[pm]
-  const files = configFiles(reader, startDir)
+  return readReleaseAge(READERS[pm], startDir, { warn: printWarning })
+}
+
+/** The first version of Yarn that holds back what is younger than a day unless told otherwise. */
+const YARN_WITH_BUILT_IN_DAY = '4.15.0'
+
+/**
+ * The cooldown `pm` will hold the install to when the one in effect for inup is set elsewhere.
+ * Without a warning about values it couldn't use: setting inup's own is the way out of those.
+ *
+ * Unlike above, this counts Yarn's built-in day where `packageManager` names a version that has it:
+ * it refuses the install. pnpm's gives way when only a younger version matches the range.
+ */
+export function readInstallReleaseAge(
+  pm: PackageManager,
+  startDir: string | null
+): InstallReleaseAge | null {
+  const dir = startDir && installDir(startDir)
+  const version = pm === 'yarn' && dir && PackageManagerDetector.declaredVersion(dir, pm)
+  const hasBuiltInDay =
+    version && semver.valid(version) !== null && semver.gte(version, YARN_WITH_BUILT_IN_DAY)
+  return readReleaseAge(READERS[pm], dir, { warn: () => {}, builtIn: hasBuiltInDay ? DAY : null })
+}
+
+/**
+ * Where the install runs: in a member of a workspace at its root, where the package manager doesn't
+ * look at the member's own config.
+ */
+function installDir(dir: string): string {
+  try {
+    return findDeclaringWorkspace(dir)?.root ?? dir
+  } catch {
+    return dir // The file that would tell can't be read; whoever needs what it says reports that.
+  }
+}
+
+type Warn = (message: string) => void
+
+function readReleaseAge(
+  reader: Reader,
+  startDir: string | null,
+  { warn, builtIn = null }: { warn: Warn; builtIn?: number | null }
+): PackageManagerReleaseAge | null {
+  const files = configFiles(reader, startDir, warn)
+  const lists = files.flatMap(({ exclude, source }) => (exclude ? [{ exclude, source }] : []))
+  const inForce = reader.addsUpLists ? lists : lists.slice(0, 1)
+  const withLists = (minutes: number, source: string): PackageManagerReleaseAge => ({
+    minutes,
+    exclude: inForce
+      .flatMap((list) => list.exclude)
+      .filter((entry) => reader.exempts?.(entry) ?? true),
+    source,
+    excludeSetting: {
+      key: reader.excludeKey,
+      file: inForce[0]?.source ?? source,
+      takesVersions: reader.takesVersions,
+    },
+  })
 
   for (const { age, path, source } of files) {
     if (age === undefined) continue
@@ -170,29 +225,16 @@ export function readPackageManagerReleaseAge(
       )
       continue
     }
-    const lists = files.flatMap(({ exclude, source }) => (exclude ? [{ exclude, source }] : []))
-    const inForce = reader.addsUpLists ? lists : lists.slice(0, 1)
-    return {
-      minutes,
-      exclude: inForce
-        .flatMap((list) => list.exclude)
-        .filter((entry) => reader.exempts?.(entry) ?? true),
-      source,
-      excludeSetting: {
-        key: reader.excludeKey,
-        file: inForce[0]?.source ?? source,
-        takesVersions: reader.takesVersions,
-      },
-    }
+    return withLists(minutes, source)
   }
-  return null
+  return builtIn === null ? null : withLists(builtIn, reader.file)
 }
 
 /** The files that mention either setting, the one that counts first. */
-function configFiles(reader: Reader, startDir: string | null): ConfigFile[] {
+function configFiles(reader: Reader, startDir: string | null, warn: Warn): ConfigFile[] {
   const files: ConfigFile[] = []
   const add = (path: string, source: string) => {
-    const settings = readFrom(reader, path)
+    const settings = readFrom(reader, path, warn)
     if (settings) files.push({ ...settings, path, source })
   }
   if (startDir !== null) {
@@ -210,7 +252,7 @@ function configFiles(reader: Reader, startDir: string | null): ConfigFile[] {
 }
 
 /** What one file sets; undefined when it is missing, silent about both settings, or unreadable. */
-function readFrom(reader: Reader, path: string): RawSettings | undefined {
+function readFrom(reader: Reader, path: string, warn: Warn): RawSettings | undefined {
   if (!existsSync(path)) return undefined
   try {
     const content = readFileSync(path, 'utf-8')
@@ -224,7 +266,7 @@ function readFrom(reader: Reader, path: string): RawSettings | undefined {
 }
 
 /** stderr keeps `--json` stdout a pure document. */
-function warn(message: string): void {
+function printWarning(message: string): void {
   console.error(chalk.yellow(`Warning: ${message}`))
 }
 

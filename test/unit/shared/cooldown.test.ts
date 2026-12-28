@@ -555,16 +555,45 @@ describe('releaseAgeExemption', () => {
 })
 
 describe('takeEarlyHint', () => {
+  const file = 'pnpm-workspace.yaml'
+  const pnpm = { key: 'minimumReleaseAgeExclude', file, takesVersions: true }
+  const npm = { key: 'min-release-age-exclude', file: '~/.npmrc', takesVersions: false }
+  const inup = { ...pnpm, file: 'the inup config file' }
+  const at = (ageMinutes: number, version = '19.0.1') => ({ version, ageMinutes })
+
   it('says what to add where, by version if the package manager takes one', () => {
-    const file = 'pnpm-workspace.yaml'
-    const pnpm = { key: 'minimumReleaseAgeExclude', file, takesVersions: true }
-    expect(takeEarlyHint('@myorg/ui', '1.0.1', pnpm)).toBe(
+    expect(takeEarlyHint('@myorg/ui', at(5, '1.0.1'), pnpm)).toBe(
       'add "@myorg/ui@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml'
     )
-    const npm = { key: 'min-release-age-exclude', file: '~/.npmrc', takesVersions: false }
-    expect(takeEarlyHint('react', '19.0.1', npm)).toBe(
+    expect(takeEarlyHint('react', at(5), npm)).toBe(
       'add "react" to min-release-age-exclude in ~/.npmrc'
     )
+  })
+
+  it("names the package manager's list too when its own cooldown refuses the version", () => {
+    const install = { minutes: 60, exclude: [], excludeSetting: npm }
+    expect(takeEarlyHint('react', at(5), inup, install)).toBe(
+      'add "react@19.0.1" to minimumReleaseAgeExclude in the inup config file and "react" to min-release-age-exclude in ~/.npmrc'
+    )
+    expect(takeEarlyHint('react', at(59), inup, { ...install, excludeSetting: pnpm })).toBe(
+      'add "react@19.0.1" to minimumReleaseAgeExclude in the inup config file and "react@19.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml'
+    )
+  })
+
+  it.each([
+    ['is old enough for it', 60, []],
+    ['is exempt there by name', 5, ['re*']],
+    ['is exempt there by version', 5, ['react@19.0.0 || 19.0.1']],
+  ])('names only one list when the version %s', (_, age, exclude) => {
+    const install = { minutes: 60, exclude, excludeSetting: npm }
+    expect(takeEarlyHint('react', at(age), inup, install)).toBe(
+      'add "react@19.0.1" to minimumReleaseAgeExclude in the inup config file'
+    )
+  })
+
+  it('names both when another version is exempt there', () => {
+    const install = { minutes: 60, exclude: ['react@19.0.0'], excludeSetting: npm }
+    expect(takeEarlyHint('react', at(5), inup, install)).toContain('in ~/.npmrc')
   })
 })
 

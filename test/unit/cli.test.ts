@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   headlessRun: vi.fn(),
   loadProjectConfig: vi.fn(),
   readPackageManagerReleaseAge: vi.fn(),
+  readInstallReleaseAge: vi.fn(),
   checkForUpdateAsync: vi.fn(),
   getGitWorkingTreeState: vi.fn(),
   promptForImmediateConfirmation: vi.fn(),
@@ -61,6 +62,7 @@ vi.mock('../../src/shared/registry/rust-core', () => ({
 // Never the developer's own ~/.npmrc: a test that cares sets what the package manager says.
 vi.mock('../../src/shared/release-age-config', () => ({
   readPackageManagerReleaseAge: mocks.readPackageManagerReleaseAge,
+  readInstallReleaseAge: mocks.readInstallReleaseAge,
 }))
 
 vi.mock('../../src/shared/git', () => ({
@@ -832,6 +834,39 @@ describe('CLI release-age cooldown flag', () => {
         minimumReleaseAgeSource: source,
       })
       expect(runnerOptions().minimumReleaseAgeExclude).toBeUndefined()
+    })
+
+    describe('when the flag or the inup config sets another', () => {
+      const install = { minutes: 4320, exclude: [], excludeSetting: { key: 'k', file: 'f' } }
+      beforeEach(() => mocks.readInstallReleaseAge.mockReturnValue(install))
+      afterEach(() => mocks.readInstallReleaseAge.mockReset())
+
+      it.each([
+        [{ minimumReleaseAge: '60' }, {}],
+        [{}, { minimumReleaseAge: 1440 }],
+      ])('still passes on what the install will hold back: %j, %j', async (flags, config) => {
+        mocks.loadProjectConfig.mockReturnValue(config)
+        await runCli({ ...baseOptions, ...flags, packageManager: 'yarn' })
+        expect(mocks.readInstallReleaseAge).toHaveBeenCalledWith('yarn', resolve('/repo'))
+        expect(runnerOptions().installReleaseAge).toEqual(install)
+      })
+
+      it.each([
+        [{ minimumReleaseAge: '0' }, {}],
+        [{}, { minimumReleaseAge: 0 }],
+        [{}, {}],
+      ])('does not ask without one: %j, %j', async (flags, config) => {
+        mocks.loadProjectConfig.mockReturnValue(config)
+        await runCli({ ...baseOptions, ...flags })
+        expect(mocks.readInstallReleaseAge).not.toHaveBeenCalled()
+        expect(runnerOptions().installReleaseAge).toBeUndefined()
+      })
+
+      it('passes nothing on when the package manager has no cooldown', async () => {
+        mocks.readInstallReleaseAge.mockReturnValue(null)
+        await runCli({ ...baseOptions, minimumReleaseAge: '60' })
+        expect(runnerOptions().installReleaseAge).toBeUndefined()
+      })
     })
 
     it('reads only the user-level config for global packages', async () => {
