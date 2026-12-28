@@ -46,7 +46,9 @@ describe('parseToml', () => {
     ['a.b.c = 1\na.b.d = 2', { a: { b: { c: 1, d: 2 } } }],
     ['[a]\nb = 1\n[a.c]\nd = 2', { a: { b: 1, c: { d: 2 } } }],
     ['[a.c]\nd = 2\n[a]\nb = 1', { a: { b: 1, c: { d: 2 } } }],
-    ['a = 1\na = 2', { a: 2 }],
+    // What Bun before 1.4 still takes.
+    ['[a]\nb = 1\n[c]\n[a]\nd = 2', { a: { b: 1, d: 2 }, c: {} }],
+    ['a = [1]\n[[a]]\nb = 2', { a: [1, { b: 2 }] }],
     ['constructor = 1\n__proto__ = 2', JSON.parse('{ "constructor": 1, "__proto__": 2 }')],
   ])('reads %j', (text, expected) => {
     expect(read(text)).toEqual(expected)
@@ -96,6 +98,14 @@ describe('parseToml', () => {
     ['a = 1\n[[b]\n', 2],
     ['a = 1\n[a]\nb = 2', 2],
     ['a = 1\na.b = 2', 2],
+    ['a = 1\na = 2', 2],
+    ['a = {}\na = {}', 2],
+    ['[a]\nb = 1\n[a]\nb = 2', 4],
+    ['a = { b = 1, b = 2 }', 1],
+    ['[a]\nb = 1\n[[a]]', 3],
+    ['[a.b]\n[[a.b]]', 2],
+    ['[[a]]\n[a]\nb = 1', 2],
+    ['a = 1\n[[a]]', 2],
     ['a = [1\nb = 2', 1],
     ['a = { b = 1', 1],
     ['a = [1 # s3cret', 1],

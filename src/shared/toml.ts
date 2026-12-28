@@ -70,7 +70,10 @@ export function parseToml(text: string): Record<string, unknown> {
   const readSetting = (table: Record<string, unknown>): void => {
     const path = readKey()
     need(EQUALS)
-    tableAt(path.slice(0, -1), table)[path[path.length - 1]] = readValue()
+    const [name] = path.splice(-1)
+    const parent = tableAt(path, table)
+    if (name in parent) fail()
+    parent[name] = readValue()
   }
   const readUntil = (end: RegExp, readItem: () => void): void => {
     while (!take(end)) {
@@ -108,11 +111,18 @@ export function parseToml(text: string): Record<string, unknown> {
       need(LIST_OF_TABLES_END)
       const [name] = path.splice(-1)
       const parent = tableAt(path, root)
+      parent[name] ??= []
+      const list = parent[name]
+      if (!Array.isArray(list)) return fail()
       table = newTable()
-      parent[name] = Array.isArray(parent[name]) ? [...parent[name], table] : [table]
+      list.push(table)
     } else if (take(TABLE)) {
-      table = tableAt(readKey(), root)
+      const path = readKey()
       need(TABLE_END)
+      const [name] = path.splice(-1)
+      const parent = tableAt(path, root)
+      if (Array.isArray(parent[name])) fail()
+      table = tableAt([name], parent)
     } else {
       readSetting(table)
     }

@@ -1950,6 +1950,12 @@ export const ROWS: Record<string, Row[]> = {
       { [COMPANY]: BOTH }
     ),
     projectOf(
+      '[install] twice, which Bun took before 1.4',
+      'bun@1.3.14',
+      { 'app/bunfig.toml': `[install]\nregistry = "${COMPANY}"\n[install]\nexact = true\n` },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
       'a file with a mistake that names no registry',
       BUN,
       { 'app/bunfig.toml': '[test]\npreload =\n', 'app/.npmrc': `registry=${COMPANY}` },
@@ -2098,6 +2104,13 @@ export const ROWS: Record<string, Row[]> = {
           'url in an entry of install.scopes is not text',
         ],
       ].map(([content, problem]) => wrongKind(version, 'app/bunfig.toml', content, problem))
+    ),
+    ...['bun@1.3.14', BUN].flatMap((version) =>
+      [
+        `[install]\nregistry = "${COMPANY}"\n[[install]]\nexact = true\n`,
+        `[[install]]\nregistry = "${COMPANY}"\n[install]\nexact = true\n`,
+        `[install]\nregistry = "${COMPANY}"\nregistry = "${PUBLIC}"\n`,
+      ].map((content) => wrongKind(version, 'app/bunfig.toml', content, 'it is not valid TOML'))
     ),
     wrongKind(
       BUN,
