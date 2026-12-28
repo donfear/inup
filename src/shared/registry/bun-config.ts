@@ -1,7 +1,7 @@
 import { isAbsolute, join } from 'node:path'
 import { NPM_REGISTRY_URL } from '../config'
 import type { ExpandedText } from '../expand-variables'
-import { asTable } from '../fs/io'
+import { asTable, needTable, needText } from '../fs/io'
 import { parseToml } from '../toml'
 import {
   basicAuth,
@@ -13,8 +13,7 @@ import {
 } from './npmrc'
 
 /** Bun fills in a variable only where it is the whole value: `"$NAME"`. */
-function expand(written: unknown): ExpandedText {
-  const value = String(written)
+function expand(value: string): ExpandedText {
   const name = /^\$(\w+)$/.exec(value)?.[1]
   if (name === undefined) return { value }
   const set = process.env[name]
@@ -25,29 +24,36 @@ function expand(written: unknown): ExpandedText {
 const parseBunfig = (text: string): Record<string, unknown> | null =>
   /registry|scopes/.test(text) ? asTable(parseToml(text).install) : null
 
-/** The registries of a bunfig.toml: an address, or a table with one and the credentials for it. */
+/**
+ * The registries of a bunfig.toml: an address, or a table with one and the credentials for it. Bun
+ * stops at a setting of the wrong kind.
+ */
 function bunSource(name: string, install: Record<string, unknown>): NpmrcSource {
   const settings: NpmrcSource['settings'] = new Map()
   const credentials: Credential[] = []
-  const add = (written: unknown, key: string, scope?: string) => {
-    const entry = typeof written === 'object' ? asTable(written) : { url: written }
-    if (entry.url !== undefined) settings.set(key, expand(entry.url))
-    const registry = (settings.get(key) ?? settings.get('registry'))?.value ?? NPM_REGISTRY_URL
-    const [token, username, password] = [entry.token, entry.username, entry.password].map(
-      (credential) => {
-        const { value, missing } = expand(credential ?? '')
-        return missing ? '' : value
-      }
+  const add = (written: unknown, setting: string, scope?: string) => {
+    const isTable = asTable(written) === written
+    const entry = isTable ? asTable(written) : { url: written }
+    const [url, ...login] = ['url', 'token', 'username', 'password'].map((key) =>
+      needText(entry[key] ?? '', name, isTable ? `${key} in ${setting}` : setting)
     )
+
+    const key = scope ? `${scope}:registry` : 'registry'
+    if (entry.url !== undefined) settings.set(key, expand(url))
+    const registry = (settings.get(key) ?? settings.get('registry'))?.value ?? NPM_REGISTRY_URL
+    const [token, username, password] = login.map((credential) => {
+      const { value, missing } = expand(credential)
+      return missing ? '' : value
+    })
     if (token) credentials.push({ registry, scope, header: `Bearer ${token}` })
     else if (username && password) {
       credentials.push({ registry, scope, header: basicAuth(`${username}:${password}`) })
     }
   }
-  if (install.registry !== undefined) add(install.registry, 'registry')
-  for (const [written, entry] of Object.entries(asTable(install.scopes))) {
-    const scope = written.replace(/^@?/, '@')
-    add(entry, `${scope}:registry`, scope)
+  if (install.registry !== undefined) add(install.registry, 'install.registry')
+  const scopes = needTable(install.scopes, name, 'install.scopes')
+  for (const [written, entry] of Object.entries(scopes)) {
+    add(entry, 'an entry of install.scopes', written.replace(/^@?/, '@'))
   }
   return { name, settings, credentials }
 }

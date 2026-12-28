@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { NPM_REGISTRY_URL } from '../config'
 import { expandVariables } from '../expand-variables'
-import { asTable } from '../fs/io'
+import { needTable, needText, UnreadableFileError } from '../fs/io'
 import { parseYaml } from '../pnpm-catalogs'
 import {
   basicAuth,
@@ -19,40 +19,60 @@ import {
 /** What a .yarnrc.yml has to mention to matter here: most don't, and are not worth parsing. */
 const NAMES_REGISTRY = /npm(Registr|Scopes|Auth)/
 
-function parseYarnrcYml(text: string): Record<string, unknown> | null {
+function parseYarnrcYml(text: string): unknown {
   if (!NAMES_REGISTRY.test(text)) return null
   // As Yarn does it: every value is text, and of a key written twice the last one counts.
-  return asTable(parseYaml(text, { schema: 'failsafe', uniqueKeys: false }))
+  return parseYaml(text, { schema: 'failsafe', uniqueKeys: false })
 }
 
-function yarnSource(name: string, data: Record<string, unknown>): NpmrcSource {
+/**
+ * Yarn stops at a setting of the wrong kind, and at the merge keys of YAML. With `onConflict`, a file
+ * can overrule what other files say about a setting, which inup doesn't follow.
+ */
+function yarnSource(name: string, data: unknown): NpmrcSource {
   const settings: NpmrcSource['settings'] = new Map()
   const credentials: Credential[] = []
   const scopes = new Set<string>()
 
+  const table = (value: unknown, setting: string): Record<string, unknown> => {
+    // A key without a value reads as empty text here.
+    const found = needTable(value || undefined, name, setting)
+    for (const [key, problem] of [
+      ['<<', 'has a merge key'],
+      ['onConflict', 'has onConflict in it'],
+    ]) {
+      if (key in found) throw new UnreadableFileError(name, `${setting} ${problem}`)
+    }
+    return found
+  }
+  const text = (value: unknown, setting: string) => needText(value ?? '', name, setting)
+
   const addCredential = (entry: Record<string, unknown>, registry: string, scope?: string) => {
-    const token = credentialIn(entry.npmAuthToken)
-    const ident = credentialIn(entry.npmAuthIdent)
+    const token = credentialIn(text(entry.npmAuthToken, 'npmAuthToken'))
+    const ident = credentialIn(text(entry.npmAuthIdent, 'npmAuthIdent'))
     if (token) credentials.push({ registry, scope, header: `Bearer ${token}` })
     else if (ident) credentials.push({ registry, scope, header: basicAuth(ident) })
   }
   const add = (entry: Record<string, unknown>, key: string, scope?: string) => {
     const { npmRegistryServer: server } = entry
-    if (server !== undefined) settings.set(key, expandVariables(String(server)))
+    if (server !== undefined) {
+      settings.set(key, expandVariables(text(server, 'npmRegistryServer')))
+    }
     // Yarn would send a token that stands alone to a registry that another file names. The user can
     // write it for that registry instead, in npmRegistries.
     addCredential(entry, settings.get(key)?.value ?? NPM_REGISTRY_URL, scope)
   }
 
-  for (const [written, entry] of Object.entries(asTable(data.npmScopes))) {
+  const all = table(data, 'it')
+  for (const [written, entry] of Object.entries(table(all.npmScopes, 'npmScopes'))) {
     const scope = written.replace(/^@?/, '@')
     scopes.add(scope)
-    add(asTable(entry), `${scope}:registry`, scope)
+    add(table(entry, 'an entry of npmScopes'), `${scope}:registry`, scope)
   }
-  for (const [registry, entry] of Object.entries(asTable(data.npmRegistries))) {
-    addCredential(asTable(entry), registry)
+  for (const [registry, entry] of Object.entries(table(all.npmRegistries, 'npmRegistries'))) {
+    addCredential(table(entry, 'an entry of npmRegistries'), registry)
   }
-  add(data, 'registry')
+  add(all, 'registry')
   return { name, settings, credentials, scopes }
 }
 

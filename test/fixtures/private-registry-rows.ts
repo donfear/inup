@@ -51,6 +51,8 @@ export interface Row {
   asked: Record<string, string[]>
   /** The package manager would ask the public registry instead, or nobody. */
   unlikeTheTool?: boolean
+  /** The package manager asks nobody, either: it stops at the same file. */
+  toolStops?: boolean
   /** What inup says about the npm config, `<root>` standing for the folder of the test. */
   warns?: string[]
 }
@@ -128,6 +130,27 @@ const yarnScope = (address: string) => ({ npmScopes: { acme: { npmRegistryServer
 const bunfig = (address: string, scope?: string) =>
   `[install]\nregistry = "${address}"\n${scope ? `[install.scopes]\nacme = "${scope}"\n` : ''}`
 const XDG = { XDG_CONFIG_HOME: '<root>/xdg' }
+/** A file with a setting of the wrong kind, at which the package manager stops, too. */
+const wrongKind = (
+  packageManager: string,
+  file: string,
+  content: string,
+  problem: string,
+  rest: Partial<Row> = {}
+): Row =>
+  projectOf(
+    `${packageManager}: ${problem}, in ${JSON.stringify(content)}`,
+    packageManager,
+    { [file]: content },
+    {},
+    {
+      toolStops: true,
+      warns: [
+        `could not read <root>/${file} (${problem}), so packages whose registry it may name are not looked up`,
+      ],
+      ...rest,
+    }
+  )
 
 export const ROWS: Record<string, Row[]> = {
   'one project': [
@@ -1235,6 +1258,19 @@ export const ROWS: Record<string, Row[]> = {
     ),
   ],
 
+  'Yarn 2 and newer: a setting that is there twice': [
+    ...[YARN_4, YARN_3].map((version) =>
+      projectOf(
+        `the last one counts, in ${version}`,
+        version,
+        {
+          'app/.yarnrc.yml': `npmRegistryServer: "${OUTER}"\nnpmRegistryServer: "${COMPANY}"\n`,
+        },
+        { [COMPANY]: BOTH }
+      )
+    ),
+  ],
+
   'Yarn 2 and newer: nobody is asked': [
     projectOf(
       'a variable that is not set, although the user has a registry',
@@ -1323,11 +1359,10 @@ export const ROWS: Record<string, Row[]> = {
       { unlikeTheTool: true }
     ),
     projectOf(
-      'settings of another shape',
+      'npmScopes with nothing in it',
       YARN_4,
-      { 'app/.yarnrc.yml': yml({ npmScopes: ['acme'], npmRegistries: 'none' }) },
-      { [PUBLIC]: BOTH },
-      { unlikeTheTool: true }
+      { 'app/.yarnrc.yml': `npmRegistryServer: "${COMPANY}"\nnpmScopes:\nnpmRegistries:\n` },
+      { [COMPANY]: BOTH }
     ),
   ],
 
@@ -1446,6 +1481,22 @@ export const ROWS: Record<string, Row[]> = {
       },
       { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] }
     ),
+    ...['pnpm@10.34.10', 'pnpm@11.29.1', PNPM_12].map((version) =>
+      projectOf(
+        `registries merged from another place in the file, in ${version}`,
+        version,
+        {
+          'app/pnpm-workspace.yaml': `catalogs:\n  a: &a { default: "${COMPANY}" }\nregistries:\n  <<: *a\n`,
+        },
+        { [COMPANY]: BOTH }
+      )
+    ),
+    projectOf(
+      'registries with nothing in it',
+      PNPM_12,
+      { 'app/pnpm-workspace.yaml': 'registries:\n', 'app/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH }
+    ),
     projectOf(
       'registry, which beats the default one in registries',
       PNPM_12,
@@ -1552,13 +1603,6 @@ export const ROWS: Record<string, Row[]> = {
       },
       { [COMPANY]: ['tools'] },
       { warns: [`@acme:registry in <root>/app/pnpm-workspace.yaml is empty, ${NO_ACME}`] }
-    ),
-    projectOf(
-      'a number: nobody is asked',
-      PNPM_12,
-      { 'app/pnpm-workspace.yaml': yml({ registries: { default: 5 } }) },
-      {},
-      { warns: [`registry in <root>/app/pnpm-workspace.yaml is not a web address, ${NO_DEFAULT}`] }
     ),
   ],
 
@@ -1730,6 +1774,94 @@ export const ROWS: Record<string, Row[]> = {
           'could not read <root>/app/bunfig.toml (it is not valid TOML), so packages whose registry it may name are not looked up',
         ],
       }
+    ),
+  ],
+
+  'a setting of the wrong kind: nobody is asked': [
+    ...[YARN_4, YARN_3].flatMap((version) =>
+      [
+        [`npmRegistryServer: ["${COMPANY}"]\n`, 'npmRegistryServer is not text'],
+        [yml({ npmRegistryServer: { url: COMPANY } }), 'npmRegistryServer is not text'],
+        [yml({ npmScopes: COMPANY }), 'npmScopes is not a table'],
+        [yml({ npmScopes: [yarnScope(COMPANY).npmScopes] }), 'npmScopes is not a table'],
+        [yml({ npmScopes: { acme: COMPANY } }), 'an entry of npmScopes is not a table'],
+        [
+          `x: &x\n  npmRegistryServer: "${COMPANY}"\nnpmScopes:\n  acme:\n    <<: *x\n`,
+          'an entry of npmScopes has a merge key',
+        ],
+        [
+          `x: &x\n  acme:\n    npmRegistryServer: "${COMPANY}"\nnpmScopes:\n  <<: *x\n`,
+          'npmScopes has a merge key',
+        ],
+        [`x: &x\n  npmRegistryServer: "${COMPANY}"\n<<: *x\n`, 'it has a merge key'],
+        [yml({ npmRegistries: [COMPANY] }), 'npmRegistries is not a table'],
+        [yml({ npmRegistries: { [COMPANY]: 't' } }), 'an entry of npmRegistries is not a table'],
+        [yml({ npmRegistryServer: COMPANY, npmAuthToken: ['t'] }), 'npmAuthToken is not text'],
+        [yml({ npmRegistryServer: COMPANY, npmAuthIdent: { a: 't' } }), 'npmAuthIdent is not text'],
+        [yml([{ npmRegistryServer: COMPANY }]), 'it is not a table'],
+      ].map(([content, problem]) => wrongKind(version, 'app/.yarnrc.yml', content, problem))
+    ),
+    wrongKind(YARN_4, 'home/.yarnrc.yml', yml({ npmScopes: 'acme' }), 'npmScopes is not a table'),
+    // Yarn 4 lets a file say with this what becomes of the same setting in the other files.
+    ...[
+      [{ npmScopes: { onConflict: 'reset', ...yarnScope(COMPANY).npmScopes } }, 'npmScopes'],
+      [{ npmScopes: { acme: { onConflict: 'reset' } } }, 'an entry of npmScopes'],
+      [{ npmRegistries: { onConflict: 'reset' } }, 'npmRegistries'],
+    ].map(([settings, name]) =>
+      wrongKind(YARN_4, 'app/.yarnrc.yml', yml(settings), `${name} has onConflict in it`, {
+        toolStops: false,
+      })
+    ),
+    ...['pnpm@10.34.10', 'pnpm@11.29.1', PNPM_12].flatMap((version) =>
+      [
+        [yml({ registries: COMPANY }), 'registries is not a table'],
+        [yml({ registries: [COMPANY] }), 'registries is not a table'],
+        [yml({ registries: 5 }), 'registries is not a table'],
+        [yml({ registries: { default: [COMPANY] } }), 'an entry of registries is not text'],
+        [yml({ registries: { default: 5 } }), 'an entry of registries is not text'],
+        [yml({ registries: { [COMPANY]: '@acme' } }), 'an entry of registries is not a table'],
+        [
+          yml({ registries: { [COMPANY]: { scopes: '@acme' } } }),
+          'scopes in an entry of registries is not a list',
+        ],
+        [yml([{ registries: { default: COMPANY } }]), 'it is not a table'],
+        ['registries\n', 'it is not a table'],
+      ].map(([content, problem]) => wrongKind(version, 'app/pnpm-workspace.yaml', content, problem))
+    ),
+    wrongKind(
+      PNPM_12,
+      'app/pnpm-workspace.yaml',
+      yml({ registry: [COMPANY] }),
+      'registry is not text'
+    ),
+    ...['bun@1.3.14', BUN].flatMap((version) =>
+      [
+        [`[install]\nregistry = ["${COMPANY}"]\n`, 'install.registry is not text'],
+        ['[install]\nregistry = 5\n', 'install.registry is not text'],
+        [`[install.registry]\nurl.x = "${COMPANY}"\n`, 'url in install.registry is not text'],
+        [`[install]\nregistry = { url = ["${COMPANY}"] }\n`, 'url in install.registry is not text'],
+        [
+          `[install]\nregistry = { url = "${COMPANY}", token = {} }\n`,
+          'token in install.registry is not text',
+        ],
+        [
+          `[install]\nregistry = { url = "${COMPANY}", username = [{}], password = "t" }\n`,
+          'username in install.registry is not text',
+        ],
+        [`[install]\nscopes = "${COMPANY}"\n`, 'install.scopes is not a table'],
+        [`[[install.scopes]]\nacme = "${COMPANY}"\n`, 'install.scopes is not a table'],
+        [`[install.scopes]\nacme = ["${COMPANY}"]\n`, 'an entry of install.scopes is not text'],
+        [
+          `[install.scopes.acme.url]\nx = "${COMPANY}"\n`,
+          'url in an entry of install.scopes is not text',
+        ],
+      ].map(([content, problem]) => wrongKind(version, 'app/bunfig.toml', content, problem))
+    ),
+    wrongKind(
+      BUN,
+      'home/.bunfig.toml',
+      '[install.scopes.acme]\nurl.x = "a"\n',
+      'url in an entry of install.scopes is not text'
     ),
   ],
 

@@ -34,9 +34,8 @@ const unescaped = (text: string): string =>
   })
 
 /**
- * Reads the TOML of a bunfig.toml. Two things are simpler than in TOML: `true`, `false` and dates
- * come back as text, and `[[lists of tables]]` are left out. An error names the line and never quotes
- * it, because it may hold a token.
+ * Reads the TOML of a bunfig.toml. One thing is simpler than in TOML: `true`, `false` and dates come
+ * back as text. An error names the line and never quotes it, because it may hold a token.
  */
 export function parseToml(text: string): Record<string, unknown> {
   let at = 0
@@ -63,8 +62,10 @@ export function parseToml(text: string): Record<string, unknown> {
   const tableAt = (path: string[], from: Record<string, unknown>): Record<string, unknown> =>
     path.reduce<Record<string, unknown>>((table, name) => {
       table[name] ??= newTable()
-      const inner = asTable(table[name])
-      return inner === table[name] ? inner : fail()
+      // What follows a `[[list]]` belongs to the last table in there.
+      const found = Array.isArray(table[name]) ? table[name].at(-1) : table[name]
+      const inner = asTable(found)
+      return inner === found ? inner : fail()
     }, from)
   const readSetting = (table: Record<string, unknown>): void => {
     const path = readKey()
@@ -103,9 +104,12 @@ export function parseToml(text: string): Record<string, unknown> {
   while (at < text.length) {
     if (take(LINE_END)) continue
     if (take(LIST_OF_TABLES)) {
-      readKey()
+      const path = readKey()
       need(LIST_OF_TABLES_END)
+      const [name] = path.splice(-1)
+      const parent = tableAt(path, root)
       table = newTable()
+      parent[name] = Array.isArray(parent[name]) ? [...parent[name], table] : [table]
     } else if (take(TABLE)) {
       table = tableAt(readKey(), root)
       need(TABLE_END)

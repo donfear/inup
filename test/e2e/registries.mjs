@@ -21,7 +21,7 @@ const rows = Object.entries(ROWS).flatMap(([group, all]) =>
     const [name, version] = manifest?.packageManager?.split('@') ?? []
     const title = `${name}@${version}: ${group}: ${row.name}`
     // Where a row expects a warning, inup is stricter than some of them.
-    const counts = version && !row.warns && !row.unlikeTheTool
+    const counts = version && (row.toolStops || (!row.warns && !row.unlikeTheTool))
     return counts && title.includes(process.argv[2] ?? '') ? [{ ...row, title, name, version }] : []
   })
 )

@@ -77,10 +77,10 @@ describe('parseToml', () => {
     expect(read(`a = ${text}\nb = 1\n`)).toEqual({ a: value, b: 1 })
   })
 
-  it('leaves out lists of tables, and what is below them', () => {
-    expect(read('[a]\nb = 1\n[[c.d]]\nb = 2\n[[c.d]]\n[e]\nf = 3')).toEqual({
-      a: { b: 1 },
-      e: { f: 3 },
+  it('reads lists of tables', () => {
+    expect(read('[a]\nb = 1\n[[c.d]]\nb = 2\n[[c.d]]\n[c.d.e]\nf = 3\n[a.g]')).toEqual({
+      a: { b: 1, g: {} },
+      c: { d: [{ b: 2 }, { e: { f: 3 } }] },
     })
   })
 

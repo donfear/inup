@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { dirname, join, posix, relative, sep } from 'node:path'
 import { findUp } from './fs/find-up'
-import { asTable, readOptionalFile, type UnreadableFileError } from './fs/io'
+import { needTable, readOptionalFile, type UnreadableFileError } from './fs/io'
 import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 import type { PackageManager } from './types'
 
@@ -30,7 +30,8 @@ export function findPnpmWorkspace(dir: string): PnpmWorkspace | null {
     const file = join(root, PNPM_WORKSPACE_FILE)
     if (!existsSync(file)) return undefined
     try {
-      const settings = asTable(readOptionalFile(file, 'YAML', parseYaml))
+      const data = readOptionalFile(file, 'YAML', (text) => parseYaml(text, { merge: true }))
+      const settings = needTable(data, file, 'it')
       return { root, file, settings, lists: lists(settings.packages, root, dir, 'pnpm') }
     } catch (error) {
       return { root, file, settings: {}, lists: false, unreadable: error as UnreadableFileError }

@@ -61,6 +61,21 @@ export function asTable(value: unknown): Record<string, unknown> {
   return isTable ? (value as Record<string, unknown>) : {}
 }
 
+/** The same where a file can't be used with anything else in that place. Nothing is an empty table. */
+export function needTable(value: unknown, file: string, name: string): Record<string, unknown> {
+  const table = asTable(value ?? {})
+  if (table !== value && value !== undefined && value !== null) {
+    throw new UnreadableFileError(file, `${name} is not a table`)
+  }
+  return table
+}
+
+/** A value from a config file that can't be used with anything but text in that place. */
+export function needText(value: unknown, file: string, name: string): string {
+  if (typeof value !== 'string') throw new UnreadableFileError(file, `${name} is not text`)
+  return value
+}
+
 export function readPackageJson(path: string): PackageJson {
   try {
     const content = readFileSync(path, 'utf-8')

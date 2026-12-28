@@ -67,6 +67,17 @@ export function npmrcSource(name: string, written: Record<string, unknown>): Npm
   return source
 }
 
+/** What `read` makes of a file, or a source that can't be read when it throws. */
+export function sourceFrom(file: string, read: () => NpmrcSource): NpmrcSource {
+  try {
+    return read()
+  } catch (error) {
+    // Any error but an UnreadableFileError is a mistake in inup. It has no reason, but the file must
+    // not pass for one that names no registry then.
+    return unreadableSource({ file, reason: String((error as UnreadableFileError).reason) })
+  }
+}
+
 /** A file, which need not exist, as a source: `convert` gives its settings their npm names. */
 export function readSource<T>(
   file: string,
@@ -74,14 +85,10 @@ export function readSource<T>(
   parse: (text: string) => T | null,
   convert: (file: string, data: T) => NpmrcSource
 ): NpmrcSource {
-  let data: T | null
-  try {
-    data = readOptionalFile<T>(file, format, parse)
-  } catch (error) {
-    // The only error that `readOptionalFile` throws.
-    return unreadableSource(error as UnreadableFileError)
-  }
-  return data === null ? { name: file, settings: new Map() } : convert(file, data)
+  return sourceFrom(file, () => {
+    const data = readOptionalFile<T>(file, format, parse)
+    return data === null ? { name: file, settings: new Map() } : convert(file, data)
+  })
 }
 
 export const readNpmrc = (file: string): NpmrcSource =>
@@ -116,9 +123,9 @@ export function once<T>(read: (file: string) => T): (file: string) => T {
 }
 
 /** A credential from a config file. With a variable in it that is not set, it is none. */
-export function credentialIn(written: unknown): string | undefined {
-  const { value, missing } = expandVariables(typeof written === 'string' ? written : '')
-  return missing ? undefined : value
+export function credentialIn(written: string): string {
+  const { value, missing } = expandVariables(written)
+  return missing ? '' : value
 }
 
 /** The header for `user:password`, which some tools let the user write in base64, too. */
