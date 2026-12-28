@@ -5,7 +5,7 @@
 //
 // The packages come from a registry on this machine, the package managers from npm, in the versions
 // below and with a home directory of their own. TOOLS=<folder> takes them from there instead.
-import { execFile } from 'node:child_process'
+import { exec } from 'node:child_process'
 import {
   appendFileSync,
   existsSync,
@@ -48,10 +48,9 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), 'inup-e2e-age-')))
 const tools = process.env.TOOLS ?? join(root, 'tools')
 
 /** Runs a command, and has its exit code and output instead of an error. */
-const run = (command, args, cwd, env) =>
+const run = (command, cwd, env) =>
   new Promise((done) => {
-    const shell = process.platform === 'win32' && command !== process.execPath
-    execFile(command, args, { cwd, env, shell, timeout: 180_000 }, (error, stdout, stderr) =>
+    exec(command, { cwd, env, timeout: 180_000 }, (error, stdout, stderr) =>
       done({ code: error ? (error.code ?? error.signal) : 0, stdout, stderr })
     )
   })
@@ -61,11 +60,6 @@ const isolated = (home) => ({
   PATH: [join(tools, 'node_modules/.bin'), process.env.PATH].join(delimiter),
   HOME: home,
   USERPROFILE: home,
-  XDG_CONFIG_HOME: join(home, 'config'),
-  XDG_CACHE_HOME: join(home, 'cache'),
-  XDG_DATA_HOME: join(home, 'data'),
-  XDG_STATE_HOME: join(home, 'state'),
-  PNPM_HOME: join(home, 'pnpm'),
   NO_COLOR: '1',
   npm_config_ignore_scripts: 'true',
   npm_config_audit: 'false',
@@ -110,9 +104,9 @@ async function testManager(pm) {
     const env = isolated(home)
     return {
       dir,
-      install: () => run(pm, ['install'], dir, env),
+      install: () => run(`${pm} install`, dir, env),
       inup: (args, cwd = dir) =>
-        run(process.execPath, [CLI, '--package-manager', pm, ...args], cwd, env),
+        run(`"${process.execPath}" "${CLI}" --package-manager ${pm} ${args}`, cwd, env),
       range: (name, file = 'package.json') =>
         JSON.parse(readFileSync(join(dir, file), 'utf8')).dependencies[name],
       installed: (name) => {
@@ -132,7 +126,7 @@ async function testManager(pm) {
       { 'package.json': manifest({ dependencies }), [file]: config.project },
       config.home && { [homeFile]: config.home }
     )
-    const { stdout } = await made.inup(['--json', '--no-audit'])
+    const { stdout } = await made.inup('--json --no-audit')
     const offered = JSON.parse(stdout).outdated.map((entry) => entry.name)
     same(`${config.name}: inup offers`, offered.sort(), [...config.offers].sort())
     const { code } = await made.install()
@@ -154,7 +148,7 @@ async function testManager(pm) {
     }
     for (const lists of [1, 2]) {
       const made = project(start)
-      const { code, stdout } = await made.inup(['--check', ...flags])
+      const { code, stdout } = await made.inup(`--check ${flags}`)
       const hint = /To take it now, add (.*)\.$/m.exec(stdout)?.[1] ?? stdout
       const steps = [...hint.matchAll(/"([^"]+)" to (\S+) in (.+?)(?= and "|$)/g)]
       const places = steps.map(([, , , place]) => place)
@@ -170,15 +164,15 @@ async function testManager(pm) {
         else if (!text.startsWith(key)) same(`${label}: the key`, key, text)
         else appendFileSync(join(made.dir, place), text)
       }
-      const applied = await made.inup(['--apply', ...flags])
+      const applied = await made.inup(`--apply ${flags}`)
       const result = [applied.code, made.range('vuln'), made.installed('vuln')]
       if (lists === 1) same(`${label}: with one list, ${pm} refuses it`, result.slice(0, 1), [2])
       else same(`${label}: with both, it is installed`, result, [0, '^1.0.1', '1.0.1'])
     }
   }
-  const WEEK = ['--minimum-release-age', '10080']
+  const WEEK = '--minimum-release-age 10080'
   const own = { config: { [file]: age[pm] } }
-  await followHint('a cooldown in the inup config too', own, [], { minimumReleaseAge: 10080 })
+  await followHint('a cooldown in the inup config too', own, '', { minimumReleaseAge: 10080 })
   await followHint('a cooldown from the flag too', own, WEEK, {})
   if (pm === 'yarn') {
     const builtIn = { manifest: { packageManager: 'yarn@4.19.0' }, config: { [file]: '' } }
@@ -195,7 +189,7 @@ async function testManager(pm) {
       }),
       [`packages/a/${file}`]: config.member,
     })
-    const { code } = await made.inup(['--apply'], join(made.dir, 'packages/a'))
+    const { code } = await made.inup('--apply', join(made.dir, 'packages/a'))
     const result = [code, made.range('plain', 'packages/a/package.json')]
     same("a member's own file: inup goes by the root's", result, [0, '^1.0.0'])
   }
@@ -208,12 +202,13 @@ try {
   if (unknown.length > 0) throw new Error(`Unknown package manager: ${unknown.join(', ')}`)
 
   if (!process.env.TOOLS) {
-    const args = ['install', '--prefix', tools, '--ignore-scripts', '--no-audit', '--no-fund']
-    const npm = await run('npm', [...args, ...chosen.map((name) => VERSIONS[name])], root)
+    const packages = chosen.map((name) => VERSIONS[name]).join(' ')
+    const flags = '--ignore-scripts --no-audit --no-fund'
+    const npm = await run(`npm install --prefix "${tools}" ${flags} ${packages}`, root, process.env)
     if (npm.code !== 0) throw new Error(npm.stderr)
     // The one script that is needed: it puts Bun's program in its place.
-    const bun = join(tools, 'node_modules/bun/install.js')
-    if (chosen.includes('bun')) await run(process.execPath, [bun], dirname(bun), process.env)
+    const bun = join(tools, 'node_modules/bun')
+    if (chosen.includes('bun')) await run(`"${process.execPath}" install.js`, bun, process.env)
   }
 
   for (const { pm, log, failed } of await Promise.all(chosen.map(testManager))) {
