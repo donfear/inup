@@ -1,9 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PackageManager } from '../../../src/shared/types'
-import { findListingRoot, findPnpmWorkspace } from '../../../src/shared/workspace'
+import {
+  findListingRoot,
+  findPnpmWorkspace,
+  findWorkspaceRoot,
+} from '../../../src/shared/workspace'
 
 describe('workspace', () => {
   let root: string
@@ -123,6 +127,61 @@ describe('workspace', () => {
       root: join(root, 'w'),
       lists: false,
       unreadable: expect.objectContaining({ file, reason: 'it is not valid YAML' }),
+    })
+  })
+
+  describe('the workspace a project is installed with', () => {
+    const rootOf = (path: string, packageManagerOf: (dir: string) => PackageManager) => {
+      const found = findWorkspaceRoot(join(root, path), (dir) =>
+        packageManagerOf(dir.slice(root.length + 1))
+      )
+      return found?.slice(root.length + 1).replaceAll('\\', '/')
+    }
+
+    beforeEach(() => {
+      root = realpathSync.native(root)
+      write('w/pnpm-workspace.yaml', 'packages: [libs/*, both/*]')
+      write('w/package.json', { workspaces: ['packages/*', 'both/*'] })
+    })
+
+    it('goes by the file that the package manager at the root reads', () => {
+      expect(rootOf('w/libs/a', () => 'pnpm')).toBe('w')
+      expect(rootOf('w/packages/a', () => 'pnpm')).toBeUndefined()
+      expect(rootOf('w/libs/a', () => 'yarn')).toBeUndefined()
+      expect(rootOf('w/packages/a', () => 'yarn')).toBe('w')
+      expect(rootOf('w/both/a', () => 'bun')).toBe('w')
+      // The root itself: pnpm has it in its workspace, the others look for one above it.
+      expect(rootOf('w', () => 'pnpm')).toBe('w')
+      expect(rootOf('w', () => 'npm')).toBeUndefined()
+    })
+
+    it('is the nearer of two', () => {
+      write('w/both/site/package.json', { workspaces: ['apps/*'] })
+      write('w/both/site/pnpm-workspace.yaml', 'packages: [libs/*]')
+      const mixed = (dir: string) => (dir === 'w' ? 'npm' : 'pnpm')
+      expect(rootOf('w/both/site/libs/a', mixed)).toBe('w/both/site')
+      expect(rootOf('w/both/site', mixed)).toBe('w/both/site')
+
+      write('w/pnpm-workspace.yaml', 'packages: ["**"]')
+      rmSync(join(root, 'w', 'both', 'site', 'pnpm-workspace.yaml'))
+      const reversed = (dir: string) => (dir === 'w' ? 'pnpm' : 'yarn')
+      expect(rootOf('w/both/site/apps/a', reversed)).toBe('w/both/site')
+      expect(rootOf('w/both/site/libs/a', reversed)).toBe('w')
+    })
+
+    it('leaves a broken pnpm-workspace.yaml to pnpm, and to nobody else', () => {
+      write('w/pnpm-workspace.yaml', 'packages: [')
+      expect(rootOf('w/tools/x', () => 'pnpm')).toBe('w')
+      expect(rootOf('w/tools/x', () => 'npm')).toBeUndefined()
+    })
+
+    it('is found for a member that is a link, and for one that a link leads to', () => {
+      write('sources/b/package.json', {})
+      mkdirSync(join(root, 'w', 'libs', 'a'), { recursive: true })
+      symlinkSync(join(root, 'sources', 'b'), join(root, 'w', 'libs', 'b'), 'junction')
+      symlinkSync(join(root, 'w', 'libs', 'a'), join(root, 'shortcut'), 'junction')
+      expect(rootOf('w/libs/b', () => 'pnpm')).toBe('w')
+      expect(rootOf('shortcut', () => 'pnpm')).toBe('w')
     })
   })
 

@@ -2,8 +2,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import semver from 'semver'
 import { debugLog } from './debug-logger'
-import { findUp } from './fs/find-up'
 import { stripBom } from './fs/io'
+import type { InstallPlaces } from './install-places'
 import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 
 /** package name → the version selectors its patches are pinned to (`16.3.5`, `^2.0.0`). */
@@ -20,17 +20,19 @@ type PatchSelectors = Map<string, string[]>
  * Name-only keys (`next`) apply to every version and never block.
  */
 export class PnpmPatches {
-  /** Keyed by the directory asked about; workspace members share their root's entry. */
+  /** Keyed by the directory that pnpm installs: workspace members share their root's entry. */
   private readonly byDir = new Map<string, PatchSelectors>()
 
-  /** The version selectors `name`'s patches are pinned to, for the project owning `startDir`. */
+  constructor(private readonly places: InstallPlaces) {}
+
+  /** The version selectors `name`'s patches are pinned to, for the project in `startDir`. */
   pinsFor(startDir: string, name: string): string[] | undefined {
-    let selectors = this.byDir.get(startDir)
+    const { dir, packageManager } = this.places.of(startDir)
+    if (packageManager.name !== 'pnpm') return undefined
+    let selectors = this.byDir.get(dir)
     if (!selectors) {
-      const rootDir = findPatchRoot(startDir)
-      selectors = this.byDir.get(rootDir) ?? loadPatchSelectors(rootDir)
-      this.byDir.set(rootDir, selectors)
-      this.byDir.set(startDir, selectors)
+      selectors = loadPatchSelectors(dir)
+      this.byDir.set(dir, selectors)
     }
     return selectors.get(name)
   }
@@ -47,14 +49,6 @@ export function findBlockingPatch(
 ): string | null {
   if (!pins || pins.some((selector) => semver.satisfies(version, selector))) return null
   return `${name}@${pins[0]}`
-}
-
-/** The directory holding the nearest pnpm-workspace.yaml, else `startDir` itself. */
-function findPatchRoot(startDir: string): string {
-  return (
-    findUp(startDir, (dir) => (existsSync(join(dir, PNPM_WORKSPACE_FILE)) ? dir : undefined)) ??
-    startDir
-  )
 }
 
 /**

@@ -339,7 +339,7 @@ export async function runCli(options: CliOptions): Promise<void> {
     ...resolveReleaseAge(
       cliMinimumReleaseAge,
       projectConfig,
-      () => packageManager ?? PackageManagerDetector.detectQuietly(cwd) ?? 'npm',
+      () => PackageManagerDetector.resolve({ cwd, packageManager }, { quiet: true }).name,
       // Global installs answer to the user's own config, not to the directory inup runs in.
       options.global ? null : cwd
     ),

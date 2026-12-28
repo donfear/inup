@@ -2,14 +2,17 @@ import { existsSync } from 'node:fs'
 import { dirname, join, posix, relative, sep } from 'node:path'
 import { findUp } from './fs/find-up'
 import { readOptionalFile, type UnreadableFileError } from './fs/io'
+import { realFolder } from './fs/paths'
 import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 import type { PackageManager } from './types'
 
 /*
- * Whose workspace a project belongs to. This decides whose `.npmrc` counts, so it is as strict as the
- * package managers: a project that only lies in the folder of a workspace is none of its members, and
- * a member stays one when it is a repository of its own. Unlike `findWorkspaceRoot`, it needs no
- * lockfile.
+ * Whose workspace a project belongs to. This decides whose `.npmrc` counts and where the install runs,
+ * so it is as strict as the package managers: a project that only lies in the folder of a workspace is
+ * none of its members, and a member stays one when it is a repository of its own. Lockfiles don't
+ * matter.
+ *
+ * Whoever asks about many projects passes a `read` that remembers what it has read.
  */
 
 export interface PnpmWorkspace {
@@ -21,12 +24,12 @@ export interface PnpmWorkspace {
 }
 
 /** The workspace at or above the project in `dir` that pnpm sees: the nearest pnpm-workspace.yaml. */
-export function findPnpmWorkspace(dir: string): PnpmWorkspace | null {
+export function findPnpmWorkspace(dir: string, read = readOptionalFile): PnpmWorkspace | null {
   const found = findUp<PnpmWorkspace>(dir, (root) => {
     const file = join(root, PNPM_WORKSPACE_FILE)
     if (!existsSync(file)) return undefined
     try {
-      const yaml = readOptionalFile<{ packages?: unknown }>(file, 'YAML', loadYaml().parse)
+      const yaml = read<{ packages?: unknown }>(file, 'YAML', loadYaml().parse)
       return { root, lists: lists(yaml?.packages, root, dir, 'pnpm') }
     } catch (error) {
       return { root, lists: false, unreadable: error as UnreadableFileError }
@@ -45,12 +48,13 @@ export interface ListingRoot {
 /** The workspace of the project in `dir` for the package managers that read `workspaces`. */
 export function findListingRoot(
   dir: string,
-  packageManagerOf: (root: string) => PackageManager
+  packageManagerOf: (root: string) => PackageManager,
+  read = readOptionalFile
 ): ListingRoot {
   const unreadable: UnreadableFileError[] = []
   const root = findUp(dirname(dir), (folder) => {
     try {
-      const manifest = readOptionalFile<{ workspaces?: { packages?: unknown } }>(
+      const manifest = read<{ workspaces?: { packages?: unknown } }>(
         join(folder, 'package.json'),
         'JSON',
         JSON.parse
@@ -65,6 +69,29 @@ export function findListingRoot(
     }
   })
   return { root, unreadable }
+}
+
+/**
+ * The root of the workspace that the project in `dir` is installed with, whichever package manager
+ * that is: pnpm goes by pnpm-workspace.yaml, the others by `workspaces`. Of two, the nearer one.
+ */
+export function findWorkspaceRoot(
+  dir: string,
+  packageManagerOf: (root: string) => PackageManager,
+  read = readOptionalFile
+): string | undefined {
+  const roots: string[] = []
+  const pnpm = findPnpmWorkspace(dir, read)
+  // Of a file it can't read, only pnpm itself can say what is wrong. It does so at the root.
+  const isInside = pnpm && (pnpm.lists || pnpm.root === dir || pnpm.unreadable)
+  if (isInside && packageManagerOf(pnpm.root) === 'pnpm') roots.push(pnpm.root)
+  const { root } = findListingRoot(dir, packageManagerOf, read)
+  if (root && packageManagerOf(root) !== 'pnpm') roots.push(root)
+  if (roots.length > 0) return roots.sort((a, b) => b.length - a.length)[0]
+
+  // A member may be a link, and a project may be reached through one.
+  const real = realFolder(dir)
+  return real === dir ? undefined : findWorkspaceRoot(real, packageManagerOf, read)
 }
 
 /**

@@ -17,6 +17,8 @@ import {
   readPackageJson,
 } from '../../shared/fs'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
+import { InstallPlaces } from '../../shared/install-places'
+import { PackageManagerDetector } from '../../shared/package-manager'
 import { comparePackageNames } from '../../shared/package-names'
 import { isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
 import { PnpmPatches } from '../../shared/pnpm-patches'
@@ -112,7 +114,7 @@ export class PackageDetector {
   private readonly concurrency?: number
   private readonly networkProfile: NetworkProfile | null
   /** pnpm patches pinned to a version: read once per project, stamped on every declaration. */
-  private readonly patches = new PnpmPatches()
+  private readonly patches: PnpmPatches
   /** Latest control decision of the current run, for the slow-network hint. */
   private lastControlTick: ControlTick | null = null
 
@@ -121,6 +123,10 @@ export class PackageDetector {
     // Registry lookups for this run (fetches, the audit, changelogs, the native core download)
     // read the npm config of the scanned project, as its package manager would when run from there.
     useNpmConfigFrom(this.cwd, options?.packageManager)
+    const packageManager = PackageManagerDetector.resolve(options, { quiet: true })
+    this.patches = new PnpmPatches(
+      new InstallPlaces(packageManager, options?.packageManager !== undefined)
+    )
     this.excludePatterns = options?.excludePatterns || []
     this.configExclude = options?.configExclude
     this.scanDirs = options?.scanDirs || []

@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { parse as parseIni } from 'ini'
 import { readOptionalFile, type UnreadableFileError } from '../fs/io'
+import { realFolder } from '../fs/paths'
 import { PackageManagerDetector } from '../package-manager'
 import type { PackageManager } from '../types'
 import { findListingRoot, findPnpmWorkspace } from '../workspace'
@@ -178,15 +179,6 @@ function readMachineFiles(
 function readNpmrcAbove(dir: string): NpmrcSource[] {
   const parent = dirname(dir)
   return parent === dir ? [] : [readNpmrc(join(parent, '.npmrc')), ...readNpmrcAbove(parent)]
-}
-
-/** A folder as a program started there sees it: without links, in the case of the file system. */
-function realFolder(folder: string): string {
-  try {
-    return realpathSync.native(folder)
-  } catch {
-    return folder
-  }
 }
 
 /**

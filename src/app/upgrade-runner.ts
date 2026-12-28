@@ -47,7 +47,10 @@ export class UpgradeRunner {
       audit: options?.audit ?? true,
       onlyPackages: options?.onlyPackages,
     })
-    this.upgrader = new PackageUpgrader(this.packageManager, { global: options?.global })
+    this.upgrader = new PackageUpgrader(this.packageManager, {
+      global: options?.global,
+      forcedPackageManager: options?.packageManager,
+    })
     if (options?.verify) {
       this.verify = { command: options.verify, cwd: options.cwd ?? process.cwd() }
     }

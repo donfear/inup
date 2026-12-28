@@ -109,6 +109,17 @@ describe('PackageManagerDetector', () => {
       expect(result.name).toBe('bun')
     })
 
+    it('takes npm-shrinkwrap.json for npm, and two lockfiles of one package manager for no conflict', () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      writeFileSync(join(testDir, 'npm-shrinkwrap.json'), '{}')
+      expect(PackageManagerDetector.detect(testDir).name).toBe('npm')
+
+      writeFileSync(join(testDir, 'package-lock.json'), '{}')
+      expect(PackageManagerDetector.detect(testDir).name).toBe('npm')
+      expect(error).not.toHaveBeenCalled()
+      error.mockRestore()
+    })
+
     it('should prefer packageManager field over lock files', () => {
       writeFileSync(
         join(testDir, 'package.json'),
@@ -221,6 +232,31 @@ describe('PackageManagerDetector', () => {
         writeFileSync(join(member, 'bun.lock'), '')
 
         expect(PackageManagerDetector.detect(member).name).toBe('bun')
+      })
+
+      it('goes by the workspace, not by a lockfile left in the folder of its member', () => {
+        writeFileSync(join(testDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*')
+        writeFileSync(join(testDir, 'pnpm-lock.yaml'), '')
+        const member = makeMember(testDir)
+        writeFileSync(join(member, 'package-lock.json'), '{}')
+
+        expect(PackageManagerDetector.detect(member).name).toBe('pnpm')
+        // Whose folder it is was not the question here.
+        expect(PackageManagerDetector.detectQuietly(member)).toBe('npm')
+      })
+
+      it('takes pnpm-workspace.yaml for pnpm where there is no lockfile, and says nothing', () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        writeFileSync(join(testDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*')
+        const member = makeMember(testDir)
+
+        expect(PackageManagerDetector.detect(testDir).name).toBe('pnpm')
+        expect(PackageManagerDetector.detect(member).name).toBe('pnpm')
+        expect(error).not.toHaveBeenCalled()
+        error.mockRestore()
+
+        writeFileSync(join(testDir, 'yarn.lock'), '')
+        expect(PackageManagerDetector.detect(testDir).name).toBe('yarn')
       })
 
       it('reads the git root itself', () => {
@@ -368,59 +404,6 @@ describe('PackageManagerDetector', () => {
       declare('yarn@1.22.22')
       expect(major('yarn')).toBe(1)
       expect(major('pnpm')).toBeUndefined()
-    })
-  })
-
-  describe('findWorkspaceRoot()', () => {
-    it('should find workspace root with pnpm-workspace.yaml', () => {
-      writeFileSync(join(testDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*')
-      writeFileSync(join(testDir, 'package.json'), JSON.stringify({}))
-
-      const packagesDir = join(testDir, 'packages', 'pkg1')
-      mkdirSync(packagesDir, { recursive: true })
-      writeFileSync(join(packagesDir, 'package.json'), JSON.stringify({}))
-
-      const root = PackageManagerDetector.findWorkspaceRoot(packagesDir, 'pnpm')
-      expect(root).toBe(testDir)
-    })
-
-    it('should find workspace root with package.json workspaces array', () => {
-      writeFileSync(join(testDir, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }))
-
-      const packagesDir = join(testDir, 'packages', 'pkg1')
-      mkdirSync(packagesDir, { recursive: true })
-      writeFileSync(join(packagesDir, 'package.json'), JSON.stringify({}))
-
-      const root = PackageManagerDetector.findWorkspaceRoot(packagesDir, 'npm')
-      expect(root).toBe(testDir)
-    })
-
-    it('should find workspace root with package.json workspaces object (Yarn berry)', () => {
-      writeFileSync(
-        join(testDir, 'package.json'),
-        JSON.stringify({ workspaces: { packages: ['packages/*'] } })
-      )
-
-      const packagesDir = join(testDir, 'packages', 'pkg1')
-      mkdirSync(packagesDir, { recursive: true })
-      writeFileSync(join(packagesDir, 'package.json'), JSON.stringify({}))
-
-      const root = PackageManagerDetector.findWorkspaceRoot(packagesDir, 'yarn')
-      expect(root).toBe(testDir)
-    })
-
-    it('should return null when not in a workspace', () => {
-      writeFileSync(join(testDir, 'package.json'), JSON.stringify({}))
-
-      const root = PackageManagerDetector.findWorkspaceRoot(testDir, 'npm')
-      expect(root).toBeNull()
-    })
-
-    it('should handle empty workspaces array', () => {
-      writeFileSync(join(testDir, 'package.json'), JSON.stringify({ workspaces: [] }))
-
-      const root = PackageManagerDetector.findWorkspaceRoot(testDir, 'npm')
-      expect(root).toBeNull()
     })
   })
 })

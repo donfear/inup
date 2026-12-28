@@ -4,10 +4,17 @@ import { dirname, join } from 'node:path'
 import chalk from 'chalk'
 import { createSpinner } from 'nanospinner'
 import { executeCommand } from '../../shared/exec'
-import { findWorkspaceRoot, replaceDependencyVersions, writeFileAtomic } from '../../shared/fs'
+import { replaceDependencyVersions, writeFileAtomic } from '../../shared/fs'
 import { globalAddCommand } from '../../shared/global-packages'
+import { type InstallPlace, InstallPlaces } from '../../shared/install-places'
+import { lockFilesOf } from '../../shared/package-manager'
 import { writeCatalogUpdates } from '../../shared/pnpm-catalogs'
-import type { DependencyType, PackageManagerInfo, PackageUpgradeChoice } from '../../shared/types'
+import type {
+  DependencyType,
+  PackageManager,
+  PackageManagerInfo,
+  PackageUpgradeChoice,
+} from '../../shared/types'
 
 /** A choice known to target a pnpm catalog entry (its `catalog` is always set). */
 type CatalogUpgradeChoice = PackageUpgradeChoice & { catalog: string }
@@ -22,10 +29,13 @@ export interface PackageUpgraderOptions {
   quiet?: boolean
   /** `inup -g`: install the chosen versions globally instead of writing a package.json. */
   global?: boolean
+  /** The one given with `--package-manager`: it is used in every project, whatever its lockfile. */
+  forcedPackageManager?: PackageManager
 }
 
 export class PackageUpgrader {
   private packageManager: PackageManagerInfo
+  private places: InstallPlaces
   private quiet: boolean
   private global: boolean
   /** When quiet, send our own progress to stderr so stdout stays reserved for the JSON document. */
@@ -33,6 +43,7 @@ export class PackageUpgrader {
 
   constructor(packageManager: PackageManagerInfo, options?: PackageUpgraderOptions) {
     this.packageManager = packageManager
+    this.places = new InstallPlaces(packageManager, options?.forcedPackageManager !== undefined)
     this.quiet = options?.quiet ?? false
     this.global = options?.global ?? false
     this.log = this.quiet ? (msg) => console.error(msg) : (msg) => console.log(msg)
@@ -84,10 +95,17 @@ export class PackageUpgrader {
 
   /** Every file upgrading the choices can write: the manifests and each install's lockfile. */
   public filesWrittenBy(choices: PackageUpgradeChoice[]): string[] {
-    const lockfiles = this.findInstallDirs(choices).map((dir) =>
-      join(dir, this.packageManager.lockFile)
-    )
-    return [...new Set([...choices.map((choice) => choice.packageJsonPath), ...lockfiles])]
+    const manifests = choices.map((choice) => choice.packageJsonPath)
+    const lockfiles = manifests.filter(existsSync).flatMap((path) => {
+      const { dir, packageManager } = this.places.of(dirname(path))
+      // The one that a first install creates, and those that are there: in an older format, or, with
+      // pnpm's `sharedWorkspaceLockfile: false`, next to each member.
+      const present = [dir, dirname(path)]
+        .flatMap((folder) => lockFilesOf(packageManager.name).map((file) => join(folder, file)))
+        .filter(existsSync)
+      return [join(dir, packageManager.lockFile), ...present]
+    })
+    return [...new Set([...manifests, ...lockfiles.sort()])]
   }
 
   /** Install again after the files the choices wrote were put back. */
@@ -102,51 +120,60 @@ export class PackageUpgrader {
       (choice) => `${choice.name}@${choice.targetVersion.replace(/^[\^~]/, '')}`
     )
     const command = globalAddCommand(this.packageManager.name, specs)
-    const failure = this.installIn(dirname(choices[0].packageJsonPath), command)
+    const dir = dirname(choices[0].packageJsonPath)
+    const failure = this.installIn(dir, command, this.packageManager)
     if (failure) throw new Error(`The global install did not finish (${failure}).`)
     this.log(chalk.green(`\n✅ Successfully upgraded ${specs.length} global package(s)!`))
   }
 
   private async runInstall(choices: PackageUpgradeChoice[]): Promise<void> {
-    // We just rewrote package.json, so the install must be allowed to regenerate the lockfile.
-    // pnpm/yarn default to frozen/immutable installs under CI; writeInstallCommand opts out.
-    const installCommand =
-      this.packageManager.writeInstallCommand ?? this.packageManager.installCommand
-
     // Keep going after a failure so every other project still gets its lockfile updated, then
     // fail once, naming each directory that still needs an install.
-    const failures: string[] = []
-    for (const installDir of this.findInstallDirs(choices)) {
-      const failure = this.installIn(installDir, installCommand)
-      if (failure) failures.push(`  ${installDir} (${failure})`)
+    const failures = new Map<string, string[]>()
+    for (const place of this.findInstallPlaces(choices)) {
+      if (place.refusal) {
+        this.log(chalk.yellow(`\n⚠️  No install in ${place.dir}: ${place.refusal}.`))
+        continue
+      }
+      // We just rewrote package.json, so this is the command that may regenerate the lockfile:
+      // pnpm and Yarn default to frozen installs under CI.
+      const { command, cwd, packageManager } = place
+      const failure = this.installIn(cwd, command, packageManager)
+      if (!failure) continue
+      failures.set(command, [...(failures.get(command) ?? []), `  ${cwd} (${failure})`])
     }
 
-    if (failures.length > 0) {
+    if (failures.size > 0) {
+      const commands = Array.from(
+        failures,
+        ([command, dirs]) => `Run \`${command}\` in:\n${dirs.join('\n')}`
+      )
       throw new Error(
-        `Upgrades were written, but the install did not finish, so the lockfile is out of date. Run \`${installCommand}\` in:\n${failures.join('\n')}`
+        `Upgrades were written, but the install did not finish, so the lockfile is out of date. ${commands.join('\n')}`
       )
     }
   }
 
   /**
-   * One install per project the selection touched: the workspace root for workspace members,
-   * else the manifest's own directory. A selection can span independent projects (separate
-   * lockfiles, e.g. examples/ scanned from the repo root), and each needs its own install.
-   * Manifests skipped as missing are left out — nothing was written there. Sorted so the order
-   * doesn't depend on selection order.
+   * One install per project the selection touched. A selection can span independent projects
+   * (separate lockfiles, e.g. examples/ scanned from the repo root), and each needs its own
+   * install, with its own package manager. Manifests skipped as missing are left out — nothing was
+   * written there. Sorted so the order doesn't depend on selection order.
    */
-  private findInstallDirs(choices: PackageUpgradeChoice[]): string[] {
-    const installDirs = new Set<string>()
-    for (const manifestPath of new Set(choices.map((c) => c.packageJsonPath))) {
-      if (!existsSync(manifestPath)) continue
-      const manifestDir = dirname(manifestPath)
-      installDirs.add(findWorkspaceRoot(manifestDir, this.packageManager.name) ?? manifestDir)
-    }
-    return [...installDirs].sort()
+  private findInstallPlaces(choices: PackageUpgradeChoice[]): InstallPlace[] {
+    const manifests = choices.map((choice) => choice.packageJsonPath).filter(existsSync)
+    const places = new Map(
+      manifests.map((path) => this.places.of(dirname(path))).map((place) => [place.dir, place])
+    )
+    return [...places.keys()].sort().map((dir) => places.get(dir) as InstallPlace)
   }
 
   /** Run the install in one directory. Returns why it failed, or null when it succeeded. */
-  private installIn(installDir: string, installCommand: string): string | null {
+  private installIn(
+    installDir: string,
+    installCommand: string,
+    packageManager: PackageManagerInfo
+  ): string | null {
     this.log(chalk.cyan(`\n📦 Running ${installCommand} in ${installDir}...\n`))
 
     // In quiet mode, send the install child's stdout to *our* stderr (fd 2). The child uses
@@ -167,15 +194,16 @@ export class PackageUpgrader {
     // cmd.exe). npm and bun pass a lifecycle script's 127 through too, so only blame the package
     // manager once it can't print its version. Probing here, not up front, keeps that extra
     // spawn off every install that works.
-    if ((result.status === 127 || result.status === 9009) && !this.isInstalled(installDir)) {
-      return `${this.packageManager.displayName} is not installed`
+    const isUnknownCommand = result.status === 127 || result.status === 9009
+    if (isUnknownCommand && !this.isInstalled(packageManager, installDir)) {
+      return `${packageManager.displayName} is not installed`
     }
     return `${installCommand} exited with code ${result.status}`
   }
 
-  private isInstalled(cwd: string): boolean {
+  private isInstalled(packageManager: PackageManagerInfo, cwd: string): boolean {
     try {
-      executeCommand(`${this.packageManager.name} --version`, cwd)
+      executeCommand(`${packageManager.name} --version`, cwd)
       return true
     } catch {
       return false

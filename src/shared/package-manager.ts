@@ -1,14 +1,16 @@
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import chalk from 'chalk'
 import { findUp } from './fs/find-up'
 import { readOptionalText, readPackageJson } from './fs/io'
+import { PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 import type { PackageManager, PackageManagerInfo, UpgradeOptions } from './types'
+import { findWorkspaceRoot } from './workspace'
 
 /**
- * Lock files in detection priority order — the single table both `detect()` and each
- * manager's `lockFile` read from. A manager's first entry is its current format.
+ * Lock files in detection priority order — the single table `detect()`, each manager's `lockFile`
+ * and `lockFilesOf` read from. A manager's first entry is its current format.
  */
 const LOCK_FILES: ReadonlyArray<{ file: string; pm: PackageManager }> = [
   { file: 'pnpm-lock.yaml', pm: 'pnpm' },
@@ -17,11 +19,17 @@ const LOCK_FILES: ReadonlyArray<{ file: string; pm: PackageManager }> = [
   { file: 'bun.lockb', pm: 'bun' },
   { file: 'yarn.lock', pm: 'yarn' },
   { file: 'package-lock.json', pm: 'npm' },
+  { file: 'npm-shrinkwrap.json', pm: 'npm' },
 ]
 
 function primaryLockFile(pm: PackageManager): string {
   // Every manager has an entry above, so find() never misses.
   return (LOCK_FILES.find((entry) => entry.pm === pm) as { file: string }).file
+}
+
+/** Every name a lockfile of `pm` can have. */
+export function lockFilesOf(pm: PackageManager): string[] {
+  return LOCK_FILES.filter((entry) => entry.pm === pm).map(({ file }) => file)
 }
 
 const PACKAGE_MANAGERS: Record<PackageManager, PackageManagerInfo> = {
@@ -69,27 +77,37 @@ export const PACKAGE_MANAGER_NAMES = Object.keys(PACKAGE_MANAGERS) as PackageMan
 // biome-ignore lint/complexity/noStaticOnlyClass: intentional namespace-style API used throughout the codebase
 export class PackageManagerDetector {
   /**
-   * Detect package manager from packageManager field or lock files, in `cwd` or the
-   * nearest parent that has either — a workspace member has no lockfile of its own.
+   * The package manager of the project in `cwd`: that of the workspace that lists it, whatever
+   * lockfile was left in its own folder, else the nearest one named from `cwd` upward.
    */
-  static detect(cwd: string = process.cwd()): PackageManagerInfo {
-    const detected = PackageManagerDetector.find(cwd)
+  static detect(cwd: string = process.cwd(), { quiet = false } = {}): PackageManagerInfo {
+    const start = resolve(cwd)
+    const root = findWorkspaceRoot(
+      start,
+      (dir) => PackageManagerDetector.detectQuietly(dir) ?? 'npm'
+    )
+    const detected = PackageManagerDetector.find(root ?? start, { quiet })
     if (detected) {
       return detected
     }
 
     // Fallback to npm. Warn on stderr so it never corrupts --json output on stdout.
-    console.error(
-      chalk.yellow(
-        '⚠️  No package manager detected. Defaulting to npm. Consider adding a "packageManager" field to your package.json.'
+    if (!quiet) {
+      console.error(
+        chalk.yellow(
+          '⚠️  No package manager detected. Defaulting to npm. Consider adding a "packageManager" field to your package.json.'
+        )
       )
-    )
+    }
     return PACKAGE_MANAGERS.npm
   }
 
-  /** What `detect` finds, without its warnings and its fallback to npm: for reading config. */
-  static detectQuietly(cwd: string): PackageManager | undefined {
-    return PackageManagerDetector.find(cwd, { quiet: true })?.name
+  /**
+   * The package manager that `dir`, or the nearest parent with a hint, names: without warnings,
+   * without a fallback, and without asking whether a workspace lists the project.
+   */
+  static detectQuietly(dir: string): PackageManager | undefined {
+    return PackageManagerDetector.find(dir, { quiet: true })?.name
   }
 
   /** The version in `packageManager` of the package.json in `dir`, when that names `name`. */
@@ -132,6 +150,9 @@ export class PackageManagerDetector {
         PackageManagerDetector.detectFromPackageJson(dir) ??
         PackageManagerDetector.detectFromLockFiles(dir, quiet)
       if (found) return found
+      // 3. Without a lockfile, the file that only pnpm reads: npm would know neither the members
+      // nor the catalogs in it.
+      if (existsSync(join(dir, PNPM_WORKSPACE_FILE))) return PACKAGE_MANAGERS.pnpm
 
       // Never look above the repository root (`.git` is a file in worktrees and submodules).
       return existsSync(join(dir, '.git')) ? null : undefined
@@ -186,7 +207,7 @@ export class PackageManagerDetector {
     }
 
     // If multiple lock files, use most recently modified
-    if (existingLocks.length > 1) {
+    if (existingLocks.some(({ pm }) => pm !== existingLocks[0].pm)) {
       // stderr so it never corrupts --json output on stdout.
       if (!quiet) {
         console.error(
@@ -212,58 +233,12 @@ export class PackageManagerDetector {
    * The package manager for a run: the explicit override when given, else detected from `cwd`.
    * Shared by the interactive and headless runners so both resolve it identically.
    */
-  static resolve(options?: Pick<UpgradeOptions, 'cwd' | 'packageManager'>): PackageManagerInfo {
+  static resolve(
+    options?: Pick<UpgradeOptions, 'cwd' | 'packageManager'>,
+    { quiet = false } = {}
+  ): PackageManagerInfo {
     return options?.packageManager
       ? PackageManagerDetector.getInfo(options.packageManager)
-      : PackageManagerDetector.detect(options?.cwd || process.cwd())
-  }
-
-  /**
-   * Find workspace root for any package manager
-   */
-  static findWorkspaceRoot(
-    cwd: string = process.cwd(),
-    packageManager: PackageManager
-  ): string | null {
-    const pmInfo = PACKAGE_MANAGERS[packageManager]
-
-    const root = findUp(cwd, (dir) => {
-      // The filesystem root itself is never treated as a workspace root.
-      if (dirname(dir) === dir) return undefined
-      return PackageManagerDetector.isWorkspaceRoot(dir, pmInfo) ? dir : undefined
-    })
-    return root ?? null
-  }
-
-  private static isWorkspaceRoot(dir: string, pmInfo: PackageManagerInfo): boolean {
-    // Check for package manager-specific workspace file
-    if (pmInfo.workspaceFile) {
-      return existsSync(join(dir, pmInfo.workspaceFile))
-    }
-
-    // Check for package.json with workspaces field
-    const packageJsonPath = join(dir, 'package.json')
-    if (!existsSync(packageJsonPath)) return false
-    try {
-      const { workspaces } = readPackageJson(packageJsonPath)
-
-      // Check if workspaces field exists and is non-empty
-      if (workspaces) {
-        if (Array.isArray(workspaces) && workspaces.length > 0) {
-          return true
-        } else if (
-          typeof workspaces === 'object' &&
-          !Array.isArray(workspaces) &&
-          workspaces.packages &&
-          workspaces.packages.length > 0
-        ) {
-          // Yarn berry format: { packages: [...] }
-          return true
-        }
-      }
-    } catch {
-      // Invalid package.json, continue searching
-    }
-    return false
+      : PackageManagerDetector.detect(options?.cwd || process.cwd(), { quiet })
   }
 }

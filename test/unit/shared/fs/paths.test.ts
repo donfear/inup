@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { findPackageJson, findWorkspaceRoot } from '../../../../src/shared/fs/paths'
+import { findPackageJson, realFolder } from '../../../../src/shared/fs/paths'
 
 let tempDir: string
 
@@ -26,20 +26,17 @@ describe('findPackageJson', () => {
   })
 })
 
-describe('findWorkspaceRoot', () => {
-  it('finds the pnpm workspace root from a nested package', () => {
-    writeFileSync(join(tempDir, 'package.json'), '{"name":"root"}')
-    writeFileSync(join(tempDir, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n")
-    const nested = join(tempDir, 'packages', 'app')
-    mkdirSync(nested, { recursive: true })
-    writeFileSync(join(nested, 'package.json'), '{"name":"app"}')
+describe('realFolder', () => {
+  it('names the folder behind a link', () => {
+    mkdirSync(join(tempDir, 'real'))
+    symlinkSync(join(tempDir, 'real'), join(tempDir, 'link'), 'junction')
 
-    expect(findWorkspaceRoot(nested, 'pnpm')).toBe(tempDir)
+    const real = join(realpathSync.native(tempDir), 'real')
+    expect(realFolder(join(tempDir, 'link'))).toBe(real)
+    expect(realFolder(real)).toBe(real)
   })
 
-  it('returns null when no workspace marker exists', () => {
-    writeFileSync(join(tempDir, 'package.json'), '{"name":"standalone"}')
-
-    expect(findWorkspaceRoot(tempDir, 'pnpm')).toBeNull()
+  it('leaves a folder that is not there as it is', () => {
+    expect(realFolder(join(tempDir, 'gone'))).toBe(join(tempDir, 'gone'))
   })
 })

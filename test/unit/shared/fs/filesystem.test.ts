@@ -14,7 +14,6 @@ import {
   collectDependenciesAsync,
   findAllPackageJsonFilesAsync,
   findPackageJson,
-  findWorkspaceRoot,
   readPackageJson,
 } from '../../../../src/shared/fs'
 
@@ -427,28 +426,6 @@ describe('filesystem utils', () => {
       const result = await findAllPackageJsonFilesAsync(testDir, [], 5)
 
       expect(result.length).toBeLessThan(15)
-    })
-  })
-
-  describe('findWorkspaceRoot()', () => {
-    it('should find workspace root with pnpm', () => {
-      writeFileSync(join(testDir, 'package.json'), JSON.stringify({ name: 'root' }))
-      writeFileSync(join(testDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*')
-      writeFileSync(join(testDir, 'pnpm-lock.yaml'), '')
-
-      const pkgDir = join(testDir, 'packages', 'pkg-a')
-      mkdirSync(pkgDir, { recursive: true })
-      writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'pkg-a' }))
-
-      const result = findWorkspaceRoot(pkgDir, 'pnpm')
-      expect(result).toBe(testDir)
-    })
-
-    it('should return null when not in workspace', () => {
-      writeFileSync(join(testDir, 'package.json'), JSON.stringify({ name: 'test' }))
-
-      const result = findWorkspaceRoot(testDir, 'npm')
-      expect(result).toBeNull()
     })
   })
 

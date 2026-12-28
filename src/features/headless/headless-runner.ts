@@ -279,6 +279,7 @@ export class HeadlessRunner {
     const upgrader = new PackageUpgrader(packageManager, {
       quiet: json,
       global: this.options?.global,
+      forcedPackageManager: this.options?.packageManager,
     })
     const command = this.options?.verify
     if (!command) {

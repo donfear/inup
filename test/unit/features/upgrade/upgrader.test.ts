@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -940,6 +940,85 @@ catalogs:
       } finally {
         logSpy.mockRestore()
       }
+    })
+
+    describe('in projects with other package managers', () => {
+      let log: ReturnType<typeof vi.spyOn>
+      const ran = () =>
+        spawnSyncMock.mock.calls.map(([command, { cwd }]) => `${command} in ${basename(cwd)}`)
+
+      beforeEach(() => {
+        log = vi.spyOn(console, 'log').mockImplementation(() => {})
+      })
+      afterEach(() => log.mockRestore())
+
+      const project = (name: string, lockfile: string, content = '') => {
+        const manifest = writeFixture(join(testDir, name))
+        writeFileSync(join(testDir, name, lockfile), content)
+        return makeChoice(manifest)
+      }
+
+      it('uses that of each project, or the forced one for all', async () => {
+        const choices = [project('a', 'yarn.lock'), project('b', 'bun.lock')]
+        await new PackageUpgrader(makePackageManager()).upgradePackages(choices)
+        expect(ran()).toEqual(['yarn install --no-immutable in a', 'bun install in b'])
+
+        spawnSyncMock.mockClear()
+        await new PackageUpgrader(makePackageManager(), {
+          forcedPackageManager: 'npm',
+        }).upgradePackages(choices)
+        expect(ran()).toEqual(['npm --version in a', 'npm --version in b'])
+      })
+
+      it('names each command with its folders, and asks for the one that is missing', async () => {
+        const choices = [
+          project('a', 'yarn.lock'),
+          project('b', 'bun.lock'),
+          project('c', 'yarn.lock'),
+        ]
+        spawnSyncMock.mockReturnValue({ status: 127, signal: null })
+        execSyncMock.mockImplementation((command: string) => {
+          if (command === 'bun --version') throw new Error('bun: command not found')
+        })
+        const { message } = await new PackageUpgrader(makePackageManager())
+          .upgradePackages(choices)
+          .catch((e) => e)
+        const yarn = 'yarn install --no-immutable'
+        expect(message).toBe(
+          [
+            `Upgrades were written, but the install did not finish, so the lockfile is out of date. Run \`${yarn}\` in:`,
+            `  ${join(testDir, 'a')} (${yarn} exited with code 127)`,
+            `  ${join(testDir, 'c')} (${yarn} exited with code 127)`,
+            'Run `bun install` in:',
+            `  ${join(testDir, 'b')} (bun is not installed)`,
+          ].join('\n')
+        )
+      })
+
+      it('starts none where Yarn would refuse to, and says what to do', async () => {
+        const root = project('repo', 'yarn.lock', '__metadata:\n  version: 8\n')
+        const inside = makeChoice(writeFixture(join(testDir, 'repo', 'tools', 'x')))
+        await new PackageUpgrader(makePackageManager()).upgradePackages([root, inside])
+        expect(ran()).toEqual(['yarn install --no-immutable in repo'])
+        const lines = log.mock.calls.map(([line]: unknown[]) => String(line))
+        expect(lines.filter((line: string) => line.includes('No install in'))).toEqual([
+          expect.stringMatching(/tools.x: .*create an empty yarn\.lock in it\.$/),
+        ])
+      })
+
+      it('counts every lockfile that is there among the files it can write', () => {
+        writeFileSync(join(testDir, 'pnpm-workspace.yaml'), 'packages: [packages/*]')
+        const member = project(join('packages', 'a'), 'pnpm-lock.yaml')
+        const oldBun = project('b', 'bun.lockb')
+        expect(new PackageUpgrader(makePackageManager()).filesWrittenBy([member, oldBun])).toEqual([
+          member.packageJsonPath,
+          oldBun.packageJsonPath,
+          join(testDir, 'b', 'bun.lock'),
+          join(testDir, 'b', 'bun.lockb'),
+          join(testDir, 'packages', 'a', 'pnpm-lock.yaml'),
+          join(testDir, 'pnpm-lock.yaml'),
+        ])
+      })
     })
 
     it('names every file an upgrade can write: the manifests and each install root lockfile', () => {
