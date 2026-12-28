@@ -810,7 +810,7 @@ describe('CLI release-age cooldown flag', () => {
     it('uses it, with its exclusions next to the ones in the inup config', async () => {
       mocks.loadProjectConfig.mockReturnValue({ minimumReleaseAgeExclude: ['@myco/*'] })
       await runCli({ ...baseOptions, packageManager: 'pnpm' })
-      expect(mocks.readPackageManagerReleaseAge).toHaveBeenCalledWith('pnpm', '/repo')
+      expect(mocks.readPackageManagerReleaseAge).toHaveBeenCalledWith('pnpm', resolve('/repo'))
       expect(runnerOptions()).toMatchObject({
         minimumReleaseAge: 4320,
         minimumReleaseAgeExclude: ['webpack@5.102.1', '@myco/*'],
