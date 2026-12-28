@@ -925,7 +925,7 @@ export class PackageDetector {
       onEvent({
         type: 'warning',
         payload: {
-          message: `Warning: ${origin} refused access (${codes}) for ${packages} package(s) — check the auth token for this registry in your .npmrc`,
+          message: `Warning: ${origin} refused access (${codes}) for ${packages} package(s) — check the auth token for this registry in the config of your package manager`,
         },
       })
     }
