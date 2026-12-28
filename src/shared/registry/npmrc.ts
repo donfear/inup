@@ -30,6 +30,11 @@ export interface NpmrcSource {
   owner?: 'user' | 'project'
   /** Scopes that don't use the default registry of these files, even if none is named for them. */
   scopes?: Set<string>
+  /**
+   * Scopes that use the default registry, whatever else is named for them, and whether that may be the
+   * one of the environment. Else it is the one of the files.
+   */
+  scopesOnDefault?: Map<string, boolean>
   /** Why it can't be read. Nobody knows then what it says. */
   unreadable?: string
   /** A `@${SCOPE}:registry` is in here whose variable, this one, is not set. */

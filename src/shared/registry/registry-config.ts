@@ -151,6 +151,12 @@ function namedRegistry(sources: NpmrcSource[], scope: string | undefined): Regis
   for (const key of keys) {
     for (const source of sources) {
       if (source.unreadable) return { issue: unreadableIssue(source) }
+      const isScope = scope && key !== 'registry'
+      const isAnyDefault = isScope ? source.scopesOnDefault?.get(scope) : undefined
+      if (isAnyDefault !== undefined) {
+        const files = sources.filter(({ name }) => name !== ENVIRONMENT)
+        return namedRegistry(isAnyDefault ? sources : files, undefined)
+      }
       const setting = source.settings.get(key)
       if (setting) {
         const problem = setting.missing ? unsetVariable(setting.missing) : badAddress(setting.value)

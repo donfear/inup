@@ -4,9 +4,10 @@ import semver from 'semver'
 import { PackageManagerDetector } from '../package-manager'
 import type { PackageManager } from '../types'
 import { findListingRoot, findPnpmWorkspace } from '../workspace'
-import { readBunEnvironment, readProjectBunfig, readUserBunfig, xdgNpmrcFiles } from './bun-config'
+import { asOlderBun, bunUserFiles, readBunEnvironment, readBunfig } from './bun-config'
 import {
   foldersFrom,
+  homeFolders,
   type NpmConfigSources,
   type NpmrcSource,
   once,
@@ -55,8 +56,9 @@ const credentialsOf = (source: NpmrcSource): NpmrcSource => ({
  * so in every project below the root, listed or not, and some newer versions read only the root's there.
  * Yarn 1 knows no root: it reads the member's, then the user's, then those of all folders above.
  *
- * Yarn 2 and newer read no `.npmrc`, and pnpm 11 and newer no `npm_config_registry`. Both still count
- * where nothing else names a registry: the public one would learn the names otherwise.
+ * Yarn 2 and newer read no `.npmrc`, pnpm 11 and newer no `npm_config_registry`, and Bun not every
+ * `.npmrc` that npm does. They still count where nothing else names a registry: the public one would
+ * learn the names otherwise.
  */
 export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfigSources {
   const dir = realFolder(folder)
@@ -83,6 +85,8 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
   const npmrcIn = once(
     (place): NpmrcSource => ({ ...npmrc(join(place, '.npmrc')), owner: 'project' })
   )
+  const bunfig = once(readBunfig)
+  const bunfigIn = (place: string) => bunfig(join(place, 'bunfig.toml'))
   const own = npmrcIn(dir)
   const machine = readMachineFiles(npmrc, env, npmrcIn(root), dir, packageManager)
 
@@ -129,20 +133,24 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
       ]
     },
     bun: () => {
-      const variables = [readBunEnvironment(), env]
-      const user = readUserBunfig()
-      const xdg = xdgNpmrcFiles().map(readNpmrc)
-      const bunfigs = (top: string) => [readProjectBunfig(top), ...user]
-      const npmrcFiles = (top: string) => [npmrcIn(top), ...xdg, ...machine]
+      const bunEnv = readBunEnvironment()
+      const ofUser = (file: string): NpmrcSource => ({ ...npmrc(file), owner: 'user' })
+      const homes = homeFolders().map((home) => ofUser(join(home, '.npmrc')))
+      const groupsSince = (since: '1.4.4' | '1.4.0' | '0.0.0') => (top: string) => {
+        const user = bunUserFiles(since)
+        const isMoved = since === '1.4.4' && env.settings.has('userconfig')
+        const npmrcs = [npmrcIn(top), ...(isMoved ? [machine[0]] : user.npmrcs.map(ofUser))]
+        const written = [bunfigIn(top), ...user.bunfigs.map(bunfig)]
+        const bunfigs = since === '1.4.4' ? written : written.map(asOlderBun)
+        const files = since === '0.0.0' ? [...npmrcs, ...bunfigs] : [...bunfigs, ...npmrcs]
+        // A token in a variable is for the registry that Bun asks, not for one of these.
+        const passedOver = [{ ...bunEnv, credentials: [] }, env, npmrcIn(top), ...homes, ...machine]
+        return [[bunEnv, env, ...files], passedOver]
+      }
       return [
-        {
-          since: '1.4.0',
-          groups: (top) => [[...variables, ...bunfigs(top), ...npmrcFiles(top)]],
-        },
-        {
-          since: '0.0.0',
-          groups: (top) => [[...variables, ...npmrcFiles(top), ...bunfigs(top)]],
-        },
+        { since: '1.4.4', groups: groupsSince('1.4.4') },
+        { since: '1.4.0', groups: groupsSince('1.4.0') },
+        { since: '0.0.0', groups: groupsSince('0.0.0') },
       ]
     },
   }
@@ -169,7 +177,7 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
 
   for (const { file, reason } of packageManager === 'pnpm' ? [] : listing.unreadable) {
     const place = dirname(file)
-    const beside = [npmrcIn(place), ...(packageManager === 'bun' ? [readProjectBunfig(place)] : [])]
+    const beside = [npmrcIn(place), ...(packageManager === 'bun' ? [bunfigIn(place)] : [])]
     // The user's own file is read anyway, and never as the one of a project.
     const isUsed = (source: NpmrcSource) =>
       source.name !== machine[0].name && (source.settings.size > 0 || source.unreadable)

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { NPM_REGISTRY_URL } from '../config'
 import type { ExpandedText } from '../expand-variables'
@@ -31,6 +32,7 @@ const parseBunfig = (text: string): Record<string, unknown> | null =>
 function bunSource(name: string, install: Record<string, unknown>): NpmrcSource {
   const settings: NpmrcSource['settings'] = new Map()
   const credentials: Credential[] = []
+  const scopesOnDefault = new Map<string, boolean>()
   const add = (written: unknown, setting: string, scope?: string) => {
     const isTable = asTable(written) === written
     const entry = isTable ? asTable(written) : { url: written }
@@ -39,7 +41,8 @@ function bunSource(name: string, install: Record<string, unknown>): NpmrcSource 
     )
 
     const key = scope ? `${scope}:registry` : 'registry'
-    if (entry.url !== undefined) settings.set(key, expand(url))
+    if (scope && !url) scopesOnDefault.set(scope, !login.some(Boolean))
+    else if (entry.url !== undefined) settings.set(key, expand(url))
     const registry = (settings.get(key) ?? settings.get('registry'))?.value ?? NPM_REGISTRY_URL
     const [token, username, password] = login.map((credential) => {
       const { value, missing } = expand(credential)
@@ -55,7 +58,7 @@ function bunSource(name: string, install: Record<string, unknown>): NpmrcSource 
   for (const [written, entry] of Object.entries(scopes)) {
     add(entry, 'an entry of install.scopes', written.replace(/^@?/, '@'))
   }
-  return { name, settings, credentials }
+  return { name, settings, credentials, scopesOnDefault }
 }
 
 /** `BUN_CONFIG_REGISTRY`, and the token for the default registry, wherever that is named. */
@@ -69,24 +72,38 @@ export function readBunEnvironment(): NpmrcSource {
   }
 }
 
-/** The folder that Bun looks for files of the user in before it goes to their home folder. */
-const xdgFolder = (): string | undefined => {
-  const folder = process.env.XDG_CONFIG_HOME
-  return folder && isAbsolute(folder) ? folder : undefined
+export const readBunfig = (file: string): NpmrcSource =>
+  readSource(file, 'TOML', parseBunfig, bunSource)
+
+/** The same for Bun before 1.4.4. There, a scope without an address never uses the environment's. */
+export function asOlderBun(source: NpmrcSource): NpmrcSource {
+  const scopes = [...(source.scopesOnDefault?.keys() ?? [])]
+  return { ...source, scopesOnDefault: new Map(scopes.map((scope) => [scope, false])) }
 }
 
-const readBunfig = (file: string): NpmrcSource => readSource(file, 'TOML', parseBunfig, bunSource)
-
-export const readProjectBunfig = (root: string): NpmrcSource =>
-  readBunfig(join(root, 'bunfig.toml'))
-
-export function readUserBunfig(): NpmrcSource[] {
-  const xdg = xdgFolder()
-  return (xdg ? [xdg] : homeFolders()).map((folder) => readBunfig(join(folder, '.bunfig.toml')))
+/** The files of the user that Bun reads. */
+export interface BunUserFiles {
+  bunfigs: string[]
+  npmrcs: string[]
 }
 
-/** Bun also reads an `.npmrc` there. */
-export function xdgNpmrcFiles(): string[] {
-  const xdg = xdgFolder()
-  return xdg ? [join(xdg, '.npmrc')] : []
+/**
+ * `$XDG_CONFIG_HOME` is another place for the files of the user. Bun 1.4.4 and newer look there for
+ * the .bunfig.toml if it is a full path, and for the .npmrc if there is one. For older versions there
+ * is no .bunfig.toml in the home folder as soon as the variable is set, whatever is in it, and before
+ * 1.4 no .npmrc, either.
+ */
+export function bunUserFiles(since: '1.4.4' | '1.4.0' | '0.0.0'): BunUserFiles {
+  const { XDG_CONFIG_HOME: written } = process.env
+  const xdg = written && isAbsolute(written) ? [written] : []
+  const homes = homeFolders()
+  const inPlace = (folders: string[], name: string) => folders.map((folder) => join(folder, name))
+
+  const xdgOnly = since === '1.4.4' ? xdg.length > 0 : written !== undefined
+  const xdgNpmrcs = inPlace(xdg, '.npmrc')
+  const npmrcFromXdg = since === '0.0.0' ? xdgOnly : xdgNpmrcs.some((file) => existsSync(file))
+  return {
+    bunfigs: inPlace(xdgOnly ? xdg : homes, '.bunfig.toml'),
+    npmrcs: npmrcFromXdg ? xdgNpmrcs : inPlace(homes, '.npmrc'),
+  }
 }

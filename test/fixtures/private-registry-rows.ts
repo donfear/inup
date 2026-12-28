@@ -130,6 +130,9 @@ const yarnScope = (address: string) => ({ npmScopes: { acme: { npmRegistryServer
 const bunfig = (address: string, scope?: string) =>
   `[install]\nregistry = "${address}"\n${scope ? `[install.scopes]\nacme = "${scope}"\n` : ''}`
 const XDG = { XDG_CONFIG_HOME: '<root>/xdg' }
+/** A registry in a `.bunfig.toml` or `bunfig.toml`, and credentials for @acme without an address. */
+const BUN_SCOPE_TOKEN = `[install]\nregistry = "${COMPANY}"\nscopes.acme = { token = "made-up" }\n`
+
 /** A file with a setting of the wrong kind, at which the package manager stops, too. */
 const wrongKind = (
   packageManager: string,
@@ -1674,12 +1677,89 @@ export const ROWS: Record<string, Row[]> = {
       { [COMPANY]: BOTH },
       { env: XDG }
     ),
+    ...['bun@1.3.14', 'bun@1.4.0', BUN].map((version) =>
+      projectOf(
+        `an .npmrc in XDG_CONFIG_HOME, which replaces the one in their folder, too, in ${version}`,
+        version,
+        { 'xdg/.npmrc': `registry=${COMPANY}`, 'home/.npmrc': `@acme:registry=${PUBLIC}` },
+        { [COMPANY]: BOTH },
+        { env: XDG }
+      )
+    ),
     projectOf(
-      'an .npmrc in XDG_CONFIG_HOME',
-      BUN,
-      { 'xdg/.npmrc': `registry=${COMPANY}`, 'home/.npmrc': `registry=${OUTER}` },
+      'without one there, Bun before 1.4 passes over the .npmrc in the folder of the user',
+      'bun@1.3.14',
+      { 'app/bunfig.toml': bunfig(COMPANY), 'home/.npmrc': `registry=${PUBLIC}` },
       { [COMPANY]: BOTH },
       { env: XDG }
+    ),
+    ...['bun@1.4.0', BUN].map((version) =>
+      projectOf(
+        `newer versions read it, in ${version}`,
+        version,
+        { 'home/.npmrc': `registry=${COMPANY}` },
+        { [COMPANY]: BOTH },
+        { env: XDG }
+      )
+    ),
+    projectOf(
+      'XDG_CONFIG_HOME that is no full path counts as not set',
+      BUN,
+      {
+        'home/.bunfig.toml': bunfig(COMPANY),
+        'home/.npmrc': `@acme:registry=${OUTER}`,
+        'app/xdg/.bunfig.toml': bunfig(MEMBER, MEMBER),
+      },
+      { [OUTER]: ['@acme/secret'], [COMPANY]: ['tools'] },
+      { env: { XDG_CONFIG_HOME: 'xdg' } }
+    ),
+    projectOf(
+      'but Bun before 1.4.4 reads no .bunfig.toml then',
+      'bun@1.4.0',
+      {
+        'home/.bunfig.toml': bunfig(PUBLIC, PUBLIC),
+        'home/.npmrc': `registry=${COMPANY}`,
+        'app/xdg/.bunfig.toml': bunfig(MEMBER, MEMBER),
+      },
+      { [COMPANY]: BOTH },
+      { env: { XDG_CONFIG_HOME: 'xdg' } }
+    ),
+    projectOf(
+      'and Bun before 1.4 no .npmrc in the folder of the user, either',
+      'bun@1.3.14',
+      { 'app/bunfig.toml': bunfig(COMPANY), 'home/.npmrc': `registry=${PUBLIC}` },
+      { [COMPANY]: BOTH },
+      { env: { XDG_CONFIG_HOME: 'xdg' } }
+    ),
+    projectOf(
+      'npm_config_userconfig names the .npmrc of the user',
+      BUN,
+      { 'start/rc': `registry=${COMPANY}`, 'home/.npmrc': `@acme:registry=${PUBLIC}` },
+      { [COMPANY]: BOTH },
+      { env: { npm_config_userconfig: '<root>/start/rc' } }
+    ),
+    projectOf(
+      'but not for Bun before 1.4.4',
+      'bun@1.4.0',
+      { 'start/rc': `@acme:registry=${PUBLIC}`, 'home/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { env: { npm_config_userconfig: '<root>/start/rc' } }
+    ),
+    projectOf(
+      'the global npmrc, which Bun does not read, does not beat a bunfig.toml',
+      'bun@1.3.14',
+      {
+        'app/bunfig.toml': bunfig(COMPANY),
+        [`${NODE_PREFIX}/etc/npmrc`]: `registry=${PUBLIC}\n@acme:registry=${PUBLIC}`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'it counts where nothing else names a registry',
+      BUN,
+      { [`${NODE_PREFIX}/etc/npmrc`]: `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { unlikeTheTool: true }
     ),
     projectOf(
       'Bun 1.4 and newer put it before an .npmrc',
@@ -1713,6 +1793,124 @@ export const ROWS: Record<string, Row[]> = {
       { 'app/bunfig.toml': bunfig(OUTER, COMPANY) },
       { [COMPANY]: ['@acme/secret'], [ROOT]: ['tools'] },
       { env: { BUN_CONFIG_REGISTRY: ROOT, npm_config_registry: OUTER } }
+    ),
+    ...['bun@1.3.14', BUN].flatMap((version) =>
+      ['BUN_CONFIG_REGISTRY', 'npm_config_registry'].map((variable) =>
+        projectOf(
+          `a scope with only a token uses the default registry of the files, not ${variable}, in ${version}`,
+          version,
+          { 'app/bunfig.toml': BUN_SCOPE_TOKEN },
+          { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
+          { env: { [variable]: PUBLIC } }
+        )
+      )
+    ),
+    projectOf(
+      'the same with a token from a variable that is not set',
+      BUN,
+      { 'app/bunfig.toml': BUN_SCOPE_TOKEN.replace('made-up', '$NOT_SET') },
+      { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
+      { env: { BUN_CONFIG_REGISTRY: PUBLIC } }
+    ),
+    ...['""', '{}', '{ url = "", token = "" }'].map((entry) =>
+      projectOf(
+        `a scope with nothing uses the one of BUN_CONFIG_REGISTRY, too: ${entry}`,
+        BUN,
+        { 'app/bunfig.toml': bunfig(PUBLIC).concat(`[install.scopes]\nacme = ${entry}\n`) },
+        { [COMPANY]: BOTH },
+        { env: { BUN_CONFIG_REGISTRY: COMPANY } }
+      )
+    ),
+    projectOf(
+      'but not before 1.4.4',
+      'bun@1.4.3',
+      { 'app/bunfig.toml': bunfig(COMPANY).concat('[install.scopes]\nacme = {}\n') },
+      { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
+      { env: { BUN_CONFIG_REGISTRY: PUBLIC } }
+    ),
+    projectOf(
+      'a scope with an address from an empty variable: nobody is asked',
+      BUN,
+      { 'app/bunfig.toml': bunfig(COMPANY).concat('[install.scopes]\nacme = "$EMPTY"\n') },
+      { [COMPANY]: ['tools'] },
+      {
+        env: { EMPTY: '' },
+        toolStops: true,
+        warns: [
+          '@acme:registry in <root>/app/bunfig.toml is empty, so @acme packages are not looked up',
+        ],
+      }
+    ),
+    projectOf(
+      'a scope with only a token beats the registry that an .npmrc has for it',
+      BUN,
+      { 'app/bunfig.toml': BUN_SCOPE_TOKEN, 'home/.npmrc': `@acme:registry=${PUBLIC}` },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'before 1.4 it does not',
+      'bun@1.3.14',
+      { 'app/bunfig.toml': BUN_SCOPE_TOKEN, 'home/.npmrc': `@acme:registry=${OUTER}` },
+      { [OUTER]: ['@acme/secret'], [COMPANY]: ['tools'] }
+    ),
+    projectOf(
+      'it beats the one that the user has for it, too',
+      BUN,
+      { 'app/bunfig.toml': BUN_SCOPE_TOKEN, 'home/.bunfig.toml': bunfig(PUBLIC, PUBLIC) },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'where no file names a default registry, the others count',
+      BUN,
+      {
+        'app/bunfig.toml': '[install.scopes]\nacme = { token = "made-up" }\n',
+        'home/.npmrc': `@acme:registry=${COMPANY}`,
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
+      { env: { BUN_CONFIG_REGISTRY: OUTER }, unlikeTheTool: true }
+    ),
+    projectOf(
+      'a default registry that cannot be used is not used for such a scope, either',
+      BUN,
+      {
+        'app/bunfig.toml': '[install]\nregistry = "npm.company"\nscopes.acme = { token = "t" }\n',
+      },
+      { [PUBLIC]: ['tools'] },
+      {
+        env: { BUN_CONFIG_REGISTRY: PUBLIC },
+        warns: [`registry in <root>/app/bunfig.toml is not a web address, ${NO_DEFAULT}`],
+      }
+    ),
+    projectOf(
+      'a Bun of unknown version, where the files agree but for a login in the address',
+      'bun',
+      {
+        'app/bunfig.toml': bunfig(COMPANY.replace('//', '//user:made-up@')),
+        'app/.npmrc': `registry=${COMPANY}`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'a file with a BOM',
+      BUN,
+      { 'app/bunfig.toml': `\uFEFF# registries\n${bunfig(COMPANY)}` },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      '[[install]], which Bun passes over',
+      BUN,
+      {
+        'app/bunfig.toml': `[[install]]\nregistry = "${OUTER}"\n[[a]]\n[[a]]\n[a.b]\nc = 1\n`,
+        'app/.npmrc': `registry=${COMPANY}`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'a file with a mistake that names no registry',
+      BUN,
+      { 'app/bunfig.toml': '[test]\npreload =\n', 'app/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { unlikeTheTool: true }
     ),
     member(
       'in a member, the file of the root counts',
