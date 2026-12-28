@@ -10,11 +10,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - The picker no longer crashes, losing your selection, when the details, help, theme or timings box is open in a terminal narrower than about 60 columns, or gets resized to that.
-- Boxes in the picker fit small windows: long lines wrap or are cut inside the border, and what doesn't fit scrolls. Before, the right border broke, the top of the screen scrolled away, and part of the package details or theme list couldn't be reached.
+- Boxes in the picker fit small windows: long lines wrap or are cut inside the border, and a box that is too tall scrolls. Before, the right border broke, the top of the screen scrolled away, and the end of the theme list couldn't be reached.
 - The picker draws each update at once. Closing the timings box (`!`) could leave a garbled header, boxes had patches in the wrong background color, and the last column of the list could go missing in xterm and Terminal.app.
 - Emoji in descriptions and release notes no longer push the border out or scroll the screen in terminals that show them wider, such as the one in VS Code.
 - In a narrow terminal the picker's status line gives up its key hint before the number of selected packages, failed lookups or the audit result.
 - Text from security advisories can't send escape codes to your terminal, and package text can't switch the direction in which a line is shown.
+- A registry that stops in the middle of an answer no longer leaves inup loading forever. After 30 seconds without a byte the package is asked for again, and the security audit gives up after 10 seconds without an answer, or 30 when an answer has begun.
+- A registry that asks to be left alone for an hour no longer keeps inup waiting that long. It waits for up to two minutes; when the registry asks for more, the package is reported as failed at once.
 
 ## [1.9.1] - 2026-11-14
 
