@@ -25,7 +25,7 @@ const PUBLIC = 'https://registry.npmjs.org/'
 const WINDOWS = process.platform === 'win32'
 // Windows has no such permissions, and root may read everything.
 const CAN_LOCK = !WINDOWS && process.getuid?.() !== 0
-const NODE_PREFIX = WINDOWS ? 'node/bin' : 'node'
+export const NODE_PREFIX = WINDOWS ? 'node/bin' : 'node'
 
 export const BOTH = ['@acme/secret', 'tools']
 export const APP = { name: 'app', dependencies: { '@acme/secret': '^1.0.0', tools: '^1.0.0' } }
@@ -1725,8 +1725,8 @@ export const ROWS: Record<string, Row[]> = {
       projectOf(
         `newer versions read it, in ${version}`,
         version,
-        { 'home/.npmrc': `registry=${COMPANY}` },
-        { [COMPANY]: BOTH },
+        { 'app/bunfig.toml': bunfig(OUTER), 'home/.npmrc': `@acme:registry=${COMPANY}` },
+        { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
         { env: XDG }
       )
     ),
@@ -1790,6 +1790,13 @@ export const ROWS: Record<string, Row[]> = {
       { unlikeTheTool: true }
     ),
     projectOf(
+      'so does the .npmrc in the folder of the user that npm_config_userconfig replaces',
+      BUN,
+      { 'start/rc': '', 'home/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { env: { npm_config_userconfig: '<root>/start/rc' }, unlikeTheTool: true }
+    ),
+    projectOf(
       'Bun 1.4 and newer put it before an .npmrc',
       'bun@1.4.0',
       {
@@ -1833,12 +1840,14 @@ export const ROWS: Record<string, Row[]> = {
         )
       )
     ),
-    projectOf(
-      'the same with a token from a variable that is not set',
-      BUN,
-      { 'app/bunfig.toml': BUN_SCOPE_TOKEN.replace('made-up', '$NOT_SET') },
-      { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
-      { env: { BUN_CONFIG_REGISTRY: PUBLIC } }
+    ...['token = "$NOT_SET"', 'username = "made-up"', 'password = "made-up"'].map((login) =>
+      projectOf(
+        `the same with ${login}`,
+        BUN,
+        { 'app/bunfig.toml': bunfig(COMPANY).concat(`scopes.acme = { ${login} }\n`) },
+        { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
+        { env: { BUN_CONFIG_REGISTRY: PUBLIC } }
+      )
     ),
     ...['""', '{}', '{ url = "", token = "" }'].map((entry) =>
       projectOf(
@@ -1888,14 +1897,21 @@ export const ROWS: Record<string, Row[]> = {
       { [COMPANY]: BOTH }
     ),
     projectOf(
-      'where no file names a default registry, the others count',
+      'where no file names a default registry, the one for the scope in an .npmrc counts',
       BUN,
       {
         'app/bunfig.toml': '[install.scopes]\nacme = { token = "made-up" }\n',
-        'home/.npmrc': `@acme:registry=${COMPANY}`,
+        'app/.npmrc': `@acme:registry=${COMPANY}`,
       },
       { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
       { env: { BUN_CONFIG_REGISTRY: OUTER }, unlikeTheTool: true }
+    ),
+    projectOf(
+      'or else the one of a variable',
+      BUN,
+      { 'app/bunfig.toml': '[install.scopes]\nacme = { token = "made-up" }\n' },
+      { [COMPANY]: BOTH },
+      { env: { BUN_CONFIG_REGISTRY: COMPANY }, unlikeTheTool: true }
     ),
     projectOf(
       'a default registry that cannot be used is not used for such a scope, either',
