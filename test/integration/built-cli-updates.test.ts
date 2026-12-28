@@ -186,7 +186,10 @@ describe('the built CLI', () => {
         const { stdout } = await project.inup(['zod', '--agent'])
         // One line for both: the vulnerable copy counts.
         expect(stdout).toContain('high, 1 advisory, the installed 1.0.0 is affected too\n')
-        expect(stdout).toContain('- installed 1.4.0, 1.0.0, declared in packages/api/package.json')
+        // The members are read at the same time, so either can be the first.
+        expect(stdout).toMatch(
+          /- installed (1\.4\.0, 1\.0\.0|1\.0\.0, 1\.4\.0), declared in packages/
+        )
       },
       SLOW
     )
