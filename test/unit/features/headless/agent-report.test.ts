@@ -293,6 +293,18 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       expect(section(report, 'Compatible updates')?.[0]).toBe(
         '- early ~0.0.3 → 0.0.9: the range allows 0.0.9, but every 0.0.x release may break something'
       )
+      const inFile = (currentVersion: string, packageJsonPath: string) =>
+        pkg('early', {
+          currentVersion,
+          packageJsonPath,
+          rangeVersion: '0.0.9',
+          latestVersion: '0.0.9',
+        })
+      const both = render([
+        inFile('0.0.9-rc.1', '/repo/package.json'),
+        inFile('~0.0.3', '/repo/a/package.json'),
+      ])
+      expect(both).toContain('- early 0.0.9-rc.1, ~0.0.3 → 0.0.9: the range allows 0.0.9, but')
     })
   })
 

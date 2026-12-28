@@ -178,7 +178,7 @@ function describe(row: Row, detailed: boolean): string[] {
     const but = safe ? `, but the installed ${[...row.installed].join(', ')} is not affected` : ''
     facts.push(vulnerabilityFact(advisories, detailed) + but)
   }
-  if (compatible && isBreakingUpgrade([...row.declared][0], compatible)) {
+  if (compatible && [...row.declared].some((one) => isBreakingUpgrade(one, compatible))) {
     facts.push(`the range allows ${compatible}, but every 0.0.x release may break something`)
   }
   if (entry.majorIgnored) facts.push(`${entry.latest} is held back by ignoreMajor in the config`)
