@@ -1,6 +1,7 @@
 import { countHeldPackages, packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
 import type { CooldownHold, PackageInfo } from '../../shared/types'
+import { isBreakingUpgrade } from '../../shared/versions'
 import type { HeadlessVulnerability } from '../audit'
 import type { ReleaseHistory } from '../changelog'
 import type { UnreadableManifest } from '../upgrade'
@@ -144,7 +145,10 @@ export function renderPlainReport(
   }
 
   const lines = outdated.map((pkg) => {
-    const major = pkg.hasMajorUpdate ? ' (major)' : ''
+    const beyond = isBreakingUpgrade(pkg.currentVersion, pkg.latestVersion)
+      ? ' (major)'
+      : ' (outside its range)'
+    const major = pkg.hasMajorUpdate ? beyond : ''
     const deprecated = pkg.deprecated ? '  [deprecated]' : ''
     // With ignoreMajor in effect the actionable target is the in-range bump,
     // so the arrow points there instead of at the suppressed major.

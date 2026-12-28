@@ -999,6 +999,32 @@ describe('UpgradeRunner terminal handoff', () => {
     }
   })
 
+  it('counts an upgrade as major when it is breaking, not when its range is left behind', async () => {
+    const choice = (from: string, to: string, upgradeType = 'latest') => ({
+      name: 'next',
+      packageJsonPath: '/repo/package.json',
+      dependencyType: 'dependencies',
+      upgradeType,
+      targetVersion: to,
+      currentVersionSpecifier: from,
+    })
+    mocks.selectPackagesToUpgradeProgressive.mockResolvedValue([
+      choice('~1.2.0', '~1.9.0'),
+      choice('0.2.0', '0.3.0'),
+      choice('^1.0.0', '^1.1.0', 'range'),
+    ])
+    mocks.confirmUpgrade.mockResolvedValue(true)
+    mocks.upgradePackages.mockResolvedValue(undefined)
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    await new UpgradeRunner({ cwd: '/repo' }).run()
+    const logged = logSpy.mock.calls.flat().join('\n')
+    logSpy.mockRestore()
+
+    expect(logged).toContain('2 minor/patch upgrade(s)')
+    expect(logged).toContain('1 major upgrade(s)')
+  })
+
   it('summarizes major-only upgrades in the confirmation banner', async () => {
     mocks.selectPackagesToUpgradeProgressive.mockResolvedValue([
       {

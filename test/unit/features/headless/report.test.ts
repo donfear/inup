@@ -104,6 +104,19 @@ describe('renderPlainReport', () => {
     expect(text).not.toContain('(major)')
   })
 
+  it('calls an update major only when it is breaking', () => {
+    const marked = (currentVersion: string, latestVersion: string) =>
+      renderPlainReport([makePackageInfo({ currentVersion, latestVersion })], new Map()).split(
+        '\n'
+      )[0]
+
+    expect(marked('~1.2.0', '1.9.0')).toBe(
+      'test-pkg  ~1.2.0 → 1.9.0  [dependencies] (outside its range)'
+    )
+    expect(marked('~1.2.0', '2.0.0')).toContain('(major)')
+    expect(marked('0.2.0', '0.3.0')).toContain('(major)')
+  })
+
   it('points the arrow at the in-range target for ignoreMajor-suppressed entries', () => {
     const pkg = makePackageInfo({
       hasMajorUpdate: false,

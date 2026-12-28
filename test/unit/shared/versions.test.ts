@@ -7,6 +7,7 @@ import {
   findRangeTargetVersion,
   highestOverallVersion,
   isBreakingUpdate,
+  isBreakingUpgrade,
   isSimpleVersionSpecifier,
   parseCurrentVersion,
   parseVersions,
@@ -603,6 +604,21 @@ describe('version utils', () => {
       ['0.2.0-beta.1', '0.3.0-alpha.1', true],
     ] as const)('%s → %s: %s', (installed, version, expected) => {
       expect(isBreakingUpdate(semver.parse(installed) as semver.SemVer, version)).toBe(expected)
+    })
+  })
+
+  describe('isBreakingUpgrade()', () => {
+    it.each([
+      ['~1.2.3', '1.9.0', false],
+      ['~1.2.3', '~2.0.0', true],
+      ['0.2.3', '0.2.9', false],
+      ['0.2.3', '0.3.0', true],
+      ['~0.0.3', '0.0.5', true],
+      ['^1.0.0-beta.2', '^1.0.0-rc.1', false],
+      ['*', '2.0.0', false],
+      ['1.0.0', 'unknown', false],
+    ] as const)('%s → %s: %s', (from, to, expected) => {
+      expect(isBreakingUpgrade(from, to)).toBe(expected)
     })
   })
 

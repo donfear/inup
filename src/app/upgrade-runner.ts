@@ -22,6 +22,7 @@ import type {
   PackageUpgradeChoice,
   UpgradeOptions,
 } from '../shared/types'
+import { isBreakingUpgrade } from '../shared/versions'
 import { InteractiveUI } from './interactive-ui'
 
 /**
@@ -304,8 +305,10 @@ export class UpgradeRunner {
       `${chalk.cyan(packageJsonPaths.size.toString())} package.json file(s) will be modified`
     )
 
-    const rangeUpgrades = selectedChoices.filter((c) => c.upgradeType === 'range').length
-    const majorUpgrades = selectedChoices.filter((c) => c.upgradeType === 'latest').length
+    const majorUpgrades = selectedChoices.filter((c) =>
+      isBreakingUpgrade(c.currentVersionSpecifier, c.targetVersion)
+    ).length
+    const rangeUpgrades = selectedChoices.length - majorUpgrades
 
     if (rangeUpgrades > 0) {
       console.log(`  ${chalk.yellow('●')} ${rangeUpgrades} minor/patch upgrade(s)`)

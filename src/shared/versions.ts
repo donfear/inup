@@ -247,6 +247,16 @@ export function isBreakingUpdate(installed: semver.SemVer, version: string): boo
   return semver.gte(version, nextBreakingVersion(installed))
 }
 
+/**
+ * `isBreakingUpdate` for two specifiers as a manifest has them. Leaving the declared range is not
+ * enough: `~1.2.3` → 1.9.0 breaks nothing.
+ */
+export function isBreakingUpgrade(from: string, to: string): boolean {
+  const installed = parseCurrentVersion(from)
+  const target = parseCurrentVersion(to)
+  return installed !== null && target !== null && isBreakingUpdate(installed, target.version)
+}
+
 /** The first version outside `installed`'s own major.minor line, which is as far as `~` goes. */
 function nextMinorVersion({ major, minor }: semver.SemVer): string {
   return `${major}.${minor + 1}.0-0`
