@@ -1025,7 +1025,7 @@ catalogs:
         expect(ran()).toEqual([`npm --version in ${basename(testDir)}`])
         const names = ['b', 'c', 'd', 'e', 'f'].map((name) => `templates/${name}`).join(', ')
         expect(said().map((line) => stripVTControlCharacters(String(line)).trim())).toEqual([
-          `ℹ️  Not installed: 6 projects without a lockfile that no workspace lists (${names} and 1 more)`,
+          `ℹ️  Not installed: 6 projects that were never installed before (${names} and 1 more)`,
         ])
         expect(readFileSync(templates[0].packageJsonPath, 'utf-8')).toContain('^4.17.21')
 
@@ -1035,6 +1035,36 @@ catalogs:
         await upgrader.upgradePackages([templates[5]])
         expect(ran()).toHaveLength(2)
         expect(said()).toHaveLength(1)
+      })
+
+      it('starts npm in a member of a workspace that is a member itself', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        const inner = join(testDir, 'packages', 'inner')
+        const members = ['b', 'a'].map((name) => makeChoice(writeFixture(join(inner, 'lib', name))))
+        writeFileSync(join(inner, 'package.json'), '{"workspaces":["lib/*"]}')
+        writeFileSync(join(inner, 'package-lock.json'), '{}')
+        const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir })
+        spawnSyncMock.mockReturnValue({ status: 1, signal: null })
+
+        // In packages/inner, npm installs the workspace above it.
+        expect(upgrader.filesWrittenBy(members)).toContain(join(inner, 'package-lock.json'))
+        const { message } = await upgrader.upgradePackages(members).catch((e) => e)
+        expect(ran()).toEqual(['npm install in b'])
+        expect(message).toContain(`${join(inner, 'lib', 'b')} (npm install exited`)
+      })
+
+      it('names the projects and not their workspace when that was never installed', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        const inner = makeChoice(writeFixture(join(testDir, 'packages', 'inner')))
+        const member = makeChoice(writeFixture(join(testDir, 'packages', 'inner', 'lib', 'a')))
+        const manifest = JSON.parse(readFileSync(inner.packageJsonPath, 'utf-8'))
+        writeFileSync(inner.packageJsonPath, JSON.stringify({ ...manifest, workspaces: ['lib/*'] }))
+        const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir })
+        await upgrader.upgradePackages([member, inner])
+        expect(ran()).toEqual([`npm --version in ${basename(testDir)}`])
+        expect(log.mock.calls.join('\n')).toContain(
+          'Not installed: 1 project that was never installed before (packages/inner/lib/a)'
+        )
       })
 
       it('says it on stderr in quiet mode, also when an install fails', async () => {
@@ -1049,7 +1079,7 @@ catalogs:
           expect(message).toContain('the install did not finish')
           expect(message).not.toContain('template')
           expect(error.mock.calls.join('\n')).toContain(
-            'Not installed: 1 project without a lockfile that no workspace lists (template)'
+            'Not installed: 1 project that was never installed before (template)'
           )
           expect(log).not.toHaveBeenCalled()
         } finally {

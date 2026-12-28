@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -21,9 +29,11 @@ interface Row {
   name: string
   /** Beside a package.json for each project that is asked about. */
   files: Record<string, string | object>
+  /** Path to target. Both are paths in the root. */
+  links?: Record<string, string>
   /**
    * Project to `<command> in <folder>`, with `, started in <folder>` when that is another one, or to
-   * why nothing is installed.
+   * why nothing is installed. Several places are joined with ` + `.
    */
   installs: Record<string, string>
   /** The folder inup is started in, when that is not the root. */
@@ -106,6 +116,21 @@ const ROWS: Row[] = [
     },
   },
   {
+    name: 'an excluded folder with Yarn 1 at the root, and in the folder too when it has a lockfile',
+    files: {
+      'package.json': members('packages/*', '!packages/old', '!packages/new'),
+      'yarn.lock': YARN_1,
+      'packages/a/yarn.lock': YARN_1,
+      'packages/old/yarn.lock': YARN_1,
+    },
+    installs: {
+      // Only started in an excluded folder does Yarn 1 care for the exclusion.
+      'packages/old': `${YARN} in packages/old + ${YARN} in .`,
+      'packages/new': `${YARN} in .`,
+      'packages/a': `${YARN} in .`,
+    },
+  },
+  {
     name: 'a pnpm project in the folder of a pnpm workspace that does not list it',
     files: {
       'pnpm-workspace.yaml': yaml('packages/*'),
@@ -170,7 +195,7 @@ const ROWS: Row[] = [
     },
   },
   {
-    name: 'a project that two workspaces list at the nearer one',
+    name: 'a project that several workspaces list wherever it is in a lockfile',
     files: {
       'pnpm-workspace.yaml': yaml('**'),
       'pnpm-lock.yaml': '',
@@ -180,13 +205,16 @@ const ROWS: Row[] = [
       'npm/package.json': members('**'),
       'npm/package-lock.json': '{}',
       'npm/inner/pnpm-workspace.yaml': yaml('p/*'),
+      'npm/inner/pnpm-lock.yaml': '',
+      'npm/fresh/pnpm-workspace.yaml': yaml('p/*'),
     },
     installs: {
-      'site/apps/a': `${YARN} in site`,
+      'site/apps/a': `${YARN} in site + ${PNPM} in .`,
       // Without a lockfile it is pnpm's, which doesn't read that list.
       'lib/apps/a': `${PNPM} in .`,
-      'npm/inner/p/a': `${PNPM} in npm/inner`,
-      'npm/inner/q/a': `${NPM} in npm`,
+      'npm/inner/p/a': `${PNPM} in npm/inner + ${NPM} in npm + ${PNPM} in .`,
+      'npm/inner/q/a': `${NPM} in npm + ${PNPM} in .`,
+      'npm/fresh/p/a': `${NPM} in npm + ${PNPM} in .`,
     },
   },
   {
@@ -200,12 +228,16 @@ const ROWS: Row[] = [
         ])
       ),
       'npm/package-lock.json': '{}',
+      'npm/packages/x/package-lock.json': '{}',
       'bun/bun.lock': '',
+      'bun/packages/x/bun.lock': '',
       'yarn1/yarn.lock': YARN_1,
+      'yarn1/packages/x/yarn.lock': YARN_1,
       'yarn4/yarn.lock': YARN_4,
       'pnpm/pnpm-workspace.yaml': yaml('packages/*'),
-      'pnpm/packages/x/pnpm-workspace.yaml': yaml('inner/*'),
       'pnpm/pnpm-lock.yaml': '',
+      'pnpm/packages/x/pnpm-workspace.yaml': yaml('inner/*'),
+      'pnpm/packages/x/pnpm-lock.yaml': '',
     },
     installs: {
       // Started in packages/x, npm and Bun would install the outer workspace without y.
@@ -216,7 +248,238 @@ const ROWS: Row[] = [
       'yarn4/packages/x/inner/y': `${YARN} in yarn4`,
       'yarn4/packages/x/inner/y/deep/z': `${YARN} in yarn4`,
       'pnpm/packages/x/inner/y': `${PNPM} in pnpm/packages/x`,
-      'pnpm/packages/x': `${PNPM} in pnpm/packages/x`,
+      'pnpm/packages/x': `${PNPM} in pnpm/packages/x + ${PNPM} in pnpm`,
+    },
+  },
+  {
+    name: 'nothing for the members of a member that was never installed by itself',
+    files: {
+      ...Object.fromEntries(
+        ['npm', 'bun', 'yarn1'].flatMap((root) => [
+          [`${root}/package.json`, members('packages/*')],
+          [`${root}/packages/x/package.json`, members('inner/*')],
+          // The install of the outer workspace leaves that, too.
+          [`${root}/packages/x/node_modules/left/package.json`, {}],
+        ])
+      ),
+      'npm/package-lock.json': '{}',
+      'bun/bun.lock': '',
+      'yarn1/yarn.lock': YARN_1,
+      'pnpm/pnpm-workspace.yaml': yaml('packages/*'),
+      'pnpm/pnpm-lock.yaml': '',
+      'pnpm/packages/x/pnpm-workspace.yaml': yaml('inner/*'),
+      'pnpm/packages/x/node_modules/.modules.yaml': '',
+      'deep/package.json': members('packages/**'),
+      'deep/package-lock.json': '{}',
+      'deep/packages/x/package.json': members('inner/*'),
+    },
+    installs: {
+      'npm/packages/x/inner/y': NEVER,
+      'npm/packages/x': `${NPM} in npm`,
+      'bun/packages/x/inner/y': NEVER,
+      'bun/packages/x': `${BUN} in bun`,
+      'yarn1/packages/x/inner/y': NEVER,
+      'yarn1/packages/x': `${YARN} in yarn1`,
+      'pnpm/packages/x/inner/y': NEVER,
+      'pnpm/packages/x': `${PNPM} in pnpm`,
+      // Unless the outer workspace lists them, too.
+      'deep/packages/x/inner/y': `${NPM} in deep`,
+    },
+  },
+  {
+    name: 'the members of a member that inup is started in',
+    files: {
+      'package.json': members('packages/*'),
+      'package-lock.json': '{}',
+      'packages/x/package.json': members('inner/*'),
+    },
+    installs: {
+      'packages/x/inner/y': `${NPM} in packages/x, started in packages/x/inner/y`,
+      'packages/x': `${NPM} in .`,
+    },
+    start: 'packages/x',
+  },
+  {
+    name: 'a member that is a link, with each package manager',
+    files: {
+      ...Object.fromEntries(
+        ['npm', 'bun', 'yarn1', 'yarn4'].map((root) => [
+          `${root}/package.json`,
+          members('packages/*'),
+        ])
+      ),
+      'npm/package-lock.json': '{}',
+      'bun/bun.lock': '',
+      'yarn1/yarn.lock': YARN_1,
+      'yarn4/yarn.lock': YARN_4,
+      'pnpm/pnpm-workspace.yaml': yaml('packages/*'),
+      'pnpm/pnpm-lock.yaml': '',
+      // Left there by an install in the folder: the package managers pass over it in a member.
+      'npm/src/locked/package-lock.json': '{}',
+    },
+    links: {
+      ...Object.fromEntries(
+        ['npm', 'bun', 'yarn1', 'yarn4', 'pnpm'].map((root) => [
+          `${root}/packages/a`,
+          `${root}/src/a`,
+        ])
+      ),
+      'npm/packages/locked': 'npm/src/locked',
+    },
+    installs: {
+      'npm/src/a': `${NPM} in npm`,
+      'npm/src/locked': `${NPM} in npm`,
+      'npm/src/b': NEVER,
+      'bun/src/a': `${BUN} in bun`,
+      'yarn1/src/a': `${YARN} in yarn1`,
+      'yarn4/src/a': `${YARN} in yarn4`,
+      'pnpm/src/a': `${PNPM} in pnpm`,
+    },
+  },
+  {
+    name: 'a member with several paths once, whichever of them is listed',
+    files: {
+      'package.json': members('packages/*', 'apps/*', '!packages/hidden', '!apps/hidden'),
+      'package-lock.json': '{}',
+    },
+    links: {
+      'packages/both': 'src/both',
+      'apps/both': 'src/both',
+      'packages/one': 'src/one',
+      'other/one': 'src/one',
+      'other/real': 'packages/real',
+      'apps/hidden': 'packages/shown',
+      'apps/shown': 'packages/hidden',
+    },
+    installs: {
+      'src/both': `${NPM} in .`,
+      'src/one': `${NPM} in .`,
+      'packages/real': `${NPM} in .`,
+      'packages/shown': `${NPM} in .`,
+      'packages/hidden': `${NPM} in .`,
+    },
+  },
+  {
+    name: 'a project in each workspace that it is linked into',
+    files: {
+      'package.json': members('libs/*'),
+      'package-lock.json': '{}',
+      'one/package.json': members('packages/*'),
+      'one/yarn.lock': YARN_1,
+      'two/pnpm-workspace.yaml': yaml('packages/*'),
+      'two/pnpm-lock.yaml': '',
+    },
+    links: {
+      'one/packages/a': 'shared/a',
+      'two/packages/a': 'shared/a',
+      'two/packages/b': 'libs/b',
+    },
+    installs: {
+      'shared/a': `${YARN} in one + ${PNPM} in two`,
+      'libs/b': `${NPM} in . + ${PNPM} in two`,
+    },
+  },
+  {
+    name: 'what lies in a linked folder as each package manager looks for it',
+    files: {
+      ...Object.fromEntries(
+        ['npm', 'bun', 'yarn1', 'yarn4'].flatMap((root) => [
+          [`${root}/package.json`, members('packages/**', 'all/**')],
+          [`${root}/src/package.json`, {}],
+        ])
+      ),
+      'npm/package-lock.json': '{}',
+      'bun/bun.lock': '',
+      'yarn1/yarn.lock': YARN_1,
+      'yarn4/yarn.lock': YARN_4,
+      'pnpm/pnpm-workspace.yaml': yaml('packages/**', 'all/**'),
+      'pnpm/pnpm-lock.yaml': '',
+    },
+    links: Object.fromEntries(
+      ['npm', 'bun', 'yarn1', 'yarn4', 'pnpm'].flatMap((root) => [
+        [`${root}/packages/single`, `${root}/one/single`],
+        [`${root}/packages/group`, `${root}/groups`],
+        [`${root}/all`, `${root}/named`],
+      ])
+    ),
+    installs: {
+      'npm/one/single': `${NPM} in npm`,
+      'npm/groups/a': NEVER,
+      'npm/named/a': `${NPM} in npm`,
+      'yarn1/one/single': `${YARN} in yarn1`,
+      'yarn1/groups/a': NEVER,
+      'yarn1/named/a': `${YARN} in yarn1`,
+      'yarn4/one/single': `${YARN} in yarn4`,
+      'yarn4/groups/a': `${YARN} in yarn4`,
+      'yarn4/named/a': `${YARN} in yarn4`,
+      'pnpm/one/single': `${PNPM} in pnpm`,
+      'pnpm/groups/a': `${PNPM} in pnpm`,
+      'pnpm/named/a': `${PNPM} in pnpm`,
+      'bun/one/single': NEVER,
+      'bun/groups/a': NEVER,
+      'bun/named/a': `${BUN} in bun`,
+    },
+  },
+  {
+    name: 'no more because of a link that leads to a folder around it',
+    files: {
+      'pnpm-workspace.yaml': yaml('packages/**'),
+      'pnpm-lock.yaml': '',
+      'one/package.json': members('packages/*'),
+      'one/yarn.lock': YARN_1,
+      'two/package.json': members('packages/*'),
+      'two/yarn.lock': YARN_1,
+    },
+    links: {
+      'packages/a/up': '.',
+      // Two workspaces that have each other for a member.
+      'one/packages/two': 'two',
+      'two/packages/one': 'one',
+    },
+    installs: {
+      'packages/a': `${PNPM} in .`,
+      'tools/x': NEVER,
+      one: `${YARN} in two`,
+      two: `${YARN} in one`,
+    },
+  },
+  {
+    name: 'a member that is a link when inup is started in it',
+    files: { 'package.json': members('libs', 'packages/*'), 'package-lock.json': '{}' },
+    links: { 'packages/a': 'src/a' },
+    installs: { 'src/a': `${NPM} in .` },
+    start: 'src/a',
+  },
+  {
+    name: 'a member deep in a pnpm workspace that is a link when inup is started below it',
+    files: { 'pnpm-workspace.yaml': yaml('!packages/x', 'packages/**'), 'pnpm-lock.yaml': '' },
+    links: { 'packages/deep/er/a': 'src/a' },
+    installs: { 'src/a': `${PNPM} in .` },
+    start: 'src/a/lib',
+  },
+  {
+    name: 'a linked package.json in the folder of the link',
+    files: {
+      'root/package-lock.json': '{}',
+      'member/package.json': members('packages/*'),
+      'member/package-lock.json': '{}',
+      'locked/package-lock.json': '{}',
+      'locked/conf/package-lock.json': '{}',
+    },
+    links: {
+      'root/package.json': 'root/conf/package.json',
+      'member/packages/a/package.json': 'member/conf/package.json',
+      'member/packages/b/package.json': 'member/conf/package.json',
+      'locked/package.json': 'locked/conf/package.json',
+      'base/a/package.json': 'base/shared.json',
+      'base/b/package.json': 'base/shared.json',
+    },
+    installs: {
+      'root/conf': `${NPM} in root`,
+      'member/conf': `${NPM} in member`,
+      'locked/conf': `${NPM} in locked/conf + ${NPM} in locked`,
+      // Nobody can tell which of them was installed.
+      'base/a': `${NPM} in base/a + ${NPM} in base/b`,
     },
   },
   {
@@ -227,7 +490,7 @@ const ROWS: Row[] = [
       'site/package.json': members('apps/*'),
       'site/yarn.lock': YARN_4,
     },
-    installs: { 'site/apps/a': `${YARN} in site` },
+    installs: { 'site/apps/a': `${YARN} in site + ${PNPM} in .` },
   },
   {
     name: 'the package manager of the run where nothing names one',
@@ -333,6 +596,10 @@ const ROWS: Row[] = [
   },
 ]
 
+// Windows lets only administrators link files.
+const linksFiles = ({ links = {} }: Row) => Object.keys(links).some((path) => /json$/.test(path))
+const TRIED = process.platform === 'win32' ? ROWS.filter((row) => !linksFiles(row)) : ROWS
+
 describe('InstallPlaces', () => {
   let root: string
 
@@ -340,6 +607,11 @@ describe('InstallPlaces', () => {
     const file = join(root, path)
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content))
+  }
+  const link = (target: string, path: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    const type = target.endsWith('.json') ? 'file' : 'junction'
+    symlinkSync(join(root, target), join(root, path), type)
   }
   const places = (run: PackageManager = 'npm', { start = '.', forAll = false } = {}) =>
     new InstallPlaces(PackageManagerDetector.getInfo(run), { cwd: join(root, start), forAll })
@@ -355,22 +627,31 @@ describe('InstallPlaces', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it.each(ROWS)('installs $name', ({ files, installs, run, forAll, start }) => {
-    for (const project of Object.keys(installs)) write(join(project, 'package.json'))
+  it.each(TRIED)('installs $name', ({ files, links = {}, installs, run, forAll, start }) => {
     for (const [path, content] of Object.entries(files)) write(path, content)
+    for (const target of Object.values(links)) {
+      if (target.endsWith('.json')) write(target)
+      else mkdirSync(join(root, target), { recursive: true })
+    }
+    for (const [path, target] of Object.entries(links)) link(target, path)
+    for (const project of Object.keys(installs)) {
+      if (!existsSync(join(root, project, 'package.json'))) write(join(project, 'package.json'))
+    }
 
     const asked = places(run, { forAll, start })
     const found = Object.keys(installs).map((project) => {
-      const { dir, cwd, command, skipped } = asked.of(join(root, project))
-      if (skipped) return [project, skipped]
-      const start = cwd === dir ? '' : `, started in ${shown(cwd)}`
-      return [project, `${command} in ${shown(dir)}${start}`]
+      const all = asked.of(join(root, project)).map(({ dir, cwd, command, skipped }) => {
+        if (skipped) return skipped
+        const start = cwd === dir ? '' : `, started in ${shown(cwd)}`
+        return `${command} in ${shown(dir)}${start}`
+      })
+      return [project, all.join(' + ')]
     })
     expect(Object.fromEntries(found)).toEqual(installs)
   })
 
   describe('a project that Yarn takes for a part of the one above it', () => {
-    const skipped = (project: string) => places().of(join(root, project)).skipped
+    const skipped = (project: string) => places().of(join(root, project))[0].skipped
 
     beforeEach(() => {
       write('package.json', members('packages/*'))
@@ -394,7 +675,7 @@ describe('InstallPlaces', () => {
       rmSync(join(root, 'tools/x/node_modules'), { recursive: true })
       expect(skipped('tools/x')).toBe('refused by Yarn')
       const started = places('yarn', { start: 'tools/x' })
-      expect(started.of(join(root, 'tools/x')).skipped).toBe('refused by Yarn')
+      expect(started.of(join(root, 'tools/x'))[0].skipped).toBe('refused by Yarn')
     })
 
     it('is started when it says itself that it uses Yarn: then the error is worth seeing', () => {
@@ -415,27 +696,27 @@ describe('InstallPlaces', () => {
   it('gives all members of a workspace the same place, and keeps it when lockfiles appear', () => {
     write('pnpm-workspace.yaml', yaml('packages/*'))
     const asked = places()
-    const place = asked.of(join(root, 'packages', 'a'))
+    const [place] = asked.of(join(root, 'packages', 'a'))
     expect(place.packageManager.name).toBe('pnpm')
 
     write('yarn.lock', YARN_4)
     write('pnpm-workspace.yaml', yaml())
-    expect(asked.of(join(root, 'packages', 'a'))).toBe(place)
-    expect(asked.of(join(root, 'packages', 'b'))).toBe(place)
-    expect(asked.of(root)).toBe(place)
+    expect(asked.of(join(root, 'packages', 'a'))[0]).toBe(place)
+    expect(asked.of(join(root, 'packages', 'b'))[0]).toBe(place)
+    expect(asked.of(root)[0]).toBe(place)
   })
 
   it('keeps leaving out what was never installed when that changes during the run', () => {
     write('package.json', members('packages/*'))
     write('templates/a/package.json')
     const asked = places()
-    const place = asked.of(join(root, 'templates', 'a'))
+    const [place] = asked.of(join(root, 'templates', 'a'))
     expect(place.skipped).toBe(NEVER)
 
     write('templates/a/package-lock.json', '{}')
     write('templates/a/node_modules/left/package.json')
-    expect(asked.of(join(root, 'templates', 'a'))).toBe(place)
-    expect(places().of(join(root, 'templates', 'a')).skipped).toBeUndefined()
+    expect(asked.of(join(root, 'templates', 'a'))[0]).toBe(place)
+    expect(places().of(join(root, 'templates', 'a'))[0].skipped).toBeUndefined()
   })
 
   it('sees the workspace around a project, and the folder it is started in, through links', () => {
@@ -444,9 +725,9 @@ describe('InstallPlaces', () => {
     write('repo/sources/a/nested/package.json')
     symlinkSync(join(root, 'repo', 'sources', 'a'), join(root, 'shortcut'), 'junction')
     const asked = places('npm', { start: 'shortcut' })
-    expect(asked.of(join(root, 'shortcut')).skipped).toBeUndefined()
-    expect(asked.of(join(root, 'shortcut', 'nested')).skipped).toBe(NEVER)
-    expect(places().of(join(root, 'shortcut')).skipped).toBe(NEVER)
+    expect(asked.of(join(root, 'shortcut'))[0].skipped).toBeUndefined()
+    expect(asked.of(join(root, 'shortcut', 'nested'))[0].skipped).toBe(NEVER)
+    expect(places().of(join(root, 'shortcut'))[0].skipped).toBe(NEVER)
   })
 
   it('knows a member that is a link, and one that is reached through a link', () => {
@@ -454,21 +735,17 @@ describe('InstallPlaces', () => {
     write('repo/pnpm-lock.yaml')
     write('repo/packages/a/package.json')
     write('repo/sources/b/package.json')
-    const link = (target: string, path: string) => {
-      mkdirSync(dirname(join(root, path)), { recursive: true })
-      symlinkSync(join(root, target), join(root, path), 'junction')
-    }
     link('repo/sources/b', 'repo/packages/b')
     link('repo/packages/a', 'repo/apps/web/shared')
     link('repo/packages/a', 'shortcut')
     link('repo', 'same-repo')
 
     const asked = places()
-    const place = asked.of(join(root, 'repo', 'packages', 'a'))
+    const [place] = asked.of(join(root, 'repo', 'packages', 'a'))
     expect(place.dir).toBe(join(root, 'repo'))
     for (const path of ['repo/packages/b', 'repo/apps/web/shared', 'shortcut', 'same-repo']) {
-      expect(asked.of(join(root, path))).toBe(place)
+      expect(asked.of(join(root, path))[0]).toBe(place)
     }
-    expect(asked.of(join(root, 'same-repo', 'packages', 'a'))).toBe(place)
+    expect(asked.of(join(root, 'same-repo', 'packages', 'a'))[0]).toBe(place)
   })
 })

@@ -109,16 +109,17 @@ export class PackageUpgrader {
    */
   public filesWrittenBy(choices: PackageUpgradeChoice[]): string[] {
     const manifests = choices.map((choice) => choice.packageJsonPath)
-    const lockfiles = manifests.filter(existsSync).flatMap((path) => {
-      const { dir, packageManager, skipped } = this.places.of(dirname(path))
-      if (skipped) return []
-      // The one that a first install creates, and those that are there: in an older format, or, with
-      // pnpm's `sharedWorkspaceLockfile: false`, next to each member.
-      const present = [dir, dirname(path)]
-        .flatMap((folder) => lockFilesOf(packageManager.name).map((file) => join(folder, file)))
-        .filter(existsSync)
-      return [join(dir, packageManager.lockFile), ...present]
-    })
+    const lockfiles = manifests.filter(existsSync).flatMap((path) =>
+      this.places.of(dirname(path)).flatMap(({ dir, packageManager, skipped }) => {
+        if (skipped) return []
+        // The one that a first install creates, and those that are there: in an older format, or, with
+        // pnpm's `sharedWorkspaceLockfile: false`, next to each member.
+        const present = [dir, dirname(path)]
+          .flatMap((folder) => lockFilesOf(packageManager.name).map((file) => join(folder, file)))
+          .filter(existsSync)
+        return [join(dir, packageManager.lockFile), ...present]
+      })
+    )
     return [...new Set([...manifests, ...lockfiles.sort()])]
   }
 
@@ -144,16 +145,16 @@ export class PackageUpgrader {
     // Keep going after a failure so every other project still gets its lockfile updated, then
     // fail once, naming each directory that still needs an install.
     const failures = new Map<string, string[]>()
-    const places = this.findInstallPlaces(choices)
-    for (const place of places.filter(({ skipped }) => !skipped)) {
+    const projects = this.findInstallPlaces(choices)
+    for (const { command, cwd, packageManager, skipped } of projects.keys()) {
+      if (skipped) continue
       // We just rewrote package.json, so this is the command that may regenerate the lockfile:
       // pnpm and Yarn default to frozen installs under CI.
-      const { command, cwd, packageManager } = place
       const failure = this.installIn(cwd, command, packageManager)
       if (!failure) continue
       failures.set(command, [...(failures.get(command) ?? []), `  ${cwd} (${failure})`])
     }
-    this.saySkipped(places)
+    this.saySkipped(projects)
 
     if (failures.size > 0) {
       const commands = Array.from(
@@ -167,42 +168,48 @@ export class PackageUpgrader {
   }
 
   /** Names the projects whose versions were written without an install. */
-  private saySkipped(places: InstallPlace[]): void {
-    const skipped = places.filter((place) => place.skipped && !this.saidSkipped.has(place))
-    for (const place of skipped) this.saidSkipped.add(place)
-
-    for (const { dir } of skipped.filter((place) => place.skipped === 'refused by Yarn')) {
+  private saySkipped(projects: Map<InstallPlace, string[]>): void {
+    const neverInstalled: string[] = []
+    for (const [place, folders] of projects) {
+      if (!place.skipped || this.saidSkipped.has(place)) continue
+      this.saidSkipped.add(place)
+      if (place.skipped === 'never installed') {
+        neverInstalled.push(...folders)
+        continue
+      }
       this.log(
         chalk.yellow(
-          `\n⚠️  No install in ${dir}: no workspace lists it and it has no yarn.lock, so Yarn refuses to. To make it a project of its own, create an empty yarn.lock in it.`
+          `\n⚠️  No install in ${place.dir}: no workspace lists it and it has no yarn.lock, so Yarn refuses to. To make it a project of its own, create an empty yarn.lock in it.`
         )
       )
     }
 
-    const names = skipped
-      .filter((place) => place.skipped === 'never installed')
-      .map(({ dir }) => relative(this.cwd, dir).replaceAll('\\', '/'))
-    if (names.length === 0) return
-    const projects = `${names.length} project${names.length === 1 ? '' : 's'}`
+    if (neverInstalled.length === 0) return
+    const names = neverInstalled.map((dir) => relative(this.cwd, dir).replaceAll('\\', '/'))
+    const count = `${names.length} project${names.length === 1 ? ' that was' : 's that were'}`
     this.log(
-      chalk.yellow(
-        `\nℹ️  Not installed: ${projects} without a lockfile that no workspace lists (${listNames(names)})`
-      )
+      chalk.yellow(`\nℹ️  Not installed: ${count} never installed before (${listNames(names)})`)
     )
   }
 
   /**
-   * One install per project the selection touched. A selection can span independent projects
-   * (separate lockfiles, e.g. examples/ scanned from the repo root), and each needs its own
-   * install, with its own package manager. Manifests skipped as missing are left out — nothing was
-   * written there. Sorted so the order doesn't depend on selection order.
+   * One install per project the selection touched, with the folders of the package.json files that
+   * were written for it. A selection can span independent projects (separate lockfiles, e.g.
+   * examples/ scanned from the repo root), and each needs its own install, with its own package
+   * manager. Manifests skipped as missing are left out — nothing was written there. Sorted so the
+   * order doesn't depend on selection order.
    */
-  private findInstallPlaces(choices: PackageUpgradeChoice[]): InstallPlace[] {
+  private findInstallPlaces(choices: PackageUpgradeChoice[]): Map<InstallPlace, string[]> {
     const manifests = choices.map((choice) => choice.packageJsonPath).filter(existsSync)
-    const places = new Map(
-      manifests.map((path) => this.places.of(dirname(path))).map((place) => [place.dir, place])
-    )
-    return [...places.keys()].sort().map((dir) => places.get(dir) as InstallPlace)
+    const projects = new Map<InstallPlace, string[]>()
+    for (const folder of [...new Set(manifests.map((path) => dirname(path)))].sort()) {
+      for (const place of this.places.of(folder)) {
+        projects.set(place, [...(projects.get(place) ?? []), folder])
+      }
+    }
+    const byFolder = ([a]: [InstallPlace, string[]], [b]: [InstallPlace, string[]]) =>
+      a.dir < b.dir ? -1 : 1
+    return new Map([...projects].sort(byFolder))
   }
 
   /** Run the install in one directory. Returns why it failed, or null when it succeeded. */

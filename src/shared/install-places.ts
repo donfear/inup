@@ -1,11 +1,19 @@
 import { existsSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { readOptionalFile } from './fs/io'
+import { findLinks, type Link, pathsThrough } from './fs/links'
 import { isWithin, realFolder } from './fs/paths'
 import { hasLockFile, PackageManagerDetector } from './package-manager'
 import { declaredVersion, yarnVersion } from './package-manager-version'
 import type { PackageManager, PackageManagerInfo } from './types'
-import { findListingRoot, findPnpmWorkspace, findWorkspaceRoot, isUnlisted } from './workspace'
+import {
+  canHoldMembers,
+  type FoundWorkspace,
+  findListingRoot,
+  findPnpmWorkspace,
+  findWorkspaces,
+  findWorkspacesAround,
+} from './workspace'
 
 /** Where a project is installed, and with what. */
 export interface InstallPlace {
@@ -18,6 +26,11 @@ export interface InstallPlace {
   command: string
   /** Why no install runs here, though the versions are written. */
   skipped?: 'never installed' | 'refused by Yarn'
+}
+
+/** A workspace that has a project in it, and the path by which it has it. */
+interface WorkspaceOf extends FoundWorkspace {
+  member: string
 }
 
 export interface InstallPlacesOptions {
@@ -36,10 +49,12 @@ export interface InstallPlacesOptions {
  * The answers stay the same for the whole run, even when a lockfile appears during it.
  */
 export class InstallPlaces {
-  private readonly byProject = new Map<string, InstallPlace>()
+  private readonly byProject = new Map<string, InstallPlace[]>()
   private readonly byRoot = new Map<string, InstallPlace>()
+  private readonly rootsByFolder = new Map<string, WorkspaceOf[]>()
   private readonly managers = new Map<string, PackageManagerInfo>()
   private readonly files = new Map<string, { value?: unknown; error?: unknown }>()
+  private links?: Link[]
 
   private readonly startedIn: string
   private readonly forAll: boolean
@@ -53,30 +68,65 @@ export class InstallPlaces {
     this.forAll = forAll
   }
 
-  /** The place of the project in `projectDir`. Projects that share one get the same object. */
-  of(projectDir: string): InstallPlace {
+  /**
+   * Every place that has the dependencies of the package.json in `projectDir` in its lockfile. That is
+   * one, except for a project that several workspaces list, or a package.json that is linked. Projects
+   * that share a place get the same object. One that was never installed has a skipped place only.
+   */
+  of(projectDir: string): InstallPlace[] {
     const dir = resolve(projectDir)
-    let place = this.byProject.get(dir)
+    let places = this.byProject.get(dir)
+    if (!places) {
+      const all = new Set(this.foldersOf(dir).flatMap((folder) => this.placesOf(folder)))
+      const installed = [...all].filter(({ skipped }) => skipped !== 'never installed')
+      places = installed.length > 0 ? installed : [...all]
+      this.byProject.set(dir, places)
+    }
+    return places
+  }
+
+  /** The project's folder, and with a package.json that is linked those of the links as well. */
+  private foldersOf(dir: string): string[] {
+    const own = join(dir, 'package.json')
+    const manifest = realFolder(own)
+    const links = this.findLinks().filter(({ target }) => target === manifest)
+    const files = [own, manifest, ...links.map(({ path }) => path)]
+    const folders = files
+      .filter((file) => basename(file) === 'package.json')
+      .map((file) => realFolder(dirname(file)))
+    const projects = [...new Set(folders)]
+    if (projects.length === 1) return [dir]
+    // Such as the root and `config/`, which only holds the file.
+    const used = projects.filter(
+      (folder) => this.workspacesOf(folder).length > 0 || this.isInstalled(folder)
+    )
+    return used.length > 0 ? used : projects
+  }
+
+  private placesOf(folder: string): InstallPlace[] {
+    const workspaces = this.workspacesOf(folder)
+    const places = workspaces.map(({ root, member }) => this.placeAt(root, member))
+    const isExcluded = workspaces.some(({ excludes }) => excludes) && hasLockFile(folder)
+    if (workspaces.length === 0 || isExcluded) places.unshift(this.placeAt(folder, folder))
+    return places
+  }
+
+  /** The place of all projects that are installed at `root`. */
+  private placeAt(root: string, member: string): InstallPlace {
+    const real = realFolder(root)
+    let place = this.byRoot.get(real)
     if (!place) {
-      const root = this.workspaceRoot(dir) ?? dir
-      place = this.byRoot.get(root)
-      if (!place) {
-        // The same folder may be reached through a link.
-        const real = realFolder(root)
-        place = this.byRoot.get(real) ?? this.placeAt(root, dir)
-        this.byRoot.set(real, place)
-        this.byRoot.set(root, place)
-      }
-      this.byProject.set(dir, place)
+      place = this.describe(root, member)
+      this.byRoot.set(real, place)
     }
     return place
   }
 
-  private placeAt(root: string, member: string): InstallPlace {
+  private describe(root: string, member: string): InstallPlace {
     const packageManager = this.packageManagerOf(root)
     const command = packageManager.writeInstallCommand ?? packageManager.installCommand
     const place: InstallPlace = { dir: root, cwd: root, packageManager, command }
-    if (this.wasNeverInstalled(realFolder(root))) {
+    if (this.wasNeverInstalled(root)) {
       place.skipped = 'never installed'
       return place
     }
@@ -95,29 +145,89 @@ export class InstallPlaces {
         break
       default:
         // A root that is a member itself: started there, npm and Bun install the workspace above,
-        // which knows nothing of the members of its members.
-        if (findListingRoot(root, () => packageManager.name, this.read).root) place.cwd = member
+        // which knows nothing of the members of its members. A member that is a link is no help: a
+        // process started in it is somewhere else.
+        if (
+          findListingRoot(root, () => packageManager.name, this.read).root &&
+          isWithin(realFolder(root), realFolder(member))
+        ) {
+          place.cwd = member
+        }
     }
     return place
   }
 
-  /** Inside a workspace, that is, and not when inup is started in it. */
-  private wasNeverInstalled(root: string): boolean {
-    if (hasLockFile(root) || existsSync(join(root, 'node_modules'))) return false
-    if (isWithin(root, this.startedIn)) return false
-    return isUnlisted(root, (dir) => this.packageManagerOf(dir).name, this.read)
+  /** Whether an install was run in `folder`, or inup is started there. */
+  private isInstalled(folder: string): boolean {
+    if (hasLockFile(folder) || isWithin(realFolder(folder), this.startedIn)) return true
+    // In a member it comes from the install of the workspace, too.
+    return existsSync(join(folder, 'node_modules')) && this.workspacesAbove(folder).length === 0
   }
 
-  private workspaceRoot(dir: string): string | undefined {
-    const find = (from: string) =>
-      findWorkspaceRoot(from, (root) => this.packageManagerOf(root).name, this.read)
-    let root = find(dir)
-    if (!root || !this.isModernYarn(root)) return root
-    // Yarn 2 and newer know workspaces within workspaces: all share the outermost lockfile.
-    for (let outer = find(root); outer && this.isModernYarn(outer); outer = find(outer)) {
-      root = outer
+  /** Inside a workspace, that is: other projects are installed all the same. */
+  private wasNeverInstalled(root: string): boolean {
+    if (this.isInstalled(root)) return false
+    return (
+      this.workspacesAbove(root).length > 0 ||
+      findWorkspacesAround(realFolder(root), this.read).length > 0
+    )
+  }
+
+  private workspacesAbove(folder: string): WorkspaceOf[] {
+    const real = realFolder(folder)
+    return this.workspacesOf(folder).filter(({ root }) => realFolder(root) !== real)
+  }
+
+  /** The workspaces that have the project in `folder` in them, by any path that leads to it. */
+  private workspacesOf(folder: string): WorkspaceOf[] {
+    let found = this.rootsByFolder.get(folder)
+    if (!found) {
+      // Two workspaces can have each other for a member.
+      this.rootsByFolder.set(folder, [])
+      const real = realFolder(folder)
+      const paths = [
+        ...[...new Set([folder, real])].map((path) => ({ path })),
+        ...pathsThrough(this.findLinks(), real),
+      ]
+      found = paths.flatMap((member) => {
+        const [nearest, ...others] = findWorkspaces(
+          member,
+          (root) => this.packageManagerOf(root).name,
+          this.read
+        )
+        // An outer workspace may list everything, and still never have been installed.
+        const inUse = nearest ? [nearest, ...others.filter(({ root }) => hasLockFile(root))] : []
+        return inUse.map(({ root, excludes }) => {
+          return { root: this.outermost(root), excludes, member: member.path }
+        })
+      })
+      this.rootsByFolder.set(folder, found)
     }
-    return root
+    return found
+  }
+
+  /** Yarn 2 and newer know workspaces within workspaces: all share the outermost lockfile. */
+  private outermost(root: string): string {
+    if (!this.isModernYarn(root)) return root
+    const outer = this.workspacesOf(root).find((workspace) => this.isModernYarn(workspace.root))
+    return outer?.root ?? root
+  }
+
+  /**
+   * The links that can lead to a project: those in the folder inup is started in, and in the
+   * workspaces around it those where they look for members.
+   */
+  private findLinks(): Link[] {
+    this.links ??= [
+      ...findLinks(this.startedIn),
+      ...findWorkspacesAround(this.startedIn, this.read).flatMap(({ root, globs }) =>
+        findLinks(root, (folder) => {
+          const path = relative(root, folder).split(sep).join('/')
+          return folder !== this.startedIn && canHoldMembers(path, globs)
+        })
+      ),
+    ]
+    return this.links
   }
 
   /** Yarn 2 and newer take a project without a yarn.lock for a part of the one above it. */

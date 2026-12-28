@@ -219,7 +219,8 @@ export async function findAllPackageJsonFilesAsync(
   })
 
   function finishIfIdle(): void {
-    if (pending.length === 0 && links.length === 0 && activeTasks === 0) {
+    // No link waits here: with nothing else to do, pump() has just begun with the next one.
+    if (pending.length === 0 && activeTasks === 0) {
       resolveDone?.()
     }
   }

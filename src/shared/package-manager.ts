@@ -4,9 +4,10 @@ import { join, resolve } from 'node:path'
 import chalk from 'chalk'
 import { findUp } from './fs/find-up'
 import { readPackageJson } from './fs/io'
+import { realFolder } from './fs/paths'
 import { PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 import type { PackageManager, PackageManagerInfo, UpgradeOptions } from './types'
-import { findWorkspaceRoot } from './workspace'
+import { findWorkspaces } from './workspace'
 
 /**
  * Lock files in detection priority order — the single table `detect()`, each manager's `lockFile`
@@ -87,11 +88,11 @@ export class PackageManagerDetector {
    */
   static detect(cwd: string = process.cwd(), { quiet = false } = {}): PackageManagerInfo {
     const start = resolve(cwd)
-    const root = findWorkspaceRoot(
-      start,
-      (dir) => PackageManagerDetector.detectQuietly(dir) ?? 'npm'
+    // It may be started in a link.
+    const [workspace] = [start, realFolder(start)].flatMap((path) =>
+      findWorkspaces({ path }, (dir) => PackageManagerDetector.detectQuietly(dir) ?? 'npm')
     )
-    const detected = PackageManagerDetector.find(root ?? start, { quiet })
+    const detected = PackageManagerDetector.find(workspace?.root ?? start, { quiet })
     if (detected) {
       return detected
     }

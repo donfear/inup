@@ -3,6 +3,7 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -73,6 +74,13 @@ function contents(folder = repo): Record<string, string> {
     files.map((file) => [slashed(relative(folder, file)), readFileSync(file, 'latin1')])
   )
 }
+
+const link = (target: string, path: string, type: 'junction' | 'file' = 'junction') => {
+  mkdirSync(dirname(join(repo, path)), { recursive: true })
+  symlinkSync(target, join(repo, path), type)
+}
+// Windows lets only administrators link files.
+const canLinkFiles = process.platform !== 'win32'
 
 const slashed = (path: string) => path.replaceAll('\\', '/')
 const read = (path: string) => readFileSync(join(repo, path), 'utf8')
@@ -253,9 +261,9 @@ describe('inup --apply installs', { timeout: 60_000 }, () => {
   })
 
   it.each([
-    { version: 'Yarn 1, which knows no exclusions, at the root', yarn: 1, places: ['.'] },
-    { version: 'Yarn 4 not at the root', yarn: 4, places: ['packages/x'] },
-  ])('an excluded folder with $version', async ({ yarn, places }) => {
+    { version: 'Yarn 1, which has it in both lockfiles', yarn: 1, places: ['.', 'packages/x'] },
+    { version: 'Yarn 4', yarn: 4, places: ['packages/x'] },
+  ])('an excluded folder of its own with $version', async ({ yarn, places }) => {
     const lockfile = yarn === 1 ? '# yarn lockfile v1\n' : '__metadata:\n  version: 8\n'
     writeAll({
       'package.json': JSON.stringify({ workspaces: ['packages/*', '!packages/x'] }),
@@ -377,7 +385,7 @@ describe('projects in a workspace that were never installed', { timeout: 60_000 
   ]
   const names = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `packages/create-app/template-${name}`)
   const templates = Object.fromEntries(names.map((dir) => [`${dir}/package.json`, manifest()]))
-  const LINE = `Not installed: 6 projects without a lockfile that no workspace lists (${names.slice(0, 5).join(', ')} and 1 more)`
+  const LINE = `Not installed: 6 projects that were never installed before (${names.slice(0, 5).join(', ')} and 1 more)`
 
   it.each(KINDS)('get their versions but no files, with $name', async (kind) => {
     const { lockfile, content, install, inside = '', files = {} } = kind
@@ -407,6 +415,31 @@ describe('projects in a workspace that were never installed', { timeout: 60_000 
     expect(stderr).not.toMatch(/fail/i)
     expect(JSON.parse(stdout).outdated).toHaveLength(9)
     expect(stdout).not.toContain('nstalled:')
+  })
+
+  it('get no files as members of a member, whose own dependencies are installed', async () => {
+    writeAll({
+      'package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+      'package-lock.json': '{}',
+      'packages/in/package.json': members('sub/*'),
+      'packages/in/sub/s/package.json': manifest(),
+    })
+    const before = Object.keys(contents()).sort()
+    const { code, installs, stdout } = await inup(['--apply'])
+    expect(installs).toEqual(['npm install in .'])
+    expect(Object.keys(contents()).sort()).toEqual(before)
+    expect(read('packages/in/sub/s/package.json')).toBe(manifest({}, '^1.1.0'))
+    expect(stdout).toContain(
+      'Not installed: 1 project that was never installed before (packages/in/sub/s)'
+    )
+    expect(code).toBe(0)
+
+    // In the member itself npm would install the workspace above it.
+    write('packages/in/package-lock.json', '{}')
+    write('packages/in/sub/s/package.json', manifest())
+    const again = await inup(['--apply'])
+    expect(again.installs).toEqual(['npm install in packages/in/sub/s'])
+    expect(again.stdout).not.toContain('Not installed')
   })
 
   it('stay as they are when --verify fails, whatever the command leaves in them', async () => {
@@ -508,13 +541,6 @@ describe('a version that pnpm holds with a patch', { timeout: 60_000 }, () => {
 })
 
 describe('links', { timeout: 60_000 }, () => {
-  const link = (target: string, path: string, type: 'junction' | 'file' = 'junction') => {
-    mkdirSync(dirname(join(repo, path)), { recursive: true })
-    symlinkSync(target, join(repo, path), type)
-  }
-  // Windows lets only administrators link files.
-  const canLinkFiles = process.platform !== 'win32'
-
   it('that lead out of the repository are neither followed nor written, and are named', async () => {
     const sibling = join(base, 'sibling')
     cpSync(repo, sibling, { recursive: true })
@@ -560,6 +586,84 @@ describe('links', { timeout: 60_000 }, () => {
       'sources/b/package.json',
     ])
     expect(stderr).not.toContain('Not checked')
+  })
+
+  describe('to a project that a workspace lists by the link', () => {
+    const LOCKFILES = {
+      npm: { 'package-lock.json': '{}' },
+      yarn: { 'yarn.lock': '# yarn lockfile v1\n' },
+      pnpm: { 'pnpm-lock.yaml': '', 'pnpm-workspace.yaml': 'packages: [packages/*]\n' },
+      bun: { 'bun.lock': '{}' },
+    }
+    const INSTALLS = {
+      npm: 'npm install',
+      yarn: 'yarn install --no-immutable',
+      pnpm: 'pnpm install --no-frozen-lockfile',
+      bun: 'bun install',
+    }
+
+    it.each(['npm', 'yarn', 'pnpm', 'bun'] as const)('have %s run at the root', async (name) => {
+      writeAll({
+        ...LOCKFILES[name],
+        'package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+        'src/package.json': '{}',
+        'src/a/package.json': manifest(),
+      })
+      link(join(repo, 'src', 'a'), 'packages/a')
+      const before = Object.keys(contents()).sort()
+      // Named by the folder, by the link, and as a part of the repository.
+      for (const args of [[], ['--dir', 'src/a'], ['--dir', 'packages/a'], ['--dir', 'src']]) {
+        write('src/a/package.json', manifest())
+        const { code, installs, stdout } = await inup(['--apply', ...args])
+        expect({ args, installs }).toEqual({ args, installs: [`${INSTALLS[name]} in .`] })
+        expect(read('src/a/package.json')).toBe(manifest({}, '^1.1.0'))
+        expect(Object.keys(contents()).sort()).toEqual(before)
+        expect(stdout).toContain('Successfully upgraded')
+        expect(stdout).not.toContain('Not installed')
+        expect(code).toBe(0)
+      }
+    })
+
+    it('have every workspace installed that has one, and put back by --verify', async () => {
+      writeAll({
+        'package.json': '{}',
+        'one/package.json': members('packages/*'),
+        'one/package-lock.json': '{}',
+        'two/package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+        'two/yarn.lock': '# yarn lockfile v1\n',
+        'shared/a/package.json': manifest(),
+      })
+      link(join(repo, 'shared', 'a'), 'one/packages/a')
+      link(join(repo, 'shared', 'a'), 'two/packages/a')
+      const before = contents()
+      const check = `"${process.execPath}" -e "process.exit(require('./shared/a/package.json').dependencies.left === '^1.0.0' ? 0 : 1)"`
+      const { code, installs } = await inup(['--apply', '--verify', check])
+      const both = ['npm install in one', 'yarn install --no-immutable in two']
+      expect(installs.slice(0, 2)).toEqual(both)
+      expect(installs.slice(-2)).toEqual(both)
+      expect(read('two/yarn.lock')).toBe(before['two/yarn.lock'])
+      expect(read('shared/a/package.json')).toBe(manifest())
+      expect(code).toBe(0)
+    })
+  })
+
+  it.skipIf(!canLinkFiles)('to a package.json install where the link is', async () => {
+    writeAll({
+      'conf/root.json': members('packages/*'),
+      'conf/package.json': manifest(),
+      'package-lock.json': '{}',
+    })
+    link('conf/root.json', 'package.json', 'file')
+    link('../../conf/package.json', 'packages/m/package.json', 'file')
+    const before = Object.keys(contents()).sort()
+    const { code, installs, stdout } = await inup(['--apply'])
+    expect(installs).toEqual(['npm install in .'])
+    expect(read('conf/package.json')).toBe(manifest({}, '^1.1.0'))
+    expect(read('conf/root.json')).toContain('^1.1.0')
+    expect(lstatSync(join(repo, 'package.json')).isSymbolicLink()).toBe(true)
+    expect(Object.keys(contents()).sort()).toEqual(before)
+    expect(stdout).not.toContain('Not installed')
+    expect(code).toBe(0)
   })
 
   it('to the repository itself are a way in', async () => {

@@ -124,7 +124,10 @@ export class PackageDetector {
     useNpmConfigFrom(this.cwd, options?.packageManager)
     const packageManager = PackageManagerDetector.resolve(options, { quiet: true })
     this.patches = new PnpmPatches(
-      new InstallPlaces(packageManager, { forAll: options?.packageManager !== undefined })
+      new InstallPlaces(packageManager, {
+        cwd: this.cwd,
+        forAll: options?.packageManager !== undefined,
+      })
     )
     this.excludePatterns = options?.excludePatterns || []
     this.configExclude = options?.configExclude
@@ -870,7 +873,7 @@ export class PackageDetector {
     onEvent({
       type: 'warning',
       payload: {
-        message: `⚠️  Not checked, because the link leads out of ${this.cwd}: ${listNames(links.sort())}`,
+        message: `⚠️  Not checked, because the link leads out of ${this.cwd}: ${listNames(links)}`,
       },
     })
   }

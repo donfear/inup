@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Real manifests on disk, real scan and collection — only the registry and the
@@ -98,6 +98,38 @@ describe('PackageDetector over unusual manifests', () => {
     } finally {
       rmSync(sibling, { recursive: true, force: true })
     }
+  })
+
+  describe('pnpm patches', () => {
+    const PATCHED = { pnpm: { patchedDependencies: { 'left@1.0.0': 'left.patch' } } }
+    const pins = async (packageManager?: 'pnpm' | 'npm') => {
+      const detector = new PackageDetector({ cwd: repo, packageManager })
+      const packages = await detector.streamOutdatedPackages(() => {})
+      const folder = (path: string) => relative(repo, dirname(path)).replaceAll('\\', '/')
+      return Object.fromEntries(packages.map((pkg) => [folder(pkg.packageJsonPath), pkg.patchPins]))
+    }
+
+    it('count where pnpm installs, which --package-manager decides for every project', async () => {
+      writeManifest('.', { ...PATCHED, dependencies: { left: '^1.0.0' } })
+      writeFileSync(join(repo, 'package-lock.json'), '{}')
+      expect(await pins()).toEqual({ '': undefined })
+      expect(await pins('pnpm')).toEqual({ '': ['1.0.0'] })
+
+      writeFileSync(join(repo, 'pnpm-lock.yaml'), '')
+      rmSync(join(repo, 'package-lock.json'))
+      expect(await pins()).toEqual({ '': ['1.0.0'] })
+      expect(await pins('npm')).toEqual({ '': undefined })
+    })
+
+    it('count for a member that is a link', async () => {
+      writeManifest('.', PATCHED)
+      writeFileSync(join(repo, 'pnpm-workspace.yaml'), 'packages: [packages/*]')
+      writeManifest('src/a', { dependencies: { left: '^1.0.0' } })
+      writeManifest('src/b', { dependencies: { left: '^1.0.0' } })
+      mkdirSync(join(repo, 'packages'))
+      symlinkSync(join(repo, 'src', 'a'), join(repo, 'packages', 'a'), 'junction')
+      expect(await pins()).toEqual({ 'src/a': ['1.0.0'], 'src/b': undefined })
+    })
   })
 
   it('resolves a lookup answered mid-scan only once every manifest has been read', async () => {

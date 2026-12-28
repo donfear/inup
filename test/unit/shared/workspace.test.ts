@@ -1,13 +1,14 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PackageManager } from '../../../src/shared/types'
 import {
+  canHoldMembers,
   findListingRoot,
   findPnpmWorkspace,
-  findWorkspaceRoot,
-  isUnlisted,
+  findWorkspaces,
+  findWorkspacesAround,
 } from '../../../src/shared/workspace'
 
 describe('workspace', () => {
@@ -142,83 +143,91 @@ describe('workspace', () => {
     })
   })
 
-  describe('the workspace a project is installed with', () => {
-    const rootOf = (path: string, packageManagerOf: (dir: string) => PackageManager) => {
-      const found = findWorkspaceRoot(join(root, path), (dir) =>
+  describe('the workspaces that have a project in them', () => {
+    const rootsOf = (path: string, packageManagerOf: (dir: string) => PackageManager) => {
+      const found = findWorkspaces({ path: join(root, path) }, (dir) =>
         packageManagerOf(dir.slice(root.length + 1))
       )
-      return found?.slice(root.length + 1).replaceAll('\\', '/')
+      return found.map((workspace) => workspace.root.slice(root.length + 1).replaceAll('\\', '/'))
     }
 
     beforeEach(() => {
-      root = realpathSync.native(root)
       write('w/pnpm-workspace.yaml', 'packages: [libs/*, both/*]')
       write('w/package.json', { workspaces: ['packages/*', 'both/*'] })
     })
 
-    it('goes by the file that the package manager at the root reads', () => {
-      expect(rootOf('w/libs/a', () => 'pnpm')).toBe('w')
-      expect(rootOf('w/packages/a', () => 'pnpm')).toBeUndefined()
-      expect(rootOf('w/libs/a', () => 'yarn')).toBeUndefined()
-      expect(rootOf('w/packages/a', () => 'yarn')).toBe('w')
-      expect(rootOf('w/both/a', () => 'bun')).toBe('w')
+    it('go by the file that the package manager at the root reads', () => {
+      expect(rootsOf('w/libs/a', () => 'pnpm')).toEqual(['w'])
+      expect(rootsOf('w/packages/a', () => 'pnpm')).toEqual([])
+      expect(rootsOf('w/libs/a', () => 'yarn')).toEqual([])
+      expect(rootsOf('w/packages/a', () => 'yarn')).toEqual(['w'])
+      expect(rootsOf('w/both/a', () => 'bun')).toEqual(['w'])
       // The root itself: pnpm has it in its workspace, the others look for one above it.
-      expect(rootOf('w', () => 'pnpm')).toBe('w')
-      expect(rootOf('w', () => 'npm')).toBeUndefined()
+      expect(rootsOf('w', () => 'pnpm')).toEqual(['w'])
+      expect(rootsOf('w', () => 'npm')).toEqual([])
     })
 
-    it('is the nearer of two', () => {
+    it('come with the nearest first', () => {
       write('w/both/site/package.json', { workspaces: ['apps/*'] })
       write('w/both/site/pnpm-workspace.yaml', 'packages: [libs/*]')
       const mixed = (dir: string) => (dir === 'w' ? 'npm' : 'pnpm')
-      expect(rootOf('w/both/site/libs/a', mixed)).toBe('w/both/site')
-      expect(rootOf('w/both/site', mixed)).toBe('w/both/site')
+      expect(rootsOf('w/both/site/libs/a', mixed)).toEqual(['w/both/site'])
+      expect(rootsOf('w/both/site', mixed)).toEqual(['w/both/site', 'w'])
 
       write('w/pnpm-workspace.yaml', 'packages: ["**"]')
-      rmSync(join(root, 'w', 'both', 'site', 'pnpm-workspace.yaml'))
       const reversed = (dir: string) => (dir === 'w' ? 'pnpm' : 'yarn')
-      expect(rootOf('w/both/site/apps/a', reversed)).toBe('w/both/site')
-      expect(rootOf('w/both/site/libs/a', reversed)).toBe('w')
+      expect(rootsOf('w/both/site/apps/a', reversed)).toEqual(['w/both/site', 'w'])
+      expect(rootsOf('w/both/site/libs/a', reversed)).toEqual(['w'])
     })
 
-    it('leaves a broken pnpm-workspace.yaml to pnpm, and to nobody else', () => {
+    it('include the nearest pnpm-workspace.yaml that is broken, for pnpm and nobody else', () => {
       write('w/pnpm-workspace.yaml', 'packages: [')
-      expect(rootOf('w/tools/x', () => 'pnpm')).toBe('w')
-      expect(rootOf('w/tools/x', () => 'npm')).toBeUndefined()
+      expect(rootsOf('w/tools/x', () => 'pnpm')).toEqual(['w'])
+      expect(rootsOf('w/tools/x', () => 'npm')).toEqual([])
+      write('w/tools/pnpm-workspace.yaml', 'packages: ["*"]')
+      expect(rootsOf('w/tools/x', () => 'pnpm')).toEqual(['w/tools'])
     })
 
-    it('is found for a member that is a link, and for one that a link leads to', () => {
-      write('sources/b/package.json', {})
-      mkdirSync(join(root, 'w', 'libs', 'a'), { recursive: true })
-      symlinkSync(join(root, 'sources', 'b'), join(root, 'w', 'libs', 'b'), 'junction')
-      symlinkSync(join(root, 'w', 'libs', 'a'), join(root, 'shortcut'), 'junction')
-      expect(rootOf('w/libs/b', () => 'pnpm')).toBe('w')
-      expect(rootOf('shortcut', () => 'pnpm')).toBe('w')
+    it('leave out a package.json that cannot be read', () => {
+      write('w/both/package.json', '{')
+      expect(rootsOf('w/both/a', () => 'npm')).toEqual(['w'])
     })
   })
 
-  it('tells a project that a workspace leaves out from one that no workspace is around', () => {
-    write('npm/package.json', { workspaces: ['packages/*'] })
-    write('pnpm/pnpm-workspace.yaml', 'packages: [packages/*]')
-    write('pnpm/package.json', { workspaces: ['apps/*'] })
-    // A workspace itself, which the one around it may list.
-    write('pnpm/packages/site/pnpm-workspace.yaml', 'packages: [libs/*]')
-    write('pnpm/docs/pnpm-workspace.yaml', 'packages: [libs/*]')
-    write('plain/package.json', {})
-    const unlisted = (path: string, packageManager: PackageManager) =>
-      isUnlisted(join(root, path), () => packageManager)
+  it('finds the workspaces around a folder, listed or not, with what they list', () => {
+    write('w/pnpm-workspace.yaml', 'packages: [libs/*]')
+    write('w/package.json', { workspaces: { packages: ['packages/*', 1] } })
+    write('w/settings/pnpm-workspace.yaml', '')
+    write('w/settings/broken/package.json', '{')
+    write('w/settings/broken/plain/package.json', {})
+    const around = (path: string) =>
+      findWorkspacesAround(join(root, path)).map((found) => ({
+        ...found,
+        root: found.root.slice(root.length + 1).replaceAll('\\', '/'),
+      }))
 
-    expect(unlisted('npm/packages/a', 'npm')).toBe(false)
-    expect(unlisted('npm/templates/a', 'npm')).toBe(true)
-    expect(unlisted('npm', 'npm')).toBe(false)
-    expect(unlisted('pnpm/packages/site', 'pnpm')).toBe(false)
-    expect(unlisted('pnpm/docs', 'pnpm')).toBe(true)
-    expect(unlisted('pnpm', 'pnpm')).toBe(false)
-    // Each package manager goes by its own list.
-    expect(unlisted('pnpm/apps/a', 'pnpm')).toBe(true)
-    expect(unlisted('pnpm/apps/a', 'yarn')).toBe(false)
-    expect(unlisted('pnpm/packages/a', 'yarn')).toBe(true)
-    expect(unlisted('plain/examples/a', 'npm')).toBe(false)
+    const outer = { root: 'w', globs: ['libs/*', 'packages/*'] }
+    expect(around('w/settings/broken/plain/x')).toEqual([{ root: 'w/settings', globs: [] }, outer])
+    expect(around('w/settings')).toEqual([outer])
+    expect(around('w')).toEqual([])
+  })
+
+  it.each([
+    ['packages/*', ['packages'], ['packages/a', 'other']],
+    ['./packages/*/', ['packages'], ['other', 'other/packages']],
+    ['/packages/*', ['packages'], ['other']],
+    ['packages/*/lib', ['packages', 'packages/a'], ['packages/a/lib', 'packages/a/src']],
+    ['packages/**', ['packages', 'packages/a', 'packages/a/b/c'], ['other', 'other/packages']],
+    ['**/lib', ['packages', 'packages/a/b'], []],
+    ['{a,b}/*', ['a', 'b'], ['c', 'a/x']],
+    ['{a,b/c}/*', ['a', 'b', 'b/c'], []],
+    ['!packages/**', [], ['packages', 'packages/a']],
+    ['.', [], ['packages']],
+  ])('looks for the members of %s in %j and not in %j', (glob, folders, others) => {
+    for (const folder of folders)
+      expect([folder, canHoldMembers(folder, [glob])]).toEqual([folder, true])
+    for (const folder of others)
+      expect([folder, canHoldMembers(folder, [glob])]).toEqual([folder, false])
   })
 
   it('keeps the warning about globs that some versions of Node.js print to itself', () => {

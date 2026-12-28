@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import semver from 'semver'
 import { debugLog } from './debug-logger'
+import { findUp } from './fs/find-up'
 import { stripBom } from './fs/io'
 import type { InstallPlaces } from './install-places'
 import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
@@ -20,21 +21,29 @@ type PatchSelectors = Map<string, string[]>
  * Name-only keys (`next`) apply to every version and never block.
  */
 export class PnpmPatches {
-  /** Keyed by the directory that pnpm installs: workspace members share their root's entry. */
   private readonly byDir = new Map<string, PatchSelectors>()
 
   constructor(private readonly places: InstallPlaces) {}
 
   /** The version selectors `name`'s patches are pinned to, for the project in `startDir`. */
   pinsFor(startDir: string, name: string): string[] | undefined {
-    const { dir, packageManager } = this.places.of(startDir)
-    if (packageManager.name !== 'pnpm') return undefined
+    // Where a project is installed takes a while to find out, and hardly any package has a patch.
+    const isPinned = findUp(startDir, (dir) => this.selectorsIn(dir).has(name) || undefined)
+    if (!isPinned) return undefined
+    const pins = this.places
+      .of(startDir)
+      .filter(({ packageManager }) => packageManager.name === 'pnpm')
+      .flatMap(({ dir }) => this.selectorsIn(dir).get(name) ?? [])
+    return pins.length > 0 ? pins : undefined
+  }
+
+  private selectorsIn(dir: string): PatchSelectors {
     let selectors = this.byDir.get(dir)
     if (!selectors) {
       selectors = loadPatchSelectors(dir)
       this.byDir.set(dir, selectors)
     }
-    return selectors.get(name)
+    return selectors
   }
 }
 
