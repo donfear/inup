@@ -54,13 +54,16 @@ function show(value) {
   return value === undefined ? '' : codeSpan(String(value))
 }
 
-// What a person would not see: control characters, line breaks, zero-width and direction marks.
-const HIDDEN = /[\p{C}\p{DI}]|(?! )\p{Z}/gu
+// What a person would not see: control characters, line breaks, zero-width and direction marks. And
+// long runs of backticks: GitHub knows no code quotes of more than 80, which a run of 80 would need.
+const WRITTEN_OUT = /[\p{C}\p{DI}]|(?! )\p{Z}|`{10,}/gu
 const MAX_QUOTE = 500
 
 /** A copy of `codeSpan` in src/shared/untrusted-text.ts, for text of any kind and length. */
 function codeSpan(text) {
-  const seen = text.replace(HIDDEN, (hidden) => `\\u{${hidden.codePointAt(0).toString(16)}}`)
+  const seen = text.replace(WRITTEN_OUT, (found) =>
+    Array.from(found, (one) => `\\u{${one.codePointAt(0).toString(16)}}`).join('')
+  )
   // Never through the middle of a character that takes two places.
   const cut = seen.slice(0, MAX_QUOTE).replace(/[\ud800-\udbff]$/, '')
   const short = seen.length > MAX_QUOTE ? `${cut}…` : seen

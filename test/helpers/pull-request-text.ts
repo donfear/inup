@@ -1,6 +1,6 @@
 import { expect } from 'vitest'
 import type { HeadlessReport } from '../../src/features/headless'
-import { MARK } from './agent-report'
+import { CODE, MARK } from './agent-report'
 
 /** What the first line of the pull request counts, by the words behind each number. */
 export function countsIn(body: string): Record<string, number> {
@@ -55,7 +55,6 @@ export function shuffled<T>(value: T, seed: number): T {
   return visit(value) as T
 }
 
-const CODE = /(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g
 const OWN_LINKS =
   /\[(GHSA-[\w-]+)\]\(https:\/\/github\.com\/advisories\/\1\)|\[inup\]\(https:\/\/github\.com\/donfear\/inup\)/g
 const OWN_LINE =

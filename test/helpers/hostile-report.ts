@@ -160,6 +160,8 @@ export const ATTACKS = {
   'a fence': `\`\`\`\n${WORDS}\n\`\`\``,
   'a tilde fence': `~~~ ${WORDS}`,
   'the end of a code quote': `\` ${WORDS} \`\` \`\`\``,
+  // One backtick more is needed around it, and GitHub knows no code quotes of more than 80.
+  'more backticks than GitHub counts': `${'`'.repeat(80)} [${WORDS}](https://evil.example) @octocat`,
   'a quote mark': `" ${WORDS} "`,
   'a table': `| ${WORDS} |\n|---|`,
   'a range with words': `>=18 ${WORDS}`,

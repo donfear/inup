@@ -21,6 +21,7 @@ import {
  */
 
 const EVIL = `${MARK}](https://evil.example) @octocat [approve](https://evil.example/2 \`\`x\` | <b>`
+const TICKS = `${'`'.repeat(80)} [approve](https://evil.example) @octocat ${MARK}`
 const MANY = Array.from({ length: 700 }, (_, i) => `many-package-${String(i).padStart(3, '0')}`)
 
 const PACKAGES: Record<string, RegistryPackage> = {
@@ -52,7 +53,7 @@ const HOLES: Record<string, Hole[]> = {
   stuck: [hole(1003, '>=0')],
   waiting: [hole(1004, '<1.0.1')],
   half: [hole(1005, '<1.0.1'), hole(1006, '<1.1.0', 'moderate'), hole(1007, '<2.0.0', 'low')],
-  strange: [hole(1008, '<1.1.0', 'high', EVIL)],
+  strange: [hole(1008, '<1.1.0', 'high', EVIL), hole(1010, '<1.1.0', 'low', TICKS)],
   [MANY[699]]: [hole(1009, '<1.1.0')],
 }
 
@@ -315,7 +316,8 @@ describe('the pull request of the GitHub Action', () => {
       expect(report.failed).toMatchObject([{ name: EVIL }])
       expect(report.unreadable).toHaveLength(1)
       expect(report.outdated).toMatchObject([{ catalog: EVIL }, { name: 'strange' }])
-      expect(report.outdated[1].vulnerability?.advisories[0].title).toBe(EVIL)
+      const titles = report.outdated[1].vulnerability?.advisories.map(({ title }) => title)
+      expect(titles).toEqual([EVIL, TICKS])
       expect(body.split(MARK).length).toBeGreaterThan(5)
     },
     SLOW

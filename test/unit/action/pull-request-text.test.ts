@@ -7,7 +7,7 @@ import type { HeadlessVulnerability } from '../../../src/features/audit'
 import type { HeadlessReport, HeadlessReportEntry } from '../../../src/features/headless'
 import { codeSpan } from '../../../src/shared/untrusted-text'
 import { isBreakingUpgrade } from '../../../src/shared/versions'
-import { MARK } from '../../helpers/agent-report'
+import { CODE, MARK } from '../../helpers/agent-report'
 import {
   ATTACKS,
   entry as fullEntry,
@@ -157,8 +157,29 @@ describe('text from strangers in the pull request', () => {
   })
 
   it('is quoted as the reports of the CLI quote it', () => {
-    for (const text of ['a', '`', '``a', 'a`b``c', 'a `', '@a/b', '<b>', '[a](b)', 'a|b']) {
+    const runs = [3, 9, 10, 79].map((length) => `a${'`'.repeat(length)}b`)
+    for (const text of [
+      'a',
+      '`',
+      '``a',
+      'a`b``c',
+      'a `',
+      '@a/b',
+      '<b>',
+      '[a](b)',
+      'a|b',
+      ...runs,
+    ]) {
       expect(md`${text}`.text).toBe(codeSpan(text))
+    }
+  })
+
+  it('stays in its quotes wherever it is cut', () => {
+    for (let length = 1; length <= 600; length++) {
+      for (const before of ['', 'x'.repeat(420), 'x'.repeat(499), '\u200b'.repeat(70)]) {
+        const line = md`${`${before}${'`'.repeat(length)} [a](https://evil.example) @octocat`}`.text
+        expect(line.replace(CODE, ''), `${length} backticks`).toBe('')
+      }
     }
   })
 
