@@ -75,8 +75,8 @@ export function targets(spec: string, versions: string[]): { range?: string; lat
       semver.prerelease(version) === null ||
       (parsed.prerelease.length > 0 && semver.parse(version)?.compareMain(parsed) === 0)
   )
-  // A pin allows nothing newer by itself; inup offers its major line, as npm's caret would.
-  const line = /^[~^]/.test(spec) ? spec : `>=${installed} <${parsed.major + 1}.0.0-0`
+  // A pin allows nothing newer by itself; inup offers what a caret would.
+  const line = spec.startsWith('~') ? spec : `^${installed}`
   const newer = channel.filter((version) => semver.gt(version, installed)).sort(semver.rcompare)
   const range = newer.find((version) => semver.satisfies(version, line))
   const latest = newer[0]

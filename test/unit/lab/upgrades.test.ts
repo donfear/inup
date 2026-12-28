@@ -40,6 +40,10 @@ describe('upgradeOf', () => {
     ['^v1.2.3', '^v1.9.0', '^v1.2.9', '^v2.0.0'],
     ['^0.2.3', '^0.2.9', '^0.2.9', '^2.0.0'],
     ['^0.0.3', null, null, '^2.0.0'],
+    ['0.2.3', '0.2.9', '0.2.9', '2.0.0'],
+    ['>=0.2.3', '>=0.2.9', '>=0.2.9', '>=2.0.0'],
+    ['0.0.3', null, null, '2.0.0'],
+    ['~0.0.3', '~0.0.4', '~0.0.4', '~2.0.0'],
     ['^2.0.0', null, null, null],
   ])('takes %s to %s, with patch to %s and with latest to %s', (spec, minor, patch, latest) => {
     expect(upgradeOf(repository(), 'pkg', spec)).toBe(minor)
