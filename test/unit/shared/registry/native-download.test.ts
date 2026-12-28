@@ -16,10 +16,12 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { registryTargetMock } = vi.hoisted(() => ({
-  registryTargetMock: vi.fn((): { origin: string; pathPrefix: string; authHeader?: string } => ({
-    origin: 'http://127.0.0.1:1',
-    pathPrefix: '',
-  })),
+  registryTargetMock: vi.fn(
+    (): { origin: string; pathPrefix: string; authHeader?: string } | null => ({
+      origin: 'http://127.0.0.1:1',
+      pathPrefix: '',
+    })
+  ),
 }))
 vi.mock('../../../../src/shared/registry/registry-config', () => ({
   registryTargetFor: registryTargetMock,
@@ -330,5 +332,12 @@ describe('downloadNativeCore', () => {
     writeFileSync(join(cacheRoot, 'unrelated'), '')
     await downloadNativeCore({ cacheRoot, version: VERSION, abi: ABI, integrity: PINNED })
     expect(seen.map((r) => r.authorization)).toEqual([undefined, undefined])
+  })
+  it('asks nobody when the npm config leaves the registry open', async () => {
+    registryTargetMock.mockReturnValue(null)
+    await expect(
+      downloadNativeCore({ cacheRoot, version: VERSION, abi: ABI, integrity: PINNED })
+    ).rejects.toThrow(`the npm config has no usable registry for inup-${ABI}`)
+    expect(seen).toEqual([])
   })
 })

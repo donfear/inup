@@ -20,7 +20,7 @@ import {
   type RegistryAccessDenial,
   startPackageVersionFetch,
 } from '../../shared/registry/npm-registry'
-import { useNpmConfigFrom } from '../../shared/registry/registry-config'
+import { npmConfigIssues, useNpmConfigFrom } from '../../shared/registry/registry-config'
 import type {
   CooldownHold,
   DependencyEntry,
@@ -114,8 +114,8 @@ export class PackageDetector {
   constructor(options?: UpgradeOptions) {
     this.cwd = options?.cwd || process.cwd()
     // Registry lookups for this run (fetches, the audit, changelogs, the native core download)
-    // read the scanned project's .npmrc, as npm would when run from there.
-    useNpmConfigFrom(this.cwd)
+    // read the npm config of the scanned project, as its package manager would when run from there.
+    useNpmConfigFrom(this.cwd, options?.packageManager)
     this.excludePatterns = options?.excludePatterns || []
     this.configExclude = options?.configExclude
     this.scanDirs = options?.scanDirs || []
@@ -257,6 +257,9 @@ export class PackageDetector {
     )
     performanceTracker.recordPhaseDuration('registryFetch', Date.now() - tFetch)
     this.warnRefusedRegistries(denials, onEvent)
+    for (const issue of npmConfigIssues()) {
+      onEvent({ type: 'warning', payload: { message: `Warning: npm config: ${issue}` } })
+    }
 
     const finalPackages = prepared.uniquePackages.flatMap(
       (packageName) => packageLookup.get(packageName) ?? []

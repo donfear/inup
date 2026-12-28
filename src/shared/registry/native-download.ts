@@ -93,6 +93,7 @@ async function get(
 /** The tarball URL and integrity npm publishes for `name@version`. */
 async function resolveTarball(name: string, version: string) {
   const target = registryTargetFor(name)
+  if (!target) throw new NativeDownloadError(`the npm config has no usable registry for ${name}`)
   const headers: Record<string, string> = { accept: 'application/vnd.npm.install-v1+json' }
   if (target.authHeader) headers.authorization = target.authHeader
   const packumentUrl = new URL(`${target.origin}${target.pathPrefix}/${name}`)

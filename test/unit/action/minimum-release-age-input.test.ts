@@ -107,7 +107,7 @@ describe.skipIf(!bashAvailable)('action.yml run step', () => {
   it.each([
     ['none held', '{"summary":{"outdated":3,"vulnerable":2,"heldFixes":0}}', 3, 2],
     ['an older inup', '{"summary":{"outdated":3,"vulnerable":2}}', 3, 2],
-    ['no report', '', 0, 0],
+    ['no report', '', 0, ''],
   ])('says nothing with %s', (_label, report, outdated, vulnerable) => {
     const result = runStep(report)
     expect(result.status, result.stderr).toBe(0)

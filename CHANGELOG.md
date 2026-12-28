@@ -7,12 +7,25 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- One bad line in an `.npmrc` no longer sends the names of private packages to the public registry. A variable that isn't set (often `${NPM_TOKEN}` on a developer's machine), a `tokenHelper` with a variable, a token with broken quotes or a `cafile` that is a folder made inup ignore the whole file, its `@scope:registry` lines included, and look those packages up on registry.npmjs.org. So did a line like `cache=${CI_PROJECT_DIR}/.npm` when inup was started with `npm run` or `npx`. Now the rest of the file counts.
+- When your npm config names a registry that inup can't use, the packages it is for are not looked up, and a warning names the file and the reason. That is an address with a variable that isn't set, one that is empty, or one that is no web address, for `registry` as well as for `@scope:registry`. The same goes for a config file that can't be read. Before, inup asked the public registry.
+- Started in a package of a workspace, inup uses the `.npmrc` in the workspace root. Before, it missed the registries set there and asked the public one. As in npm, pnpm and Bun, that goes only for packages that the workspace lists as its members, not for every project in its folder.
+- An `_auth` without a registry is sent only to the default registry of the file it is in. Before, every registry without credentials of its own received it.
+
+Registries set outside `.npmrc` (`.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.toml`) are still not read. [The guide](docs/guide/faq.md#do-private-registries-and-npmrc-work) says when a private name can still reach the public registry, and what to do about it.
+
 ### Added
 
 - inup uses the release-age cooldown your package manager is already configured with: `minimumReleaseAge` in `pnpm-workspace.yaml`, `npmMinimalAgeGate` in `.yarnrc.yml`, `min-release-age` in `.npmrc` and `minimumReleaseAge` in `bunfig.toml`, together with their exclusion lists, durations such as `"7d"` in Bun and variables such as `"${AGE:-1d}"` in Yarn. Before, inup could write a version that was too new and the install then refused it. `--minimum-release-age` and `minimumReleaseAge` in the inup config still take precedence, and `0` turns the cooldown off. ([#214](https://github.com/donfear/inup/issues/214))
 - `minimumReleaseAgeExclude` accepts versions (`"webpack@4.47.0 || 5.102.1"`), to take one vetted release early, and exceptions (`"!@myco/legacy"`).
 - The `--json` report has the held-back version that fixes a known vulnerability in `vulnerability.heldFix`, with what to change to get it now, and counts them in `summary.heldFixes`. The entries of `heldByCooldown` have `current`, `vulnerability` and `auditFailed` too.
 - Scripted runs print the cooldown in effect and where it was set, and the `--json` report has it in `cooldown.source`.
+
+### Changed
+
+- The `.npmrc` of a workspace member no longer counts when inup is started there, because npm, Bun and pnpm 11 and newer ignore it as well. A warning says so when it names a registry or a token: move those lines to the `.npmrc` in the workspace root. With pnpm 10 and older and with Yarn 1, which do read it, it still counts. If the two files disagree and inup can't tell the version, it doesn't look the packages up until `packageManager` in package.json names it.
 
 ### Fixed
 
