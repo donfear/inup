@@ -1,5 +1,5 @@
 import semver from 'semver'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { prereleasesFor } from '../../../src/shared/prerelease-channel'
 
 /** The newer ones of `others` that somebody on `installed` is offered. All are of 1.0.0. */
@@ -86,5 +86,25 @@ describe('prereleasesFor()', () => {
     expect(
       prereleasesFor(installed, ['2.0.0-beta.1', '1.0.1-canary.1', ...older, 'not a version'])
     ).toEqual(older)
+  })
+
+  it('has twice as much to do for twice as many versions', () => {
+    // Numbered by the runs of a CI, which are too long for a counter and are no dates.
+    const looks = (count: number) => {
+      const test = vi.spyOn(RegExp.prototype, 'test')
+      const builds = Array.from({ length: count }, (_, i) => `0.0.0-${72345678901 + i * 977}`)
+      const from = semver.parse('0.0.0-72345678900') as semver.SemVer
+      try {
+        expect(prereleasesFor(from, builds)).toHaveLength(count)
+        return test.mock.calls.length
+      } finally {
+        test.mockRestore()
+      }
+    }
+    expect(looks(400) / looks(200)).toBeLessThan(2.5)
+  })
+
+  it('takes a channel for what it is called, whatever that is', () => {
+    expect(newer('constructor.1', 'constructor.2', 'z.1')).toEqual(['constructor.2'])
   })
 })
