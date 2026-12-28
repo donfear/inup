@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkExit, checkProtocol, checkRedraw } from '../../lab/checks.mts'
-import { LabTerminal } from '../../lab/terminal.mts'
+import { findPython, LabTerminal, noTerminal } from '../../lab/terminal.mts'
 
 // Small programs in a real pseudo-terminal, each with one mistake that inup must never make.
-// The host needs a Unix terminal; the lab itself does not run on Windows either.
+const why = noTerminal()
 
+const SMALL = {
+  cwd: process.cwd(),
+  env: { PATH: process.env.PATH ?? '', TERM: 'xterm-256color' },
+  columns: 20,
+  rows: 5,
+}
 let terminal: LabTerminal | undefined
 afterEach(() => terminal?.close())
 
@@ -21,12 +27,9 @@ async function run(body: string): Promise<LabTerminal> {
     ${body}
     idle()`
   terminal = new LabTerminal({
+    ...SMALL,
     command: process.execPath,
     args: ['-e', program],
-    cwd: process.cwd(),
-    env: { PATH: process.env.PATH ?? '', TERM: 'xterm-256color' },
-    columns: 20,
-    rows: 5,
   })
   await terminal.idle()
   return terminal
@@ -34,14 +37,18 @@ async function run(body: string): Promise<LabTerminal> {
 
 const checks = (findings: { check: string }[]) => findings.map((finding) => finding.check)
 
-describe.skipIf(process.platform === 'win32')('LabTerminal', () => {
+it.skipIf(process.platform === 'win32')('says at once that python3 is missing', () => {
+  expect(() => findPython('/nowhere')).toThrow('the lab needs python3 in the PATH, 3.9 or newer')
+})
+
+describe.skipIf(why)(`LabTerminal${why && `, skipped: ${why}`}`, () => {
   it('shows what a program draws, and times its reaction to a key', async () => {
     const app = await run(`onKey = (key) => write('[' + key + ']')`)
     expect(await app.press('a')).toBeGreaterThan(0)
     await app.press('b')
     expect(app.lines()[0]).toBe('[a][b]')
     app.send('q')
-    expect(await app.exited).toMatchObject({ exitCode: 0, signal: null, terminalRestored: true })
+    expect(await app.ended()).toMatchObject({ exitCode: 0, signal: null, terminalRestored: true })
     expect(checkExit(app, 0)).toEqual([])
     expect(checks(checkExit(app, 1))).toEqual(['exit'])
   })
@@ -86,12 +93,26 @@ describe.skipIf(process.platform === 'win32')('LabTerminal', () => {
     expect(checks(checkProtocol(app))).toEqual(['protocol', 'protocol'])
   })
 
+  it('accepts a terminal that is as it was but for a mark macOS sets until somebody reads', async () => {
+    const script = 'mode=$(stty -g); stty raw; stty "$mode"'
+    terminal = new LabTerminal({ ...SMALL, command: '/bin/sh', args: ['-c', script] })
+    expect(await terminal.ended()).toMatchObject({ exitCode: 0, terminalRestored: true })
+  })
+
+  it('waits for the end only so long, and not at all for a program that can not start', async () => {
+    const app = await run('')
+    await expect(app.ended(50)).rejects.toThrow('still running after 0.05 s')
+    const never = new LabTerminal({ ...SMALL, command: 'node', args: [], cwd: '/nowhere' })
+    await expect(never.idle()).rejects.toThrow('ENOENT')
+    await never.close()
+  })
+
   it('finds a terminal that was not given back', async () => {
     const app = await run(`
       write('\\x1b[?1049h\\x1b[?25l\\x1b[31m')
       quit = () => process.kill(process.pid, 'SIGKILL')`)
     app.send('q')
-    expect((await app.exited).signal).toBe('SIGKILL')
+    expect((await app.ended()).signal).toBe('SIGKILL')
     expect(checks(checkExit(app, 0))).toEqual([
       'exit',
       'terminal-left-raw',

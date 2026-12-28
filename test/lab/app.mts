@@ -39,6 +39,8 @@ export interface LaunchOptions {
   /** Files to add to the project, or to replace. */
   files?: Record<string, string>
   env?: Record<string, string>
+  /** How long everything done with it may take. */
+  limitMs?: number
 }
 
 export interface HeadlessResult {
@@ -56,6 +58,16 @@ export interface Block {
 
 const PACKAGE_MANAGERS = ['npm', 'pnpm', 'yarn', 'bun']
 
+/** The ones that still have to be cleaned up, or null when the lab is stopping. */
+let inUse: Set<LabApp> | null = new Set()
+
+/** For Ctrl+C: ends everything that runs, deletes its folders, and lets nothing new start. */
+export async function closeAll(): Promise<void> {
+  const apps = [...(inUse ?? [])]
+  inUse = null
+  await Promise.all(apps.map((app) => app.close()))
+}
+
 /**
  * The built CLI in a throwaway project, with a home directory, a registry and package managers of
  * its own. Nothing it does reaches the network or the real home directory.
@@ -71,6 +83,8 @@ export class LabApp {
   private readonly root: string
 
   private constructor(options: LaunchOptions, project: Project, registry: LabRegistry) {
+    if (!inUse) throw new Error('the lab was stopped')
+    inUse.add(this)
     this.options = options
     this.project = project
     this.registry = registry
@@ -93,7 +107,11 @@ export class LabApp {
       writeFileSync(join(this.root, 'bin', name), script)
       chmodSync(join(this.root, 'bin', name), 0o755)
     }
-    if (options.dirty) execFileSync('git', ['init', '--quiet', this.directory])
+    if (options.dirty) {
+      // Without the settings, templates and hooks of whoever runs the lab.
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+      execFileSync('git', ['init', '--quiet', this.directory], { env })
+    }
   }
 
   /** Sets the project up without starting the picker. */
@@ -107,8 +125,13 @@ export class LabApp {
   /** Sets the project up and starts the picker in it. */
   static async launch(options: LaunchOptions): Promise<LabApp> {
     const app = await LabApp.prepare(options)
-    app.start()
-    return app
+    try {
+      app.start()
+      return app
+    } catch (error) {
+      await app.close()
+      throw error
+    }
   }
 
   private get cli(): string {
@@ -124,10 +147,12 @@ export class LabApp {
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
       LANG: 'en_US.UTF-8',
+      GIT_CONFIG_NOSYSTEM: '1',
       NODE_OPTIONS: `--require=${JSON.stringify(PROBE)}`,
       INUP_LAB_CLI: this.cli,
       INUP_LAB_ORIGIN: this.registry.origin,
       INUP_LAB_PROBE: join(this.root, 'probe.json'),
+      INUP_LAB_OUTSIDE: join(this.root, 'outside'),
       ...this.options.env,
     }
   }
@@ -200,6 +225,8 @@ export class LabApp {
       cwd: join(this.directory, this.options.from ?? ''),
       env: this.environment(),
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 60_000,
+      killSignal: 'SIGKILL',
     })
     const output = { stdout: '', stderr: '' }
     child.stdout.on('data', (chunk) => {
@@ -244,6 +271,12 @@ export class LabApp {
     return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')).blocked as Block[]) : []
   }
 
+  /** Hosts inup tried to reach past the lab. */
+  outside(): string[] {
+    const log = join(this.root, 'outside')
+    return existsSync(log) ? [...new Set(readFileSync(log, 'utf8').trim().split('\n'))] : []
+  }
+
   /** Quits with `q`, or waits for a program that is already ending. */
   async quit(): Promise<ExitReport> {
     // In a box or the search, q does not quit. Esc leaves both, and the search box empties too.
@@ -251,15 +284,11 @@ export class LabApp {
       await this.terminal.press('esc')
     }
     if (!this.terminal.exit) this.terminal.send('q')
-    const giveUp = setTimeout(() => this.terminal.close(), 10_000)
-    try {
-      return await this.terminal.exited
-    } finally {
-      clearTimeout(giveUp)
-    }
+    return this.terminal.ended(10_000)
   }
 
   async close(): Promise<void> {
+    inUse?.delete(this)
     await this.terminalInUse?.close()
     await this.registry.close()
     rmSync(this.root, { recursive: true, force: true })

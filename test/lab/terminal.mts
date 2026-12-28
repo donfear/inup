@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import unicode11 from '@xterm/addon-unicode11'
 import type { Terminal as XtermTerminal } from '@xterm/headless'
@@ -73,12 +73,43 @@ export const KEY_NAMES = Object.keys(KEYS)
 
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+/** Waits for something, but not forever: `still running after 30 s` is an error. */
+export function within<T>(ms: number, wait: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`still running after ${ms / 1000} s`)), ms)
+  })
+  return Promise.race([wait, late]).finally(() => clearTimeout(timer))
+}
+
+/** The Python that runs the host. Throws with the reason when there can't be a terminal here. */
+export function findPython(PATH = process.env.PATH ?? ''): string {
+  if (process.platform === 'win32') throw new Error('the lab needs a Unix system')
+  // The function is the newest thing the host uses.
+  const script = 'import os, sys; os.waitstatus_to_exitcode; print(sys.executable)'
+  const options = { encoding: 'utf8', env: { PATH } } as const
+  const { status, stdout } = spawnSync('python3', ['-I', '-c', script], options)
+  if (status !== 0) throw new Error('the lab needs python3 in the PATH, 3.9 or newer')
+  return stdout.trim()
+}
+let python = ''
+
+/** Why no program can run in a terminal here, for tests to skip themselves. */
+export function noTerminal(): string {
+  try {
+    python ||= findPython()
+    return ''
+  } catch (error) {
+    return (error as Error).message
+  }
+}
+
 /** A program running in a real pseudo-terminal, drawn by a real terminal emulator. */
 export class LabTerminal {
   readonly paints: Paint[] = []
   /** Things no program should send, whatever is on the screen. */
   readonly protocolIssues = new Set<string>()
-  /** Settles when the program has ended and everything it drew is on the screen. */
+  /** Settles when the program has ended and everything it drew is on the screen. See `ended`. */
   readonly exited: Promise<ExitReport>
   exit: ExitReport | null = null
   raw = ''
@@ -95,12 +126,15 @@ export class LabTerminal {
   private readonly keysAt: number[] = []
   private readonly decoder = new TextDecoder()
   private readonly host: ChildProcess
+  /** Why there is no program to wait for, and no report of its end either. */
+  private broken: Error | null = null
   private readonly emulator: XtermTerminal
   private idleMarks = 0
   private enteringAlternate = false
   private unpainted = { bytes: 0, clears: 0 }
 
   constructor(options: TerminalOptions) {
+    python ||= findPython()
     this.emulator = new xterm.Terminal({
       cols: options.columns,
       rows: options.rows,
@@ -112,7 +146,7 @@ export class LabTerminal {
     this.emulator.unicode.activeVersion = '11'
     this.watchProtocol()
     this.host = spawn(
-      'python3',
+      python,
       ['-I', HOST, `${options.columns}x${options.rows}`, options.command, ...options.args],
       { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'inherit', 'pipe', 'pipe'] }
     )
@@ -139,7 +173,7 @@ export class LabTerminal {
       this.host.on('error', reject)
       this.host.on('close', () => {
         if (!status) {
-          reject(new Error('the pseudo-terminal host died; is python3 installed?'))
+          reject(new Error('the pseudo-terminal was closed'))
           return
         }
         const report = JSON.parse(status) as ExitReport
@@ -155,7 +189,9 @@ export class LabTerminal {
         })
       })
     })
-    this.exited.catch(() => {}) // Reported to whoever awaits it, not as an unhandled rejection.
+    this.exited.catch((error: Error) => {
+      this.broken = error
+    })
   }
 
   get columns(): number {
@@ -310,12 +346,18 @@ export class LabTerminal {
   async waitFor(found: () => boolean, what: string, timeoutMs = 15_000): Promise<void> {
     const start = performance.now()
     while (!found()) {
+      if (this.broken) throw this.broken
       if (this.exit || performance.now() - start > timeoutMs) {
         const why = this.exit ? 'the program ended first' : `not within ${timeoutMs} ms`
         throw new Error(`waited for ${what}: ${why}\n${this.lines().join('\n')}`)
       }
       await sleep(5)
     }
+  }
+
+  /** Waits for the program to end by itself. One that doesn't is an error. */
+  ended(timeoutMs = 30_000): Promise<ExitReport> {
+    return within(timeoutMs, this.exited)
   }
 
   /** Presses one key: a name from KEY_NAMES or a character. Resolves without waiting for a reaction. */

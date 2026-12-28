@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { screenOf } from '../../helpers/screen'
-import { LabTerminal } from '../../lab/terminal.mts'
+import { LabTerminal, noTerminal } from '../../lab/terminal.mts'
 import { drawFrame, type Frame, mirror, SOCKET_NAME } from '../../lab/watch.mts'
 
 const LAB = fileURLToPath(new URL('../../lab/cli.mts', import.meta.url))
@@ -83,7 +83,8 @@ describe('drawFrame', () => {
 })
 
 // Sockets and pseudo-terminals as Unix has them; the lab itself does not run on Windows either.
-describe.skipIf(process.platform === 'win32')('pnpm lab watch', () => {
+const why = noTerminal()
+describe.skipIf(why)(`pnpm lab watch${why && `, skipped: ${why}`}`, () => {
   let directory: string
   const open: LabTerminal[] = []
 

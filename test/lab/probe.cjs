@@ -4,13 +4,15 @@
 // - Requests to public hosts (api.github.com, registry.npmjs.org, …) go to the lab's own server
 //   instead, so a run is offline and repeatable. The project's .npmrc already sends registry
 //   lookups there; this covers the hosts inup has built in, and lookups that miss the .npmrc.
+//   Any other connection is refused and written down, and the native core, which connects without
+//   Node, stays off: a checkout has one after `pnpm native:build`.
 // - The event loop is watched. While it is blocked nothing is drawn and no key is handled, so a
 //   block is what a user feels as a freeze. The spans are written out when the process exits.
 // - On SIGUSR2 it prints a mark that no terminal shows, as soon as every key and timer that was
 //   waiting has been handled. The lab then knows that a key did nothing, instead of guessing it
 //   from a screen that stays the same for a while, which a busy machine makes wrong.
 'use strict'
-const { INUP_LAB_CLI, INUP_LAB_ORIGIN, INUP_LAB_PROBE } = process.env
+const { INUP_LAB_CLI, INUP_LAB_ORIGIN, INUP_LAB_OUTSIDE, INUP_LAB_PROBE } = process.env
 
 // Only inup itself: NODE_OPTIONS is inherited, and package managers and workers are Node too.
 if (process.argv[1] === INUP_LAB_CLI && require('node:worker_threads').isMainThread) {
@@ -26,6 +28,21 @@ if (process.argv[1] === INUP_LAB_CLI && require('node:worker_threads').isMainThr
     const { hostname, port } = new URL(INUP_LAB_ORIGIN)
     const path = `/__host/${to.hostname}${to.path}`
     return http.request({ hostname, port, path, headers, method, signal }, onResponse)
+  }
+
+  process.dlopen = () => {
+    throw new Error('the lab runs without the native core')
+  }
+  const { Socket } = require('node:net')
+  const { connect } = Socket.prototype
+  Socket.prototype.connect = function (...args) {
+    const [to, second] = args.flat()
+    const host = typeof to === 'object' ? to.host : typeof second === 'string' ? second : undefined
+    if (host === undefined || /^(127\.0\.0\.1|::1|localhost)$/.test(host)) {
+      return connect.apply(this, args)
+    }
+    require('node:fs').appendFileSync(INUP_LAB_OUTSIDE, `${host}\n`)
+    return this.destroy(new Error(`the lab has no way to ${host}`))
   }
 
   const TICK_MS = 5

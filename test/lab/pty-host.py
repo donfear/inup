@@ -28,6 +28,12 @@ SAME_UPDATE_SECONDS = 0.003
 CONTROL, STATUS = 3, 4
 
 
+def settings(fd):
+    flags = termios.tcgetattr(fd)[:4]
+    flags[3] &= ~termios.PENDIN  # The kernel's own mark for typed keys that nobody has read.
+    return flags
+
+
 def set_size(fd, size):
     columns, rows = (int(part) for part in size.split("x"))
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
@@ -43,8 +49,7 @@ def shell(fd, report):
     fcntl.ioctl(fd, termios.TIOCSCTTY, 0)
     for target in (0, 1, 2):
         os.dup2(fd, target)
-    before = termios.tcgetattr(0)
-    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C is for the command.
+    before = settings(0)
     pid = os.fork()
     if pid == 0:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -59,12 +64,15 @@ def shell(fd, report):
         "cpuMs": round((usage.ru_utime + usage.ru_stime) * 1000),
         # Kilobytes on Linux, bytes on macOS.
         "maxRssMb": round(usage.ru_maxrss / (1024 if sys.platform != "darwin" else 1024 * 1024)),
-        "terminalRestored": before[:4] == termios.tcgetattr(0)[:4],
+        "terminalRestored": before == settings(0),
     }
     termios.tcdrain(1)
     os.write(report, json.dumps(result).encode() + b"\n")
 
 
+# Ctrl+C in the lab's terminal is for the lab, which then ends this. The one typed here is for the
+# command, not for the shell around it.
+signal.signal(signal.SIGINT, signal.SIG_IGN)
 master, slave = pty.openpty()
 set_size(slave, sys.argv[1])
 report_read, report_write = os.pipe()
@@ -87,6 +95,7 @@ def stop(*_):
 
 
 signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGPIPE, stop)  # The lab is gone.
 
 
 started = time.monotonic()
