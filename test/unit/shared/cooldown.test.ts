@@ -402,6 +402,55 @@ describe('applyReleaseAgeCooldown', () => {
     expect(decision.held).toMatchObject({ version: '10.0.0', count: 1 })
   })
 
+  // A version published yesterday is in the project, and the ones around it are as fresh.
+  const freshInstalled = (over: Partial<ParsedVersions> = {}) =>
+    parsed({
+      latestVersion: '3.10.0',
+      allVersions: ['3.10.0', '3.9.0', '3.8.0'],
+      publishTimes: {
+        '3.10.0': minutesAgo(30),
+        '3.9.0': minutesAgo(50),
+        '3.8.0': minutesAgo(10_000),
+      },
+      ...over,
+    })
+  const caret = { installed: semver.parse('3.10.0'), specifier: '^3.10.0' }
+
+  it('never reports a version older than the installed one', () => {
+    const decision = run(freshInstalled(), caret)
+
+    expect(decision.withheldTotal).toBe(2)
+    expect(decision.held).toBeUndefined()
+    expect(decision.heldUpgrades).toEqual([])
+  })
+
+  it('reports what is newer when the installed version is fresh itself', () => {
+    const data = freshInstalled({
+      latestVersion: '4.0.0',
+      allVersions: ['4.0.0', '3.10.0', '3.9.0', '3.8.0'],
+    })
+    data.publishTimes = { ...data.publishTimes, '4.0.0': minutesAgo(1) }
+
+    expect(run(data, caret).heldUpgrades?.map(({ version }) => version)).toEqual(['4.0.0'])
+  })
+
+  it('does not report a release older than the prerelease on offer', () => {
+    // On the prerelease channel the newest of both channels is what a project is offered.
+    const data = parsed({
+      latestVersion: '1.2.0',
+      allVersions: ['1.2.0', '1.0.2'],
+      prereleaseVersions: ['3.0.0-rc.1', '1.0.0-beta.1'],
+      publishTimes: { '1.2.0': minutesAgo(5) },
+    })
+    const beta = { installed: semver.parse('1.0.0-beta.1'), specifier: '~1.0.0-beta.1' }
+
+    expect(run(data, beta).held).toBeUndefined()
+    // Without the rc it is the newest one.
+    expect(run({ ...data, prereleaseVersions: ['1.0.0-beta.1'] }, beta).held).toMatchObject({
+      version: '1.2.0',
+    })
+  })
+
   it('reports every hold when the effective latest is an unparsable tag', () => {
     // Nothing to compare against, so filtering would silently drop real holds.
     const data = parsed({

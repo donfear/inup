@@ -5,6 +5,7 @@ import { upgradeClears } from './upgrade-clears'
 
 /** What is on offer for a package, and what the release-age cooldown holds back. */
 interface Upgrades {
+  currentVersion: string
   rangeVersion: string
   latestVersion: string
   hasRangeUpdate: boolean
@@ -19,14 +20,16 @@ interface Upgrades {
  * because of a lesser one without.
  */
 export function findHeldFix(pkg: Upgrades, vulnerableRanges: string[]): HeldFix | undefined {
+  const clears = (version: string, range: string) =>
+    upgradeClears(pkg.currentVersion, version, range)
   let best: HeldFix | undefined
   for (const held of pkg.heldUpgrades ?? []) {
-    const cleared = vulnerableRanges.filter((range) => upgradeClears(held.version, range))
+    const cleared = vulnerableRanges.filter((range) => clears(held.version, range))
     const fixesMore = cleared.some((range) => {
-      if (pkg.hasRangeUpdate && upgradeClears(pkg.rangeVersion, range)) return false
+      if (pkg.hasRangeUpdate && clears(pkg.rangeVersion, range)) return false
       // A newer major that has the fix too is no reason to hide one in the declared range.
       const latestComesFirst = pkg.hasMajorUpdate && semver.lt(pkg.latestVersion, held.version)
-      return !(latestComesFirst && upgradeClears(pkg.latestVersion, range))
+      return !(latestComesFirst && clears(pkg.latestVersion, range))
     })
     if (fixesMore && cleared.length > (best?.clears ?? 0))
       best = { ...held, clears: cleared.length }

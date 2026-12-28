@@ -46,8 +46,8 @@ function summarizeVulnerability(
     severity: vuln.severity,
     url: vuln.url,
     vulnerableVersions: vuln.vulnerable_versions,
-    fixedByRange: upgradeClears(pkg.rangeVersion, vuln.vulnerable_versions),
-    fixedByLatest: upgradeClears(pkg.latestVersion, vuln.vulnerable_versions),
+    fixedByRange: upgradeClears(pkg.currentVersion, pkg.rangeVersion, vuln.vulnerable_versions),
+    fixedByLatest: upgradeClears(pkg.currentVersion, pkg.latestVersion, vuln.vulnerable_versions),
   }))
 
   const heldFix = findHeldFix(

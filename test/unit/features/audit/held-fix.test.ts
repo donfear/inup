@@ -10,6 +10,7 @@ const held = (version: string) => ({
 })
 /** Nothing on offer: every newer version is held. */
 const onHold = (...versions: string[]) => ({
+  currentVersion: '^1.0.0',
   rangeVersion: '^1.0.0',
   latestVersion: '1.0.0',
   hasRangeUpdate: false,

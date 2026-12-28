@@ -4,6 +4,7 @@ import type { CooldownHold, HeldVersion, ReleaseAgeExcludeSetting } from './type
 import {
   buildRangeCandidates,
   findRangeTargetVersion,
+  highestOverallVersion,
   type ParsedVersions,
   partitionVersionsByReleaseAge,
   type WithheldVersion,
@@ -252,19 +253,23 @@ export function applyReleaseAgeCooldown(
   // the project is on ^9.11.0 — was withheld, but it was never going to be offered, and
   // announcing it as held back raises a false alarm on a control whose whole value is that its
   // alarms mean something. For a project on ^8.57.0 the same release is its next upgrade.
-  const reachable =
-    (installed?.prerelease.length ?? 0) > 0
-      ? [...stable.withheld, ...withheldPrerelease]
-      : stable.withheld
-  // An unparsable effective latest (a tag like `latest` as the fallback) gives nothing to
-  // compare against, so nothing is filtered out rather than silently dropping every hold.
-  const floor = semver.valid(effectiveLatest)
+  const onPrerelease = (installed?.prerelease.length ?? 0) > 0
+  const reachable = onPrerelease ? [...stable.withheld, ...withheldPrerelease] : stable.withheld
+  const latestOffer = onPrerelease
+    ? highestOverallVersion(stable.eligible, prerelease?.eligible)
+    : effectiveLatest
+  // Never below the installed version: when that is fresh itself, all that is old enough to offer
+  // may be older. Without either (a tag like `latest`) there is nothing to compare against, so
+  // nothing is filtered out rather than silently dropping every hold.
+  const [floor] = semver.rsort(
+    [installed?.version, latestOffer].filter((v): v is string => semver.valid(v) !== null)
+  )
   const reportable = reachable
     .filter(({ version }) => {
       if (rangeWithoutCooldown !== null && semver.lte(version, rangeWithoutCooldown)) {
         return semver.gt(version, rangeOffer ?? (installed as semver.SemVer))
       }
-      return (floor === null || semver.gt(version, floor)) && !neverOffered(version)
+      return (floor === undefined || semver.gt(version, floor)) && !neverOffered(version)
     })
     .sort((a, b) => semver.rcompare(a.version, b.version))
 

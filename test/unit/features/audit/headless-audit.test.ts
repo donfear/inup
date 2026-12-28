@@ -10,26 +10,33 @@ import { auditVulnerabilities, upgradeClears } from '../../../../src/features/au
 
 describe('upgradeClears', () => {
   it('reports a fix when the target escapes the affected range', () => {
-    expect(upgradeClears('1.16.1', '<1.0.0')).toBe(true)
-    expect(upgradeClears('2.0.0', '>=0.1.0 <1.5.0')).toBe(true)
+    expect(upgradeClears('^0.27.0', '1.16.1', '<1.0.0')).toBe(true)
+    expect(upgradeClears('1.4.0', '2.0.0', '>=0.1.0 <1.5.0')).toBe(true)
   })
 
   it('reports no fix when the target is still in the affected range', () => {
-    expect(upgradeClears('0.27.2', '<1.0.0')).toBe(false)
-    expect(upgradeClears('1.0.0', '>=0.0.1')).toBe(false)
+    expect(upgradeClears('^0.27.0', '0.27.2', '<1.0.0')).toBe(false)
+    expect(upgradeClears('^0.27.0', '1.0.0', '>=0.0.1')).toBe(false)
   })
 
-  it('is conservative: an unparseable target or range is NOT a fix', () => {
-    expect(upgradeClears('not-a-version', '<1.0.0')).toBe(false)
-    expect(upgradeClears('1.0.0', 'definitely-not-a-range')).toBe(false)
+  it('is conservative: an unparseable version or range is NOT a fix', () => {
+    expect(upgradeClears('^0.27.0', 'not-a-version', '<1.0.0')).toBe(false)
+    expect(upgradeClears('latest', '1.0.0', '<1.0.0')).toBe(false)
+    expect(upgradeClears('^0.27.0', '1.0.0', 'definitely-not-a-range')).toBe(false)
   })
 
   it('coerces loose target versions (prefixes) before comparing', () => {
-    expect(upgradeClears('^1.16.1', '<1.0.0')).toBe(true)
+    expect(upgradeClears('^0.27.0', '^1.16.1', '<1.0.0')).toBe(true)
   })
 
   it('does not take a declared prerelease for its release', () => {
-    expect(upgradeClears('^1.0.0-beta.2', '<1.0.0')).toBe(false)
+    expect(upgradeClears('^1.0.0-beta.2', '^1.0.0-beta.2', '<1.0.0')).toBe(false)
+  })
+
+  it('never takes an older version, or the installed one, for a fix', () => {
+    // 1.0.2 is not affected, but nobody upgrades to it from 2.0.0.
+    expect(upgradeClears('~2.0.0', '1.0.2', '>=2.0.0 <3.0.1')).toBe(false)
+    expect(upgradeClears('~2.0.0', '~2.0.0', '<1.0.0')).toBe(false)
   })
 })
 
@@ -157,6 +164,35 @@ describe('auditVulnerabilities', () => {
     })
     const open = await auditVulnerabilities([onHold], vulnerable('<2.0.0'))
     expect(open.get(onHold)).not.toHaveProperty('heldFix')
+  })
+
+  it('claims no fix when the newest version old enough is older than the installed one', async () => {
+    const fresh = {
+      ...pkg,
+      name: 'fresh',
+      currentVersion: '~2.0.0',
+      rangeVersion: '~2.0.0',
+      latestVersion: '1.0.2',
+      isOutdated: false,
+      hasRangeUpdate: false,
+      hasMajorUpdate: false,
+    }
+    const advisory = { id: 1, title: 'A', severity: 'high', url: 'u1' }
+    const found = {
+      packageName: 'fresh',
+      highestSeverity: 'high',
+      vulnerabilities: [{ ...advisory, vulnerable_versions: '>=2.0.0 <3.0.1' }],
+    }
+    const result = await auditVulnerabilities(
+      [fresh],
+      Promise.resolve(new Map([['fresh@~2.0.0', found]])) as any
+    )
+
+    expect(result.get(fresh)).toMatchObject({
+      fixedByRange: false,
+      fixedByLatest: false,
+      advisories: [{ fixedByRange: false, fixedByLatest: false }],
+    })
   })
 
   it('omits packages with no advisories', async () => {
