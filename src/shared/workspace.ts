@@ -3,6 +3,7 @@ import { dirname, join, posix, relative, sep } from 'node:path'
 import { findUp } from './fs/find-up'
 import { readOptionalFile, type UnreadableFileError } from './fs/io'
 import { realFolder } from './fs/paths'
+import { yarnVersion } from './package-manager-version'
 import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 import type { PackageManager } from './types'
 
@@ -73,7 +74,7 @@ export function findListingRoot(
       if (!workspaces) return undefined
       isInside = true
       const globs = workspaces.packages ?? workspaces
-      return lists(globs, folder, dir, packageManagerOf(folder)) ? folder : undefined
+      return lists(globs, folder, dir, packageManagerOf(folder), read) ? folder : undefined
     } catch (error) {
       unreadable.push(error as UnreadableFileError)
       return undefined
@@ -119,16 +120,19 @@ export function isUnlisted(
 }
 
 /**
- * Whether the globs of the workspace in `root` include `member`. All package managers let an
- * exclusion win wherever it stands, but npm and Bun know a way to take it back.
+ * Whether the globs of the workspace in `root` include `member`. An exclusion wins wherever it stands,
+ * but npm and Bun know a way to take it back, and Yarn 1 doesn't know exclusions at all.
  */
 function lists(
   globs: unknown,
   root: string,
   member: string,
-  packageManager: PackageManager
+  packageManager: PackageManager,
+  read = readOptionalFile
 ): boolean {
   if (!Array.isArray(globs)) return false
+  const yarn = packageManager === 'yarn' ? yarnVersion(root, read) : undefined
+  const isNewYarn = yarn !== undefined && yarn > 1
   const folder = relative(root, member).split(sep).join('/')
   // Compared as manifests, because `packages/**` includes `packages` itself.
   const matches = (glob: string) =>
@@ -142,7 +146,9 @@ function lists(
     // Only npm takes `/packages/*` for a folder of the workspace.
     if (packageManager === 'npm') glob = glob.replace(/^\.?\/+/, '')
     if (isExclusion) {
-      excluded.push(glob)
+      if (yarn !== 1) excluded.push(glob)
+      // Yarn 2 and newer leave out what is in an excluded folder, too.
+      if (isNewYarn) excluded.push(posix.join(glob, '**'))
       continue
     }
     // Bun never excludes a folder that is listed by its name.
@@ -152,7 +158,8 @@ function lists(
     for (let i = 0; packageManager === 'npm' && i < excluded.length; i++) {
       if (matchesGlob(glob, excluded[i])) excluded.splice(i, 1)
     }
-    included.push(glob)
+    // To Yarn 2 and newer, `packages/**` is only what lies in `packages`.
+    included.push(isNewYarn ? glob.replace(/\/\*\*\/?$/, '/**/*') : glob)
   }
   return included.some(matches) && !excluded.some(matches)
 }

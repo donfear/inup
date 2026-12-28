@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { findUp } from './fs/find-up'
 import { readOptionalFile } from './fs/io'
 import { isWithin, realFolder } from './fs/paths'
 import { hasLockFile, PackageManagerDetector } from './package-manager'
+import { declaredVersion, yarnVersion } from './package-manager-version'
 import type { PackageManager, PackageManagerInfo } from './types'
 import { findListingRoot, findPnpmWorkspace, findWorkspaceRoot, isUnlisted } from './workspace'
 
@@ -39,7 +39,6 @@ export class InstallPlaces {
   private readonly byProject = new Map<string, InstallPlace>()
   private readonly byRoot = new Map<string, InstallPlace>()
   private readonly managers = new Map<string, PackageManagerInfo>()
-  private readonly modernYarn = new Map<string, boolean>()
   private readonly files = new Map<string, { value?: unknown; error?: unknown }>()
 
   private readonly startedIn: string
@@ -123,20 +122,12 @@ export class InstallPlaces {
 
   /** Yarn 2 and newer take a project without a yarn.lock for a part of the one above it. */
   private yarnRefuses(dir: string): boolean {
-    const declares = PackageManagerDetector.declaredVersion(dir, 'yarn')
-    if (declares || existsSync(join(dir, 'yarn.lock'))) return false
+    if (declaredVersion(dir, 'yarn', this.read) || existsSync(join(dir, 'yarn.lock'))) return false
     return this.isModernYarn(dirname(dir))
   }
 
   private isModernYarn(dir: string): boolean {
-    if (this.packageManagerOf(dir).name !== 'yarn') return false
-    let isModern = this.modernYarn.get(dir)
-    if (isModern === undefined) {
-      const major = findUp(dir, (above) => PackageManagerDetector.majorVersion(above, 'yarn'))
-      isModern = major !== undefined && major > 1
-      this.modernYarn.set(dir, isModern)
-    }
-    return isModern
+    return this.packageManagerOf(dir).name === 'yarn' && (yarnVersion(dir, this.read) ?? 1) > 1
   }
 
   private packageManagerOf(dir: string): PackageManagerInfo {

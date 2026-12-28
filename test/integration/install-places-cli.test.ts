@@ -252,6 +252,23 @@ describe('inup --apply installs', { timeout: 60_000 }, () => {
     ])
   })
 
+  it.each([
+    { version: 'Yarn 1, which knows no exclusions, at the root', yarn: 1, places: ['.'] },
+    { version: 'Yarn 4 not at the root', yarn: 4, places: ['packages/x'] },
+  ])('an excluded folder with $version', async ({ yarn, places }) => {
+    const lockfile = yarn === 1 ? '# yarn lockfile v1\n' : '__metadata:\n  version: 8\n'
+    writeAll({
+      'package.json': JSON.stringify({ workspaces: ['packages/*', '!packages/x'] }),
+      'yarn.lock': lockfile,
+      'packages/x/package.json': manifest(),
+      'packages/x/yarn.lock': lockfile,
+    })
+    const { code, installs, stdout } = await inup(['--apply'])
+    expect(installs).toEqual(places.map((place) => `yarn install --no-immutable in ${place}`))
+    expect(stdout).not.toContain('Not installed')
+    expect(code).toBe(0)
+  })
+
   it('one below a pnpm workspace so that pnpm does not take the workspace for it', async () => {
     writeAll({
       'package.json': manifest(),

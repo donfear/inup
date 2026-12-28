@@ -34,9 +34,9 @@ describe('workspace', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  // Each row was tried with npm 10 and 12, Bun 1.5, pnpm 11 and 12. `yes` names those that count the
-  // folder as a member.
-  const ALL = ['npm', 'bun', 'pnpm']
+  // Each row was tried with npm 10 and 12, Bun 1.5, pnpm 11 and 12, Yarn 1 and 4. `yes` names those
+  // that count the folder as a member.
+  const ALL = ['npm', 'bun', 'pnpm', 'yarn 1', 'yarn 4']
   const GLOBS: [globs: string[], dir: string, yes: string[]][] = [
     [['packages/*'], 'packages/app', ALL],
     [['packages/*'], 'examples/app', []],
@@ -47,24 +47,29 @@ describe('workspace', () => {
     [['packages/*/'], 'packages/app', ALL],
     [['{packages,libs}/*'], 'packages/app', ALL],
     [['packages/**'], 'packages/a/b', ALL],
-    [['packages/**'], 'packages', ALL],
+    [['packages/**'], 'packages', ['npm', 'bun', 'pnpm', 'yarn 1']],
     [['*'], '.app', []],
     [['.app'], '.app', ALL],
-    [['packages/*', '!packages/app'], 'packages/app', []],
-    [['!packages/app', 'packages/*'], 'packages/app', []],
-    [['packages/*', '!./packages/app'], 'packages/app', []],
-    [['packages/*', '!/packages/app'], 'packages/app', ['bun', 'pnpm']],
-    [['packages/*', '!packages/app/**'], 'packages/app', []],
-    [['packages/*', '!**/app'], 'packages/app', []],
-    [['packages/*', '!packages/app', 'packages/app'], 'packages/app', ['npm', 'bun']],
-    [['packages/*', '!packages/app', './packages/app/'], 'packages/app', ['npm', 'bun']],
-    [['packages/*', '!packages/app', 'packages/*'], 'packages/app', []],
-    [['packages/*', '!packages/app', 'packages/{app,b}'], 'packages/app', []],
-    [['packages/app', '!packages/app', 'packages/*'], 'packages/app', ['bun']],
-    [['packages/**', '!packages/x/**', 'packages/x/a'], 'packages/x/a', ['npm', 'bun']],
-    [['packages/**', '!packages/x/**', 'packages/x/a'], 'packages/x/b', ['npm']],
-    [['packages/**', '!packages/x/**', 'packages/x/*'], 'packages/x/a', ['npm']],
-    [['packages/*', '!packages/a', '!packages/a/**', 'packages/a'], 'packages/a', ['bun']],
+    [['packages/*', '!packages/app'], 'packages/app', ['yarn 1']],
+    [['!packages/app', 'packages/*'], 'packages/app', ['yarn 1']],
+    [['packages/*', '!./packages/app'], 'packages/app', ['yarn 1']],
+    [['packages/*', '!/packages/app'], 'packages/app', ['bun', 'pnpm', 'yarn 1', 'yarn 4']],
+    [['packages/*', '!packages/app/**'], 'packages/app', ['yarn 1']],
+    [['packages/**', '!packages/a'], 'packages/a/b', ['npm', 'bun', 'pnpm', 'yarn 1']],
+    [['packages/*', '!**/app'], 'packages/app', ['yarn 1']],
+    [['packages/*', '!packages/app', 'packages/app'], 'packages/app', ['npm', 'bun', 'yarn 1']],
+    [['packages/*', '!packages/app', './packages/app/'], 'packages/app', ['npm', 'bun', 'yarn 1']],
+    [['packages/*', '!packages/app', 'packages/*'], 'packages/app', ['yarn 1']],
+    [['packages/*', '!packages/app', 'packages/{app,b}'], 'packages/app', ['yarn 1']],
+    [['packages/app', '!packages/app', 'packages/*'], 'packages/app', ['bun', 'yarn 1']],
+    [['packages/**', '!packages/x/**', 'packages/x/a'], 'packages/x/a', ['npm', 'bun', 'yarn 1']],
+    [['packages/**', '!packages/x/**', 'packages/x/a'], 'packages/x/b', ['npm', 'yarn 1']],
+    [['packages/**', '!packages/x/**', 'packages/x/*'], 'packages/x/a', ['npm', 'yarn 1']],
+    [
+      ['packages/*', '!packages/a', '!packages/a/**', 'packages/a'],
+      'packages/a',
+      ['bun', 'yarn 1'],
+    ],
   ]
 
   it.each(GLOBS)('%j and %s: %j', (globs, dir, yes) => {
@@ -76,6 +81,12 @@ describe('workspace', () => {
       expect(listing(join('object', dir), packageManager).root).toBe(
         isMember ? 'object' : undefined
       )
+    }
+
+    const lockfiles = { 'yarn 1': '# yarn lockfile v1\n', 'yarn 4': '__metadata:\n  version: 9\n' }
+    for (const [version, lockfile] of Object.entries(lockfiles)) {
+      write('w/yarn.lock', lockfile)
+      expect(listing(join('w', dir), 'yarn').root).toBe(yes.includes(version) ? 'w' : undefined)
     }
 
     write('pnpm/pnpm-workspace.yaml', JSON.stringify({ packages: globs }))

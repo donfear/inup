@@ -5,6 +5,7 @@ import { parse as parseIni } from 'ini'
 import { readOptionalFile, type UnreadableFileError } from '../fs/io'
 import { realFolder } from '../fs/paths'
 import { PackageManagerDetector } from '../package-manager'
+import { majorVersion } from '../package-manager-version'
 import type { PackageManager } from '../types'
 import { findListingRoot, findPnpmWorkspace } from '../workspace'
 
@@ -224,9 +225,7 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
     older = { sources: [env, own, outer, ...machine], until: 11, root: pnpm.root }
   }
   const major =
-    older &&
-    (PackageManagerDetector.majorVersion(older.root, packageManager) ??
-      PackageManagerDetector.majorVersion(dir, packageManager))
+    older && (majorVersion(older.root, packageManager) ?? majorVersion(dir, packageManager))
   if (older && major !== undefined && major < older.until) return { orders: [older] }
 
   const config: NpmConfigSources = { orders: [{ sources: [env, project, ...machine] }] }

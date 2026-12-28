@@ -5,7 +5,7 @@ import chalk from 'chalk'
 import semver from 'semver'
 import { isValidMinimumReleaseAge } from './config'
 import { findUp } from './fs/find-up'
-import { PackageManagerDetector } from './package-manager'
+import { declaredVersion } from './package-manager-version'
 import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 import type { InstallReleaseAge, PackageManager } from './types'
 import { findListingRoot, findPnpmWorkspace } from './workspace'
@@ -174,7 +174,7 @@ export function readInstallReleaseAge(
   startDir: string | null
 ): InstallReleaseAge | null {
   const dir = startDir && installDir(pm, startDir)
-  const version = pm === 'yarn' && dir && PackageManagerDetector.declaredVersion(dir, pm)
+  const version = pm === 'yarn' && dir && declaredVersion(dir, pm)
   const hasBuiltInDay =
     version && semver.valid(version) !== null && semver.gte(version, YARN_WITH_BUILT_IN_DAY)
   return readReleaseAge(READERS[pm], dir, { warn: () => {}, builtIn: hasBuiltInDay ? DAY : null })

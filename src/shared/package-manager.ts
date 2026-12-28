@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import chalk from 'chalk'
 import { findUp } from './fs/find-up'
-import { readOptionalText, readPackageJson } from './fs/io'
+import { readPackageJson } from './fs/io'
 import { PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 import type { PackageManager, PackageManagerInfo, UpgradeOptions } from './types'
 import { findWorkspaceRoot } from './workspace'
@@ -113,34 +113,6 @@ export class PackageManagerDetector {
    */
   static detectQuietly(dir: string): PackageManager | undefined {
     return PackageManagerDetector.find(dir, { quiet: true })?.name
-  }
-
-  /** The version in `packageManager` of the package.json in `dir`, when that names `name`. */
-  static declaredVersion(dir: string, name: PackageManager): string | undefined {
-    try {
-      const { packageManager } = readPackageJson(join(dir, 'package.json'))
-      const declared = /^(\w+)@(\d.*)/.exec(packageManager ?? '')
-      return declared?.[1] === name ? declared[2] : undefined
-    } catch {
-      return undefined // No package.json, or an invalid one.
-    }
-  }
-
-  /**
-   * The major version of `name` that the project in `dir` uses, where it can be told without running
-   * it: from `packageManager`, and for Yarn also from the format of the lockfile. Files that can't be
-   * read tell nothing.
-   */
-  static majorVersion(dir: string, name: PackageManager): number | undefined {
-    const declared = PackageManagerDetector.declaredVersion(dir, name)
-    if (declared) return Number.parseInt(declared, 10)
-    if (name !== 'yarn') return undefined
-    try {
-      const lockfile = readOptionalText(join(dir, 'yarn.lock'))
-      return lockfile ? (lockfile.includes('# yarn lockfile v1') ? 1 : 2) : undefined
-    } catch {
-      return undefined
-    }
   }
 
   private static find(cwd: string, { quiet = false } = {}): PackageManagerInfo | null {
