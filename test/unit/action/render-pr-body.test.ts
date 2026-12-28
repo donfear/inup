@@ -496,7 +496,7 @@ describe('render-pr-body release-age cooldown section', () => {
 
     expect(body).not.toContain('Everything is up to date. 🎉')
     expect(body).toContain('### ⏳ Held by release-age cooldown')
-    expect(body).toContain('| `axios` | 1.9.0 | 30m ago | 23h | 1 |')
+    expect(body).toContain('| `axios` | 1.9.0 | 30m ago | 23h | 1 | — |')
   })
 
   it('appends the held table after the upgrade sections', async () => {
@@ -518,7 +518,7 @@ describe('render-pr-body release-age cooldown section', () => {
     })
 
     expect(body).toContain('### ✅ Applied in this PR')
-    expect(body).toContain('| `axios` | 1.9.0 | 3d ago | 4d | 3 |')
+    expect(body).toContain('| `axios` | 1.9.0 | 3d ago | 4d | 3 | — |')
     expect(body.indexOf('### Updates')).toBeLessThan(body.indexOf('Held by release-age cooldown'))
   })
 
@@ -541,7 +541,7 @@ describe('render-pr-body release-age cooldown section', () => {
       heldByCooldown: [hold({ ageMinutes: 150, eligibleInMinutes: 90 })],
     })
 
-    expect(body).toContain('| `axios` | 1.9.0 | 2h ago | 1h | 1 |')
+    expect(body).toContain('| `axios` | 1.9.0 | 2h ago | 1h | 1 | — |')
   })
 
   it('says "next run" rather than a zero wait for a version about to clear', async () => {
@@ -567,8 +567,8 @@ describe('render-pr-body release-age cooldown section', () => {
     })
 
     expect(body).toContain('[!WARNING]')
-    expect(body).toContain('**10080** minutes, but the registry returned no publish times')
-    expect(body).toContain('no effect')
+    expect(body).toContain('The release-age cooldown (7d) had **no effect** on this run')
+    expect(body).toContain('the registry returned no publish times')
   })
 
   it('stays quiet when the cooldown ran normally', async () => {
@@ -582,6 +582,106 @@ describe('render-pr-body release-age cooldown section', () => {
 
     expect(body).not.toContain('[!WARNING]')
     expect(body).toContain('Held by release-age cooldown')
+  })
+
+  it('names where the cooldown was set, which need not be the input of this Action', async () => {
+    const body = (publishTimesAvailable: boolean) =>
+      renderPrBody({
+        schemaVersion: 2,
+        summary: { ...baseSummary, total: 12, heldByCooldown: 1 },
+        outdated: [],
+        heldByCooldown: [hold()],
+        cooldown: { minimumReleaseAge: 10080, source: '.yarnrc.yml', publishTimesAvailable },
+      })
+
+    for (const text of [await body(true), await body(false)]) {
+      expect(text).toContain('release-age cooldown (7d, from `.yarnrc.yml`)')
+      expect(text).not.toContain('minimum-release-age')
+    }
+  })
+
+  describe('with the fix for a known vulnerability held back', () => {
+    const vulnerability = {
+      count: 1,
+      highestSeverity: 'critical',
+      fixedByRange: false,
+      fixedByLatest: false,
+      heldFix: {
+        version: '1.0.1',
+        ageMinutes: 60,
+        eligibleInMinutes: 10020,
+        clears: 1,
+        takeEarly: 'add "@acme/vuln@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml',
+      },
+      advisories: [],
+    }
+    const held = (overrides = {}) =>
+      hold({ name: '@acme/vuln', current: '^1.0.0', version: '1.0.1', vulnerability, ...overrides })
+    const cooldown = {
+      minimumReleaseAge: 10080,
+      source: 'pnpm-workspace.yaml',
+      publishTimesAvailable: true,
+    }
+
+    it('says so first, with the version and how to take it, and never "up to date"', async () => {
+      const body = await renderPrBody({
+        schemaVersion: 2,
+        summary: { ...baseSummary, total: 2, vulnerable: 2, heldByCooldown: 1 },
+        outdated: [],
+        heldByCooldown: [held(), held({ packageJsonPath: '/repo/apps/web/package.json' })],
+        cooldown,
+      })
+
+      expect(body).not.toContain('up to date')
+      expect(body).toContain(
+        '> The release-age cooldown (7d, from `pnpm-workspace.yaml`) holds back the fix for a known vulnerability.'
+      )
+      const line =
+        '> - `@acme/vuln` `^1.0.0` → **1.0.1** — 1 advisory(ies), highest 🟣 critical, published 1h ago, 6d left. To take it now: `add "@acme/vuln@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`.'
+      expect(body.split(line)).toHaveLength(2)
+      expect(body.indexOf('[!CAUTION]')).toBeLessThan(body.indexOf('### ⏳ Held'))
+      expect(body).toContain(
+        '| 🔴 not fixed by any upgrade, 1.0.1 has a fix but is held by the cooldown |'
+      )
+    })
+
+    it('says how many it fixes, and leaves the wait off once it is over', async () => {
+      const heldFix = { ...vulnerability.heldFix, eligibleInMinutes: 0 }
+      const body = await renderPrBody({
+        schemaVersion: 2,
+        summary: { ...baseSummary, total: 1, heldByCooldown: 1 },
+        outdated: [],
+        heldByCooldown: [held({ vulnerability: { ...vulnerability, count: 3, heldFix } })],
+      })
+
+      expect(body).toContain('The release-age cooldown holds back')
+      expect(body).toContain('3 advisory(ies), fixes 1, highest 🟣 critical, published 1h ago. To')
+    })
+
+    it('has it next to the upgrades that do not fix it', async () => {
+      const upgrade = {
+        name: '@acme/vuln',
+        current: '^1.0.0',
+        range: '1.0.0',
+        latest: '2.0.0',
+        type: 'dependencies',
+        packageJsonPath: '/repo/package.json',
+        hasMajorUpdate: true,
+        vulnerability: { ...vulnerability, fixedByLatest: true },
+      }
+      const body = await renderPrBody({
+        schemaVersion: 2,
+        summary: { ...baseSummary, total: 1, outdated: 1, vulnerable: 1, heldByCooldown: 1 },
+        outdated: [upgrade],
+        heldByCooldown: [held({ vulnerability: upgrade.vulnerability })],
+        cooldown,
+      })
+
+      expect(body.indexOf('[!CAUTION]')).toBeLessThan(body.indexOf('### Updates'))
+      expect(body).toContain(
+        '🟠 fixed only by major (latest), 1.0.1 has a fix but is held by the cooldown'
+      )
+    })
   })
 
   it('omits the section for a schemaVersion 1 report with no held field', async () => {
@@ -646,5 +746,272 @@ describe('render-pr-body release-age cooldown section', () => {
     expect(body).toContain('### ↩️ Reverted: fails `npm test`')
     expect(body).toContain('they are **not in this PR**')
     expect(body).toContain('| `broken` | ^1.0.0 | 1.2.0 |')
+    expect(body).not.toContain('install fails')
+  })
+
+  it('says which upgrades --verify put back because the install failed', async () => {
+    const entry = {
+      current: '^1.0.0',
+      range: '1.2.0',
+      latest: '1.2.0',
+      type: 'dependencies',
+      packageJsonPath: '/repo/package.json',
+      hasMajorUpdate: false,
+      revertedByVerify: 'npm test',
+    }
+    const summary = { ...baseSummary, total: 2, outdated: 2 }
+    const uninstallable = { ...entry, name: 'uninstallable', installFailed: true }
+    const both = await renderPrBody({
+      schemaVersion: 2,
+      summary,
+      outdated: [uninstallable, { ...entry, name: 'broken' }],
+    })
+    const [, failsTests, failsInstall] = both.split('### ↩️ Reverted: ')
+    expect(failsTests).toMatch(/^fails `npm test`\n/)
+    expect(failsTests).toContain('| `broken` | ^1.0.0 | 1.2.0 |')
+    expect(failsTests).not.toContain('| `uninstallable` |')
+    expect(failsInstall).toMatch(/^the install fails\n/)
+    expect(failsInstall).toContain('they are **not in this PR**')
+    expect(failsInstall).toContain('| `uninstallable` | ^1.0.0 | 1.2.0 |')
+
+    const one = await renderPrBody({ schemaVersion: 2, summary, outdated: [uninstallable] })
+    expect(one).not.toContain('npm test')
+  })
+})
+
+describe('render-pr-body with a failed audit', () => {
+  const entry = (name: string, overrides = {}) => ({
+    name,
+    current: '^1.0.0',
+    range: '1.1.0',
+    latest: '1.1.0',
+    type: 'dependencies',
+    packageJsonPath: '/repo/package.json',
+    hasMajorUpdate: false,
+    ...overrides,
+  })
+
+  it('names the packages that were not checked, next to those that were', async () => {
+    const vulnerability = {
+      count: 1,
+      highestSeverity: 'high',
+      fixedByRange: true,
+      fixedByLatest: true,
+      advisories: [],
+    }
+    const body = await renderPrBody({
+      schemaVersion: 2,
+      summary: { ...baseSummary, total: 4, outdated: 4, vulnerable: 1, auditFailed: 1 },
+      outdated: [
+        entry('axios', { vulnerability }),
+        entry('left-pad'),
+        entry('@acme/x', { auditFailed: true }),
+        entry('@acme/x', { auditFailed: true, packageJsonPath: '/repo/app/package.json' }),
+      ],
+    })
+
+    expect(body).toContain('1 with known vulnerabilities')
+    expect(body).toContain(
+      '> [!WARNING]\n> **1** package(s) could not be checked for known vulnerabilities, because the request to their registry failed: `@acme/x`.\n> They may have some.'
+    )
+    expect(body).toContain(
+      '| `@acme/x` | ^1.0.0 | ^1.1.0 | 1.1.0 | dependencies | ✅ | — | not checked |'
+    )
+    expect(body).toContain('| `left-pad` | ^1.0.0 | ^1.1.0 | 1.1.0 | dependencies | ✅ | — | — |')
+  })
+
+  it('names packages the cooldown holds back that were not checked, too', async () => {
+    const held = {
+      name: '@acme/x',
+      current: '^1.0.0',
+      version: '1.1.0',
+      ageMinutes: 60,
+      eligibleInMinutes: 60,
+      count: 1,
+      auditFailed: true,
+    }
+    const body = await renderPrBody({
+      schemaVersion: 2,
+      summary: { ...baseSummary, total: 1, vulnerable: null, auditFailed: 1, heldByCooldown: 1 },
+      outdated: [],
+      heldByCooldown: [held],
+      cooldown: { minimumReleaseAge: 1440, source: '.npmrc', publishTimesAvailable: true },
+    })
+
+    expect(body).toContain('**1** package(s) could not be checked')
+    expect(body).toContain('| `@acme/x` | 1.1.0 | 1h ago | 1h | 1 | not checked |')
+  })
+
+  it('does not count vulnerabilities when nothing was checked, and names five packages', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
+    const body = await renderPrBody({
+      schemaVersion: 2,
+      summary: { ...baseSummary, total: 7, outdated: 7, vulnerable: null, auditFailed: 7 },
+      outdated: names.map((name) => entry(name, { auditFailed: true })),
+    })
+
+    expect(body).toContain('(0 with a major available, not checked for known vulnerabilities)')
+    expect(body).not.toContain('with known vulnerabilities')
+    expect(body).toContain('**7** package(s)')
+    expect(body).toContain('`a`, `b`, `c`, `d`, `e` and 2 more.')
+  })
+
+  it('says nothing about a clean audit', async () => {
+    const body = await renderPrBody({
+      schemaVersion: 2,
+      summary: { ...baseSummary, total: 1, outdated: 1, auditFailed: 0 },
+      outdated: [entry('axios')],
+    })
+
+    expect(body).toContain('0 with known vulnerabilities')
+    expect(body).not.toContain('[!WARNING]')
+  })
+})
+
+describe('render-pr-body with vulnerabilities that no upgrade on offer fixes', () => {
+  const advisory = (ghsa: string, overrides = {}) => ({
+    id: 1,
+    title: `[merge](https://evil.example) ${ghsa}`,
+    severity: 'high',
+    url: `https://github.com/advisories/${ghsa}`,
+    vulnerableVersions: '<9.0.0',
+    fixedByRange: false,
+    fixedByLatest: false,
+    ...overrides,
+  })
+  const open = (name: string, reason: string, overrides: object = {}, vulnerability = {}) => ({
+    name,
+    current: '^1.0.0',
+    latest: '1.0.0',
+    type: 'dependencies',
+    packageJsonPath: '/repo/package.json',
+    reason,
+    vulnerability: {
+      count: 1,
+      highestSeverity: 'high',
+      fixedByRange: false,
+      fixedByLatest: false,
+      advisories: [advisory('GHSA-aaaa-bbbb-cccc')],
+      ...vulnerability,
+    },
+    ...overrides,
+  })
+  const report = (vulnerableWithoutUpdate: object[], more = {}) => ({
+    schemaVersion: 2,
+    summary: { ...baseSummary, total: 4, vulnerable: vulnerableWithoutUpdate.length },
+    outdated: [],
+    heldByCooldown: [],
+    vulnerableWithoutUpdate,
+    unaudited: [],
+    ignored: [],
+    ...more,
+  })
+  const SECTION = '### 🔓 Known vulnerabilities without an upgrade'
+
+  it('names them, with what keeps the fix away, and is never "up to date"', async () => {
+    const body = await renderPrBody(
+      report([
+        open('request', 'noFix'),
+        open('request', 'noFix', { packageJsonPath: '/repo/app/package.json' }),
+        open('capped', 'ignoreMajor', { latest: '2.0.0' }),
+        open('worse', 'noFix', { latest: '2.0.0', heldByCooldown: { version: '1.0.1' } }),
+        open('lost', 'notChecked'),
+      ])
+    )
+    expect(body).not.toContain('up to date')
+    expect(body).toContain(
+      '0 with known vulnerabilities). **4** more with a known vulnerability, but no upgrade.'
+    )
+    expect(body).toContain(SECTION)
+    const row = (name: string, why: string) =>
+      `| \`${name}\` | ^1.0.0 | 1 advisory(ies), highest 🔴 high: [GHSA-aaaa-bbbb-cccc](https://github.com/advisories/GHSA-aaaa-bbbb-cccc) | ${why} |`
+    expect(body.split(row('request', 'no version fixes it'))).toHaveLength(2)
+    expect(body).toContain(row('capped', '2.0.0 fixes it, `ignoreMajor` holds it back'))
+    expect(body).toContain(row('worse', 'no version fixes it'))
+    expect(body).toContain(row('lost', 'not checked whether a version fixes it'))
+  })
+
+  it('links only to advisories, and shows nothing else the registry wrote', async () => {
+    const advisories = [
+      advisory('GHSA-aaaa-bbbb-cccc'),
+      advisory('GHSA-dddd-eeee-ffff', { url: 'https://evil.example/GHSA-dddd-eeee-ffff' }),
+      advisory('x', { url: 'https://github.com/advisories/x) [y](https://evil.example' }),
+    ]
+    const body = await renderPrBody(
+      report([open('request', 'noFix', {}, { count: 3, advisories })])
+    )
+    expect(body).toContain('3 advisory(ies), highest 🔴 high: [GHSA-aaaa-bbbb-cccc](https://')
+    expect(body).not.toContain('evil.example')
+
+    const without = await renderPrBody(report([open('request', 'noFix', {}, { advisories: [] })]))
+    expect(without).toContain('| 1 advisory(ies), highest 🔴 high | no version fixes it |')
+  })
+
+  it('has them next to the upgrades', async () => {
+    const outdated = [
+      {
+        name: 'zod',
+        current: '^1.0.0',
+        range: '1.1.0',
+        latest: '1.1.0',
+        type: 'dependencies',
+        packageJsonPath: '/repo/package.json',
+        hasMajorUpdate: false,
+      },
+    ]
+    const summary = { ...baseSummary, total: 2, outdated: 1, vulnerable: 1 }
+    const body = await renderPrBody(report([open('request', 'noFix')], { outdated, summary }))
+    expect(body).toContain(' **1** more with a known vulnerability, but no upgrade.')
+    expect(body.indexOf(SECTION)).toBeGreaterThan(body.indexOf('### Updates'))
+  })
+
+  it('leaves a fix that the cooldown holds back to the warning about it', async () => {
+    const heldFix = { version: '1.0.1', clears: 1, ageMinutes: 60, eligibleInMinutes: 60 }
+    const { vulnerability } = open('waiting', 'heldByCooldown', {}, { heldFix })
+    const held = {
+      name: 'waiting',
+      current: '^1.0.0',
+      version: '1.0.1',
+      ageMinutes: 60,
+      eligibleInMinutes: 60,
+      count: 1,
+      vulnerability,
+    }
+    const body = await renderPrBody(
+      report([open('waiting', 'heldByCooldown', {}, { heldFix })], { heldByCooldown: [held] })
+    )
+    expect(body).toContain('holds back the fix for a known vulnerability')
+    expect(body).toContain(' **1** more with a known vulnerability, but no upgrade.')
+    expect(body).not.toContain(SECTION)
+  })
+
+  it('does not say that an upgrade fixes nothing when nobody was asked', async () => {
+    const vulnerability = {
+      count: 1,
+      highestSeverity: 'high',
+      fixedByRange: false,
+      fixedByLatest: false,
+      fixUnknown: true,
+      advisories: [advisory('GHSA-aaaa-bbbb-cccc')],
+    }
+    const { vulnVerdict } = await import(actionModuleUrl)
+    expect(vulnVerdict(vulnerability)).toBe('⚪ not checked whether an upgrade fixes it')
+    const entry = { ...open('zod', ''), range: '1.1.0', latest: '1.1.0', vulnerability }
+    const body = await renderPrBody(report([], { outdated: [entry] }))
+    expect(body).toContain(' — not checked whether an upgrade clears it\n')
+    expect(body).not.toContain('not cleared by upgrade')
+    expect(body).not.toContain('not fixed by any upgrade')
+  })
+
+  it('names packages that were not audited when there is nothing to upgrade', async () => {
+    const unaudited = [
+      { registry: 'https://npm.acme.dev', reason: 'HTTP 503', packages: ['@acme/x', '@acme/y'] },
+      { registry: null, reason: 'no registry', packages: ['@acme/x'] },
+    ]
+    const body = await renderPrBody(report([], { unaudited }))
+    expect(body).toContain('**2** package(s) could not be checked for known vulnerabilities')
+    expect(body).toContain('`@acme/x`, `@acme/y`.')
+    expect(body).not.toContain('Everything is up to date')
+    expect(body).toContain('No upgrades were found.')
   })
 })

@@ -41,13 +41,13 @@ Scanned 212 declared dependencies. Packages with a compatible update: 9, with a 
 
 ## Next steps
 
-- `inup --apply --agent` writes the compatible updates and installs. Add `--verify "<test command>"` to put back the ones the tests fail with.
+- `inup --apply --agent` writes the compatible updates and installs. Add `--verify "npm test"`, or whatever runs the tests here, to put back the ones they fail with.
 - `inup undici --apply --agent` writes only the updates that fix a vulnerability.
-- `inup <names> --agent --changelog` shows what a breaking update changes.
+- `inup NAMES --agent --changelog` shows what a breaking update changes.
 
 ## Vulnerable: a compatible update fixes it
 
-- undici ^7.10.0 → 7.11.0: moderate, Denial of Service in undici https://github.com/advisories/GHSA-…
+- undici ^7.10.0 → 7.11.0: moderate, `Denial of service in undici` https://github.com/advisories/GHSA-aaaa-bbbb-cccc
 
 ## Compatible updates
 
@@ -64,8 +64,10 @@ Scanned 212 declared dependencies. Packages with a compatible update: 9, with a 
 | `inup react vite --agent` | All there is on a few packages: the files that declare them and every advisory. |
 | `inup vite --agent --changelog` | The release notes between your version and the latest, breaking releases first. |
 | `inup --apply --agent` | Writes the compatible updates, installs, and says what was written and what is left. |
-| `inup --apply --verify "npm test" --agent` | The same, and puts back each upgrade the tests fail with. Shows the end of the tests' output when they fail, and nothing when they pass. |
+| `inup --apply --verify "npm test" --agent` | The same, and puts back each upgrade that the tests fail with or that can't be installed. Shows the end of the tests' output when they fail, and nothing when they pass. |
 | `inup vite --apply --target latest --agent` | Writes one breaking update. |
+
+Vulnerable packages come sorted by what fixes them: a compatible update, a breaking one, a version that the cooldown or `ignoreMajor` holds back, or nothing yet. The last two are in the report even when there is nothing to upgrade. inup asks the registry about the installed version and about each version it offers, so "not affected" and "fixes it" are answers, not guesses. What the registry didn't answer, and what your config ignores, is listed under "Not checked".
 
 Exit codes are the same as for [every other run](cli.md#exit-codes): 0 when it worked, 2 when it failed, with the reason on stderr. The report is all there is on stdout.
 
@@ -74,8 +76,8 @@ For a program, use [`--json`](json-schema.md) and its JSON Schema. It has every 
 ## Is it safe?
 
 - `--agent` without `--apply` changes nothing.
-- `--apply` doesn't cross a breaking version unless the agent asks for `--target latest`, and changes nothing in a `package.json` but the versions.
+- `--apply` doesn't cross a breaking version (below 1.0.0, a new 0.y is one) unless the agent asks for `--target latest`, and changes nothing in a `package.json` but the versions.
 - Your rules hold for the agent as well: [`ignore`](configuration.md#ignore), [`ignoreMajor`](configuration.md#ignoremajor), [`verify`](configuration.md#verify) and the [release-age cooldown](configuration.md#minimumreleaseage).
-- Release notes, deprecation messages and advisory titles are written by strangers, and could try to give your agent instructions. inup removes what a person would not see (HTML comments, invisible characters), quotes the rest and labels release notes as data. That makes an attack harder, not impossible: review what your agent did, as you would any change.
+- Release notes, deprecation messages and advisory titles are written by strangers, and could try to give your agent instructions. So could the names in a `package.json` you didn't write. inup removes what a person would not see (HTML comments, invisible characters) and puts the rest in code quotes, where it can't pass for a heading, a step or a link of the report. A name that a shell could run is left out of the commands inup suggests, and release notes are labeled as data. That makes an attack harder, not impossible: review what your agent did, as you would any change.
 
 There is no MCP server, because there is nothing to add: an agent that can update dependencies can already run a command.

@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import chalk from 'chalk'
 import { findUp } from './fs/find-up'
-import { readPackageJson } from './fs/io'
+import { readOptionalText, readPackageJson } from './fs/io'
 import type { PackageManager, PackageManagerInfo, UpgradeOptions } from './types'
 
 /**
@@ -90,6 +90,23 @@ export class PackageManagerDetector {
   /** The same answer as `detect`, npm fallback included, without its warnings: for reading config. */
   static detectQuietly(cwd: string): PackageManager {
     return (PackageManagerDetector.find(cwd, { quiet: true }) ?? PACKAGE_MANAGERS.npm).name
+  }
+
+  /**
+   * The major version of `name` that the project in `dir` uses, where it can be told without running
+   * it: from `packageManager`, and for Yarn also from the format of the lockfile.
+   */
+  static majorVersion(dir: string, name: PackageManager): number | undefined {
+    try {
+      const { packageManager } = readPackageJson(join(dir, 'package.json'))
+      const declared = /^(\w+)@(\d+)/.exec(packageManager ?? '')
+      if (declared?.[1] === name) return Number(declared[2])
+    } catch {
+      // No package.json, or an invalid one: the lockfile may still tell.
+    }
+    const lockfile = name === 'yarn' && readOptionalText(join(dir, 'yarn.lock'))
+    if (!lockfile) return undefined
+    return lockfile.includes('# yarn lockfile v1') ? 1 : 2
   }
 
   private static find(cwd: string, { quiet = false } = {}): PackageManagerInfo | null {
@@ -205,6 +222,22 @@ export class PackageManagerDetector {
       return PackageManagerDetector.isWorkspaceRoot(dir, pmInfo) ? dir : undefined
     })
     return root ?? null
+  }
+
+  /**
+   * The directory whose install covers `dir`: the root of the workspace above it, whichever package
+   * manager it is for, or `dir` itself. A lockfile on the way up belongs to a project of its own,
+   * such as an example inside of a monorepo.
+   */
+  static findProjectRoot(dir: string): string {
+    const root = findUp(dir, (above) => {
+      // The filesystem root itself is never treated as a workspace root.
+      if (dirname(above) === above) return undefined
+      const { pnpm, npm } = PACKAGE_MANAGERS
+      if ([pnpm, npm].some((pm) => PackageManagerDetector.isWorkspaceRoot(above, pm))) return above
+      return LOCK_FILES.some(({ file }) => existsSync(join(above, file))) ? dir : undefined
+    })
+    return resolve(root ?? dir)
   }
 
   private static isWorkspaceRoot(dir: string, pmInfo: PackageManagerInfo): boolean {

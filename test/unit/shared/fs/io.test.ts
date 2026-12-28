@@ -1,12 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { debugLog } from '../../../../src/shared/debug-logger'
 import {
   collectDependenciesAsync,
+  readOptionalFile,
+  readOptionalText,
   readPackageJson,
   replaceDependencyVersions,
+  UnreadableFileError,
 } from '../../../../src/shared/fs/io'
 
 describe('replaceDependencyVersions', () => {
@@ -47,6 +50,11 @@ describe('replaceDependencyVersions', () => {
     expect(
       upgrade(`{${elsewhere}"dependencies":{"a":"1","nested":{"a":"1"}}}`, { a: '2' }).content
     ).toBe(`{${elsewhere}"dependencies":{"a":"2","nested":{"a":"1"}}}`)
+
+    const after = elsewhere.slice(0, -1)
+    expect(upgrade(`{"dependencies":{"a":"1"},${after}}`, { a: '2' }).content).toBe(
+      `{"dependencies":{"a":"2"},${after}}`
+    )
   })
 
   it('is not misled by brackets, quotes and backslashes inside strings', () => {
@@ -225,5 +233,58 @@ describe('collectDependenciesAsync', () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('config files that need not exist', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'inup-optional-'))
+  })
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('reads the text without a byte order mark', () => {
+    writeFileSync(join(dir, 'file'), '\uFEFFtext')
+    expect(readOptionalText(join(dir, 'file'))).toBe('text')
+    expect(readOptionalFile(join(dir, 'file'), 'text', (text) => text.length)).toBe(4)
+  })
+
+  it('has none where there is no file, or a folder', () => {
+    writeFileSync(join(dir, 'file'), '')
+    for (const path of [join(dir, 'missing'), join(dir, 'file', 'below'), dir]) {
+      expect(readOptionalText(path)).toBeNull()
+      expect(readOptionalFile(path, 'JSON', JSON.parse)).toBeNull()
+    }
+  })
+
+  it('says why a file cannot be used, without a word of what is in it', () => {
+    const file = join(dir, 'file')
+    const failure = (read: () => unknown) => {
+      try {
+        read()
+      } catch (error) {
+        return error
+      }
+      return undefined
+    }
+    writeFileSync(file, Buffer.from('s3cret', 'utf16le'))
+    expect(failure(() => readOptionalText(file))).toEqual(
+      new UnreadableFileError(file, 'it is not UTF-8 text')
+    )
+    writeFileSync(file, 's3cret')
+    expect(failure(() => readOptionalFile(file, 'JSON', JSON.parse))).toEqual(
+      new UnreadableFileError(file, 'it is not valid JSON')
+    )
+  })
+
+  it.skipIf(process.platform === 'win32')('names the error of the system', () => {
+    // A link to itself fails for everybody, unlike a missing permission, which root doesn't need.
+    const file = join(dir, 'loop')
+    symlinkSync(file, file)
+    expect(() => readOptionalText(file)).toThrow(`could not read ${file} (ELOOP)`)
   })
 })

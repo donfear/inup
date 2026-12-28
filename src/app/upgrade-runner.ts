@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { auditKey, describeHeldFixes, type HeldFixNotice } from '../features/audit'
 import { getPerformanceTracker } from '../features/debug'
 import {
   type InteractiveSessionHandle,
@@ -22,6 +23,7 @@ import type {
   PackageUpgradeChoice,
   UpgradeOptions,
 } from '../shared/types'
+import { isBreakingUpgrade } from '../shared/versions'
 import { InteractiveUI } from './interactive-ui'
 
 /**
@@ -179,14 +181,24 @@ export class UpgradeRunner {
       printWarnings()
       const outdatedPackages = this.detector.getOutdatedPackagesOnly(latestPackages)
       if (!progress.isLoading && outdatedPackages.length === 0 && selectedChoices.length === 0) {
-        // A failed registry lookup says nothing about whether the package is current.
-        console.log(
-          progress.failed > 0
-            ? chalk.yellow(
-                `⚠️  No updates found, but ${progress.failed} package(s) could not be checked — the registry lookup failed.`
-              )
-            : chalk.green('✅ Everything is up to date — no upgrades needed.')
-        )
+        const heldFixes = this.describeHeldFixes(selection)
+        ConsoleUtils.showProgress('Checking for known vulnerabilities…')
+        const { unfixed, unaudited } = await this.findUnfixed(latestPackages, selection)
+        ConsoleUtils.clearProgress()
+        if (progress.failed > 0) {
+          // A failed registry lookup says nothing about whether the package is current.
+          console.log(
+            chalk.yellow(
+              `⚠️  No updates found, but ${progress.failed} package(s) could not be checked — the registry lookup failed.`
+            )
+          )
+        } else if (unfixed.length > 0) {
+          console.log(chalk.yellow('No updates found.'))
+        } else if (heldFixes.length === 0) {
+          console.log(chalk.green('✅ Everything is up to date — no upgrades needed.'))
+        }
+        if (heldFixes.length > 0) console.log(chalk.yellow(`⚠️  ${heldFixes.join('\n')}`))
+        if (unfixed.length > 0) console.log(chalk.yellow(`⚠️  ${unfixed.join('\n')}`))
         // Saying "up to date" and stopping there would hide the fact that newer
         // versions exist and were deliberately withheld.
         const held = countHeldPackages(latestPackages, { hiddenOnly: true })
@@ -194,6 +206,14 @@ export class UpgradeRunner {
           console.log(
             chalk.yellow(
               `⏳ ${held} package(s) have a newer version held by the release-age cooldown.`
+            )
+          )
+        }
+        // The picker closed without showing its "Audit failed".
+        if (unaudited > 0) {
+          console.log(
+            chalk.yellow(
+              `⚠️  ${unaudited} package(s) could not be checked for known vulnerabilities — the audit failed.`
             )
           )
         }
@@ -265,6 +285,56 @@ export class UpgradeRunner {
     }
   }
 
+  /** What the audit found of vulnerabilities whose fix the cooldown holds back, as lines to print. */
+  private describeHeldFixes(selection: SelectionList): string[] {
+    const cooldown = this.detector.getCooldownDiagnostics()
+    if (!cooldown) return []
+    const notices: HeldFixNotice[] = []
+    for (const { name, currentVersionSpecifier, vulnerability } of selection.items) {
+      if (!vulnerability?.heldFix) continue
+      const { count, highestSeverity, heldFix } = vulnerability
+      notices.push({ name, current: currentVersionSpecifier, count, highestSeverity, heldFix })
+    }
+    return describeHeldFixes(notices, cooldown)
+  }
+
+  /**
+   * Known vulnerabilities that stay, as lines to print, when there is nothing to upgrade to. The
+   * picker lists upgrades, so most of these packages have no row, and "up to date" would hide them.
+   * `unaudited` counts the packages nobody could be asked about.
+   */
+  private async findUnfixed(
+    packages: PackageInfo[],
+    selection: SelectionList
+  ): Promise<{ unfixed: string[]; unaudited: number }> {
+    const audit = await this.ui.getDeclaredAudit()
+    const rows = new Map(
+      selection.items.map((row) => [auditKey(row.name, row.currentVersionSpecifier), row])
+    )
+    const names = new Set<string>()
+    const lines = new Set<string>()
+    const unaudited = new Set<string>()
+    for (const { name, currentVersion, unpublished } of packages) {
+      // One of the repo's own: npm knows another package by that name.
+      if (unpublished) continue
+      const key = auditKey(name, currentVersion)
+      const row = rows.get(key)
+      if (!row && audit?.failed.has(key)) unaudited.add(name)
+      if (row?.vulnerability?.heldFix) continue
+      const found = audit?.advisories.get(key)
+      const count = row?.vulnerability?.count ?? found?.vulnerabilities.length ?? 0
+      const severity = row?.vulnerability?.highestSeverity ?? found?.highestSeverity
+      if (count === 0) continue
+      names.add(name)
+      lines.add(`  ${name}  ${currentVersion}  [vuln: ${count} ${severity}]`)
+    }
+    const title = `${names.size} package(s) have a known vulnerability that no upgrade on offer fixes:`
+    return {
+      unfixed: names.size > 0 ? [title, ...lines] : [],
+      unaudited: unaudited.size + this.ui.getUnauditedCount(),
+    }
+  }
+
   private checkPrerequisites(): void {
     // Check if package.json exists
     if (!this.detector.hasPackageJson()) {
@@ -304,8 +374,10 @@ export class UpgradeRunner {
       `${chalk.cyan(packageJsonPaths.size.toString())} package.json file(s) will be modified`
     )
 
-    const rangeUpgrades = selectedChoices.filter((c) => c.upgradeType === 'range').length
-    const majorUpgrades = selectedChoices.filter((c) => c.upgradeType === 'latest').length
+    const majorUpgrades = selectedChoices.filter((c) =>
+      isBreakingUpgrade(c.currentVersionSpecifier, c.targetVersion)
+    ).length
+    const rangeUpgrades = selectedChoices.length - majorUpgrades
 
     if (rangeUpgrades > 0) {
       console.log(`  ${chalk.yellow('●')} ${rangeUpgrades} minor/patch upgrade(s)`)

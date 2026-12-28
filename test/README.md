@@ -27,7 +27,8 @@ test/
 ├── integration/             # Integration tests
 │   ├── package-managers.test.ts
 │   ├── services.test.ts
-│   └── apply-config-invariant.test.ts
+│   ├── apply-config-invariant.test.ts
+│   └── vulnerable-versions.test.ts    # the built CLI against a local registry
 ├── fixtures/                # Test fixtures and factories
 │   ├── test-package/        # Sample package for integration detection tests
 │   ├── package-info-factory.ts        # makePackageInfo(overrides)
@@ -35,6 +36,10 @@ test/
 │   └── performance-snapshot-factory.ts # makeSnapshot(overrides)
 └── helpers/                 # Shared test infrastructure
     ├── setup.ts             # hoisted() wrapper around vi.hoisted
+    ├── cli-project.ts       # createCliProject() — built CLI, registry and npm for one test file
+    ├── known-advisories.ts  # knownFor() — what an audit found out, for unit tests
+    ├── advisory-endpoint.ts # answers about advisories the way npm's bulk endpoint does
+    ├── screen.ts            # screenOf(output) — what a terminal shows after it
     ├── fake-stdin.ts        # installFakeStdin() — raw-mode TTY stand-in
     └── terminal-capture.ts  # captureStdout()/captureStderr() with geometry
 ```
@@ -67,6 +72,24 @@ function/branch coverage drops below the configured floor.
 - Genuinely untestable code (e.g. `process.on('exit')` emergency handlers that
   only run during real process teardown) is marked with `/* v8 ignore start */`
   … `/* v8 ignore stop */` and a comment explaining why. Use this sparingly.
+
+## Testing what a run prints and writes
+
+A bug that people saw in a report, an exit code or a written file gets a test that
+runs the built CLI, because parts that are right one by one can still add up to a
+wrong report. **`createCliProject(packages, advisories)`**
+([helpers/cli-project.ts](helpers/cli-project.ts)) builds the CLI once per test file
+and starts an npm registry on this machine. `reset(files)` sets up a project,
+`inup(args)` runs in it and returns stdout, stderr, the exit code and every advisory
+request, and `read(path)` shows what is on the disk afterwards. Its `npm` installs
+the lowest version each range allows, or refuses to. No request leaves the machine.
+
+The advisory endpoint answers like npm's: only about the versions it was asked
+about, and with only the ranges they are in. A stub that always returns every
+advisory hides a missing question.
+
+These runs are processes of their own, so they add nothing to the coverage. The
+branches still need unit tests.
 
 ## Testing the interactive TUI
 
@@ -157,25 +180,29 @@ Integration tests verify the tool works correctly with real package managers:
 
 ## CI/CD Testing
 
-### Unit Test Workflow ([test.yml](../.github/workflows/test.yml))
+### Every pull request ([ci.yml](../.github/workflows/ci.yml))
 
-- **Operating Systems**: Ubuntu, macOS, Windows (Node 24)
-- **Coverage**: `pnpm test:coverage` runs in a dedicated job and enforces the
-  thresholds; reports are uploaded as workflow artifacts.
+- **Quality**: formatting, lint, types, build, and the contents of the package.
+- **Test**, on Ubuntu, macOS and Windows with Node 24, and on Ubuntu with the oldest supported
+  Node: all unit and integration tests. Ubuntu with Node 24 also checks the coverage thresholds
+  and the README badges.
+- **Upgrade with real package managers**, a step of the Node 24 jobs: see below.
 
-### Package Manager Integration Workflow ([test-package-managers.yml](../.github/workflows/test-package-managers.yml))
+### Pull requests that change the native core ([native.yml](../.github/workflows/native.yml))
 
-Tests real package manager interactions (npm, yarn, pnpm, bun + workspaces).
-Runs on push to main, pull requests, and a weekly schedule.
+Builds and tests the Rust core on all 8 platforms. Every push to `main` runs it too.
 
-### Standard CI ([ci.yml](../.github/workflows/ci.yml))
+### Real package managers
 
-Runs on every push/PR:
+[test/e2e/package-managers.mjs](e2e/package-managers.mjs) upgrades a single package and a
+workspace with the real npm, pnpm, Yarn and Bun, from the real registry. Then it checks that the
+lockfile matches and that Node loads the new version.
 
-- Formatting checks
-- Unit tests
-- Build verification
-- Architecture boundary checks (`test/unit/architecture.test.ts`)
+```bash
+pnpm build
+node test/e2e/package-managers.mjs           # all four, side by side
+node test/e2e/package-managers.mjs pnpm yarn # only these
+```
 
 ## Writing Tests
 

@@ -16,10 +16,12 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { registryTargetMock } = vi.hoisted(() => ({
-  registryTargetMock: vi.fn((): { origin: string; pathPrefix: string; authHeader?: string } => ({
-    origin: 'http://127.0.0.1:1',
-    pathPrefix: '',
-  })),
+  registryTargetMock: vi.fn(
+    (): { origin: string; pathPrefix: string; authHeader?: string } | null => ({
+      origin: 'http://127.0.0.1:1',
+      pathPrefix: '',
+    })
+  ),
 }))
 vi.mock('../../../../src/shared/registry/registry-config', () => ({
   registryTargetFor: registryTargetMock,
@@ -247,6 +249,18 @@ describe('downloadNativeCore', () => {
     expect(seen[0].url).toBe('/inup-windows-x64')
   })
 
+  it('leaves out of its errors what a download link is signed with', async () => {
+    const signed = `${origin.replace('//', '//user:hunter2@')}/cdn/addon.tgz?signature=hunter3`
+    publish({ tarball: signed, integrity: sri(tarball) })
+    const error = await downloadNativeCore({
+      cacheRoot,
+      version: VERSION,
+      abi: ABI,
+      integrity: PINNED,
+    }).catch((e: unknown) => e)
+    expect((error as Error).message).toBe(`GET ${origin}/cdn/addon.tgz returned 404`)
+  })
+
   it('gives up after too many redirects', async () => {
     publish({ tarball: `${origin}/loop`, integrity: sri(tarball) })
     routes.set('/loop', (_req, res) => res.writeHead(301, { location: '/loop' }).end())
@@ -318,5 +332,12 @@ describe('downloadNativeCore', () => {
     writeFileSync(join(cacheRoot, 'unrelated'), '')
     await downloadNativeCore({ cacheRoot, version: VERSION, abi: ABI, integrity: PINNED })
     expect(seen.map((r) => r.authorization)).toEqual([undefined, undefined])
+  })
+  it('asks nobody when the npm config leaves the registry open', async () => {
+    registryTargetMock.mockReturnValue(null)
+    await expect(
+      downloadNativeCore({ cacheRoot, version: VERSION, abi: ABI, integrity: PINNED })
+    ).rejects.toThrow(`the npm config has no usable registry for inup-${ABI}`)
+    expect(seen).toEqual([])
   })
 })

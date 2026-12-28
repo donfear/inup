@@ -1,0 +1,133 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  describeHeldFixes,
+  fetchVulnerabilitiesPerVersion,
+  findHeldFix,
+  KnownAdvisories,
+} from '../../../../src/features/audit'
+import { advisoryEndpoint } from '../../../helpers/advisory-endpoint'
+
+const held = (version: string) => ({
+  version,
+  publishedAt: '2026-12-28T00:00:00.000Z',
+  ageMinutes: 60,
+  eligibleInMinutes: 10_020,
+  takeEarly: `add "vuln@${version}" to minimumReleaseAgeExclude in pnpm-workspace.yaml`,
+})
+/** Nothing on offer: every newer version is held. */
+const onHold = (...versions: string[]) => ({
+  name: 'vuln',
+  rangeVersion: '^1.0.0',
+  latestVersion: '1.0.0',
+  hasRangeUpdate: false,
+  hasMajorUpdate: false,
+  heldUpgrades: versions.map(held),
+})
+
+/** The held fix of a package declared as ^1.0.0, after the registry was asked about every version. */
+async function heldFix(pkg: Parameters<typeof findHeldFix>[0], ...affected: string[]) {
+  const ranges = affected.map((range, i) => ({
+    ghsa: `G${i}`,
+    severity: 'high',
+    ranges: { [i]: range },
+  }))
+  vi.stubGlobal('fetch', advisoryEndpoint({ vuln: ranges }).fetch)
+  const declared = [{ name: 'vuln', version: '^1.0.0' }]
+  const known = new KnownAdvisories(declared, await fetchVulnerabilitiesPerVersion(declared))
+  const versions = (pkg.heldUpgrades ?? []).map(({ version }) => version)
+  await known.ask([{ name: 'vuln', versions: [pkg.rangeVersion, pkg.latestVersion, ...versions] }])
+  return findHeldFix(pkg, known.of('vuln', '^1.0.0') ?? [], known)
+}
+
+describe('findHeldFix', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('is the lowest held version that clears the advisories', async () => {
+    expect(await heldFix(onHold('1.0.1', '1.0.2', '2.0.0'), '<1.0.2')).toEqual({
+      ...held('1.0.2'),
+      clears: 1,
+    })
+  })
+
+  it('is undefined when nothing is held, or no held version clears anything', async () => {
+    expect(await heldFix({ ...onHold(), heldUpgrades: undefined }, '<1.0.1')).toBeUndefined()
+    expect(await heldFix(onHold('1.0.1'), '<=1.9.9')).toBeUndefined()
+  })
+
+  it('counts a fix for one advisory of two, and prefers a version that clears both', async () => {
+    // The critical one must not go unmentioned because of one that has no fix at all.
+    expect(await heldFix(onHold('1.0.1'), '<1.0.1', '<=1.9.9')).toMatchObject({
+      version: '1.0.1',
+      clears: 1,
+    })
+    expect(await heldFix(onHold('1.0.1', '1.0.2'), '<1.0.1', '<1.0.2')).toMatchObject({
+      version: '1.0.2',
+      clears: 2,
+    })
+  })
+
+  it('stays out of it when an upgrade on offer already fixes the same', async () => {
+    const inRange = { ...onHold('1.0.2'), rangeVersion: '1.0.1', hasRangeUpdate: true }
+    expect(await heldFix(inRange, '<1.0.1')).toBeUndefined()
+    const older = { ...onHold('3.0.0'), latestVersion: '2.0.0', hasMajorUpdate: true }
+    expect(await heldFix(older, '<2.0.0')).toBeUndefined()
+  })
+
+  it('names the held fix in the range when only a newer major on offer has it', async () => {
+    const backport = { ...onHold('1.0.1'), latestVersion: '2.0.0', hasMajorUpdate: true }
+    expect(await heldFix(backport, '<1.0.1')).toMatchObject({ version: '1.0.1' })
+  })
+
+  it('is no version that trades one vulnerability for another', async () => {
+    expect(await heldFix(onHold('1.0.1'), '<1.0.1', '>=1.0.1 <1.0.2')).toBeUndefined()
+    expect(await heldFix(onHold('1.0.1', '1.0.2'), '<1.0.1', '>=1.0.1 <1.0.2')).toMatchObject({
+      version: '1.0.2',
+      clears: 1,
+    })
+  })
+
+  it('is no version that the registry was not asked about', () => {
+    const advisory = { id: 1, title: 'A', severity: 'high' as const, url: 'u' }
+    const open = [{ ...advisory, vulnerable_versions: '<1.0.1' }]
+    expect(findHeldFix(onHold('1.0.1'), open, new KnownAdvisories())).toBeUndefined()
+  })
+})
+
+describe('describeHeldFixes', () => {
+  const cooldown = { minimumReleaseAge: 10_080, source: 'pnpm-workspace.yaml' }
+  const vulnerable = {
+    name: 'vuln',
+    current: '^1.0.0',
+    count: 1,
+    highestSeverity: 'critical' as const,
+    heldFix: { ...held('1.0.1'), clears: 1 },
+  }
+
+  it('says what is open, which version fixes it, what holds it and how to take it early', () => {
+    expect(describeHeldFixes([vulnerable], cooldown)).toEqual([
+      '1 package(s) have a known vulnerability whose fix the release-age cooldown (7d, from pnpm-workspace.yaml) holds back:',
+      '  vuln  ^1.0.0 → 1.0.1  [vuln: 1 critical]  published 1h ago, 6d left',
+      '    To take it now, add "vuln@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml.',
+    ])
+  })
+
+  it('has one entry per package and range, however many files declare it', () => {
+    const lines = describeHeldFixes(
+      [vulnerable, { ...vulnerable }, { ...vulnerable, current: '~1.0.0' }],
+      cooldown
+    )
+    expect(lines).toHaveLength(5)
+    expect(lines[0]).toMatch(/^1 package\(s\)/)
+  })
+
+  it('says when the held version fixes only some, and when it is due', () => {
+    const heldFix = { ...held('1.0.1'), eligibleInMinutes: 0, clears: 1 }
+    expect(describeHeldFixes([{ ...vulnerable, count: 3, heldFix }], cooldown)[1]).toBe(
+      '  vuln  ^1.0.0 → 1.0.1  [vuln: 3 critical, fixes 1]  published 1h ago'
+    )
+  })
+
+  it('is empty when there is nothing to say', () => {
+    expect(describeHeldFixes([], cooldown)).toEqual([])
+  })
+})

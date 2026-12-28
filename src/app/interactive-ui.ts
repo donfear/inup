@@ -69,6 +69,16 @@ export class InteractiveUI {
     this.cooldown.unsupported = unsupported
   }
 
+  /** Rows whose advisories could not be fetched: without a badge, but not known to be safe. */
+  public getUnauditedCount(): number {
+    return this.vulnerabilityAuditController.getProgress().failed
+  }
+
+  /** What the audit found about every declared version: most of them have no row. */
+  public getDeclaredAudit(): ReturnType<VulnerabilityAuditController['getDeclaredAudit']> {
+    return this.vulnerabilityAuditController.getDeclaredAudit()
+  }
+
   private sessionOptions(): SessionDisplayOptions {
     return { ...this.options, cooldown: this.cooldown, onlyPackages: this.onlyPackages }
   }

@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   prefetchSecurityAudit: vi.fn(),
   setCooldownHeldCount: vi.fn(),
   setCooldownUnsupported: vi.fn(),
+  getUnauditedCount: vi.fn(() => 0),
+  getDeclaredAudit: vi.fn<() => Promise<unknown>>(async () => null),
   uiOptions: [] as unknown[],
   performanceTracker: {
     start: vi.fn(),
@@ -51,6 +53,8 @@ vi.mock('../../../src/app/interactive-ui', () => ({
     prefetchSecurityAudit = mocks.prefetchSecurityAudit
     setCooldownHeldCount = mocks.setCooldownHeldCount
     setCooldownUnsupported = mocks.setCooldownUnsupported
+    getUnauditedCount = mocks.getUnauditedCount
+    getDeclaredAudit = mocks.getDeclaredAudit
   },
 }))
 
@@ -77,6 +81,7 @@ vi.mock('../../../src/shared/package-manager', () => ({
 
 vi.mock('../../../src/shared/terminal', () => ({
   ConsoleUtils: {
+    showProgress: vi.fn(),
     clearProgress: mocks.clearProgress,
   },
 }))
@@ -734,6 +739,147 @@ describe('UpgradeRunner terminal handoff', () => {
     logSpy.mockRestore()
   })
 
+  describe('with only held packages left', () => {
+    const hold = {
+      version: '1.0.1',
+      publishedAt: '2026-07-26T14:51:07.269Z',
+      ageMinutes: 60,
+      eligibleInMinutes: 60,
+    }
+    const heldPackage = {
+      name: 'vuln',
+      currentVersion: '^1.0.0',
+      isOutdated: false,
+      heldByCooldown: { ...hold, count: 1 },
+    }
+    const heldFix = { ...hold, clears: 1, takeEarly: 'add "vuln@1.0.1" to the list' }
+
+    /** The lines printed after the picker closed over one held package, audited to `vulnerability`. */
+    const summary = async (
+      vulnerability: Record<string, unknown> | undefined,
+      { failed = 0, cooldown = true } = {}
+    ) => {
+      mocks.getCooldownDiagnostics.mockReturnValue(
+        cooldown
+          ? ({ minimumReleaseAge: 120, source: '.npmrc', publishTimesAvailable: true } as never)
+          : null
+      )
+      mocks.insertResolvedPackages.mockImplementation((selection: any) => {
+        selection.insert([
+          { name: 'vuln', currentVersionSpecifier: '^1.0.0', type: 'dependencies', vulnerability },
+          { name: 'other', currentVersionSpecifier: '^1.0.0', type: 'dependencies' },
+        ])
+      })
+      mocks.streamOutdatedPackages.mockImplementation(async (onEvent: any) => {
+        const progress = { resolved: 1, total: 1, failed, isLoading: false }
+        const packageInfo = [heldPackage]
+        onEvent({ type: 'package', payload: { packageName: 'vuln', packageInfo, progress } })
+        onEvent({ type: 'complete', payload: { packages: [heldPackage], progress } })
+      })
+      mocks.getOutdatedPackagesOnly.mockReturnValue([])
+      mocks.selectPackagesToUpgradeProgressive.mockResolvedValue([])
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      await new UpgradeRunner({ cwd: '/repo' }).run()
+      const printed = logSpy.mock.calls.map(([line]) => String(line)).join('\n')
+      logSpy.mockRestore()
+      mocks.getCooldownDiagnostics.mockReturnValue(null)
+      return printed
+    }
+    const vulnerable = { count: 1, highestSeverity: 'critical', heldFix }
+
+    it('names the held fix instead of "up to date"', async () => {
+      const printed = await summary(vulnerable)
+      expect(printed).not.toContain('up to date')
+      expect(printed).toContain('whose fix the release-age cooldown (2h, from .npmrc) holds back:')
+      expect(printed).toContain('To take it now, add "vuln@1.0.1" to the list.')
+    })
+
+    it('names it below the failed lookups too', async () => {
+      const printed = await summary(vulnerable, { failed: 2 })
+      expect(printed).toMatch(/2 package\(s\) could not be checked.*known vulnerability/s)
+    })
+
+    it('says so when the audit failed', async () => {
+      mocks.getUnauditedCount.mockReturnValueOnce(1)
+      expect(await summary(undefined)).toContain(
+        '1 package(s) could not be checked for known vulnerabilities — the audit failed.'
+      )
+      expect(await summary(undefined)).not.toContain('vulnerabilities')
+    })
+
+    it('names a vulnerability that no version fixes instead of "up to date"', async () => {
+      const printed = await summary({ count: 1, highestSeverity: 'critical' })
+      expect(printed).not.toContain('up to date')
+      expect(printed).toContain('No updates found.')
+      expect(printed).toContain(
+        '1 package(s) have a known vulnerability that no upgrade on offer fixes:\n  vuln  ^1.0.0  [vuln: 1 critical]'
+      )
+      expect(printed).toContain('1 package(s) have a newer version held')
+    })
+  })
+
+  describe('with nothing to pick, so that the picker closed by itself', () => {
+    const declared = (name: string, more = {}) => ({
+      name,
+      currentVersion: '^1.0.0',
+      isOutdated: false,
+      ...more,
+    })
+    const found = (count: number, highestSeverity: string | null) => ({
+      vulnerabilities: Array.from({ length: count }, (_, id) => ({ id })),
+      highestSeverity,
+    })
+    const summary = async (packages: object[], audit: unknown, failed = 0) => {
+      mocks.getDeclaredAudit.mockResolvedValueOnce(audit)
+      mocks.streamOutdatedPackages.mockImplementation(async (onEvent: any) => {
+        const progress = { resolved: 1, total: 1, failed, isLoading: false }
+        onEvent({ type: 'complete', payload: { packages, progress } })
+      })
+      mocks.getOutdatedPackagesOnly.mockReturnValue([])
+      mocks.selectPackagesToUpgradeProgressive.mockResolvedValue([])
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      await new UpgradeRunner({ cwd: '/repo' }).run()
+      const printed = logSpy.mock.calls.map(([line]) => String(line)).join('\n')
+      logSpy.mockRestore()
+      return printed
+    }
+
+    it('names the known vulnerabilities, once for each range', async () => {
+      const packages = [declared('request'), declared('request'), declared('ip'), declared('zod')]
+      const advisories = new Map([
+        ['request@^1.0.0', found(2, 'high')],
+        ['ip@^1.0.0', found(1, 'low')],
+        ['zod@^1.0.0', found(0, null)],
+      ])
+      const printed = await summary(packages, { advisories, failed: new Set() })
+      expect(printed).not.toContain('up to date')
+      expect(printed).toContain(
+        '2 package(s) have a known vulnerability that no upgrade on offer fixes:\n  request  ^1.0.0  [vuln: 2 high]\n  ip  ^1.0.0  [vuln: 1 low]'
+      )
+      expect(await summary(packages, { advisories, failed: new Set() }, 1)).toMatch(
+        /1 package\(s\) could not be checked.*known vulnerability/s
+      )
+    })
+
+    it('says nothing of a package of the repo that npm has under the same name', async () => {
+      const advisories = new Map([['mine@^1.0.0', found(1, 'high')]])
+      const own = [declared('mine', { unpublished: true })]
+      const printed = await summary(own, { advisories, failed: new Set(['mine@^1.0.0']) })
+      expect(printed).toContain('up to date')
+      expect(printed).not.toContain('vulnerabilit')
+    })
+
+    it('says when they were not checked', async () => {
+      const failed = new Set(['request@^1.0.0', 'ip@^1.0.0'])
+      const packages = [declared('request'), declared('request'), declared('ip'), declared('zod')]
+      expect(await summary(packages, { advisories: new Map(), failed })).toContain(
+        '2 package(s) could not be checked for known vulnerabilities — the audit failed.'
+      )
+      // With --no-audit nobody asked for it.
+      expect(await summary(packages, null)).not.toContain('vulnerabilities')
+    })
+  })
+
   it('exits with "No packages selected" when selection returns empty', async () => {
     mocks.selectPackagesToUpgradeProgressive.mockResolvedValue([])
 
@@ -997,6 +1143,32 @@ describe('UpgradeRunner terminal handoff', () => {
       errorSpy.mockRestore()
       logSpy.mockRestore()
     }
+  })
+
+  it('counts an upgrade as major when it is breaking, not when its range is left behind', async () => {
+    const choice = (from: string, to: string, upgradeType = 'latest') => ({
+      name: 'next',
+      packageJsonPath: '/repo/package.json',
+      dependencyType: 'dependencies',
+      upgradeType,
+      targetVersion: to,
+      currentVersionSpecifier: from,
+    })
+    mocks.selectPackagesToUpgradeProgressive.mockResolvedValue([
+      choice('~1.2.0', '~1.9.0'),
+      choice('0.2.0', '0.3.0'),
+      choice('^1.0.0', '^1.1.0', 'range'),
+    ])
+    mocks.confirmUpgrade.mockResolvedValue(true)
+    mocks.upgradePackages.mockResolvedValue(undefined)
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    await new UpgradeRunner({ cwd: '/repo' }).run()
+    const logged = logSpy.mock.calls.flat().join('\n')
+    logSpy.mockRestore()
+
+    expect(logged).toContain('2 minor/patch upgrade(s)')
+    expect(logged).toContain('1 major upgrade(s)')
   })
 
   it('summarizes major-only upgrades in the confirmation banner', async () => {

@@ -1,12 +1,19 @@
-import { relative } from 'node:path'
 import * as semver from 'semver'
 import { formatAge } from '../../shared/duration'
 import { checkNodeEngineCompatibility } from '../../shared/engines'
-import { visibleText } from '../../shared/untrusted-text'
-import { toComparableVersion } from '../../shared/versions'
-import { type HeadlessAdvisory, upgradeClears } from '../audit'
+import { isPackageName } from '../../shared/package-names'
+import { shellArgument } from '../../shared/shell-argument'
+import { longestBacktickRun } from '../../shared/untrusted-text'
+import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
+import { upgradeClears, type VersionAdvisory, worstFirst } from '../audit'
 import type { ReleaseHistory } from '../changelog'
-import type { HeadlessReport, HeadlessReportEntry } from './types'
+import { quoted } from './quoted-report'
+import type {
+  HeadlessReport,
+  HeadlessReportEntry,
+  HeadlessVulnerableWithoutUpdate,
+  NoUpdateReason,
+} from './types'
 
 /** How the run was started, for the parts of the report that say what to do next. */
 export interface AgentReportContext {
@@ -26,8 +33,10 @@ export interface AgentReportContext {
 const DETAILED_ROWS = 10
 // Agents see a limited amount of a command's output, often 30,000 characters.
 const ROWS_PER_SECTION = 200
-const QUOTE_CHARS = 200
 const NAMES_IN_COMMAND = 20
+const NAMES_LISTED = 20
+// Stands for names in a command. Not <names>: shells read < and > as files to read and write.
+const NAMES = 'NAMES'
 
 /** Where one package stands now: after --apply, seen from what was written. */
 interface Row {
@@ -38,12 +47,30 @@ interface Row {
   /** Newest version the declared range allows, when it is newer than the declared one. */
   compatible?: string
   /** Newest version past the declared range. */
-  breaking?: string
+  beyond?: string
+  /** Whether `beyond` is a breaking update. `~1.2.3` also leaves 1.3.0 out, which is none. */
+  breaks: boolean
   /** Installed for each of the files; undefined where nothing is. */
   installed: Set<string | undefined>
-  /** The advisories that still apply to the declared range, worst first. */
-  advisories: HeadlessAdvisory[]
-  entry: HeadlessReportEntry
+  /** The advisories that still apply to the declared version or the installed one, worst first. */
+  advisories: VersionAdvisory[]
+  declaredIsVulnerable: boolean
+  /** The advisories of the other versions named here. One that is missing was not checked. */
+  known: Map<string, VersionAdvisory[]>
+  entry: Entry
+}
+
+/** A package with an update, or one with a known vulnerability and none. */
+type Entry = HeadlessReportEntry & { reason?: NoUpdateReason }
+
+/** What a vulnerable package needs, in the order of the report. */
+const OUTLOOKS = {
+  compatible: 'a compatible update fixes it',
+  beyond: 'only an update outside the declared range fixes it',
+  breaking: 'only a breaking update fixes it',
+  held: 'the fix is held back',
+  none: 'no update fixes everything',
+  unknown: 'whether an update fixes it was not checked',
 }
 
 /**
@@ -51,33 +78,42 @@ interface Row {
  * monorepo the JSON lists a package once per manifest, thousands of lines in all; here it is one
  * line per package, the most urgent first, with the commands that act on it.
  */
-export function renderAgentReport(report: HeadlessReport, context: AgentReportContext): string {
-  const rows = toRows(report.outdated, context.root)
+export function renderAgentReport(
+  unquoted: HeadlessReport,
+  { only, ...unquotedContext }: AgentReportContext
+): string {
+  // From here on, nothing in the report can be more than a word or a quotation.
+  const report = quoted(unquoted, unquotedContext.root)
+  const context = quoted({ ...unquotedContext, only }, unquotedContext.root)
+  const entries = [...unquoted.outdated, ...unquoted.vulnerableWithoutUpdate]
+  const args = commandArguments(entries, only, context.only)
+
+  const rows = toRows([...report.outdated, ...report.vulnerableWithoutUpdate.map(asEntry)])
   const own = rows.filter((row) => !row.peer)
   const detailed = rows.length <= DETAILED_ROWS
 
-  const vulnerable = own.filter((row) => row.advisories.length > 0)
-  const fixedBy = (row: Row, version?: string) =>
-    version !== undefined &&
-    row.advisories.every((advisory) => upgradeClears(version, advisory.vulnerableVersions))
-  const easyFix = vulnerable.filter((row) => fixedBy(row, row.compatible))
-  const hardFix = vulnerable.filter((row) => !easyFix.includes(row) && fixedBy(row, row.breaking))
-  const noFix = vulnerable.filter((row) => !easyFix.includes(row) && !hardFix.includes(row))
+  const vulnerable = own.filter((row) => row.advisories.length > 0).sort(bySeverity)
   const rest = own.filter((row) => row.advisories.length === 0)
-
   const rowLines = (list: Row[]) => list.flatMap((row) => describe(row, detailed))
   const sections = [
     `# inup report\n\n${[...headline(report, own, context), ''].join('\n')}`.trimEnd(),
-    section('Next steps', nextSteps(own, detailed, report, context)),
-    section('Upgraded', upgradedLines(report.outdated, context.root)),
-    section('Vulnerable: a compatible update fixes it', rowLines(bySeverity(easyFix))),
-    section('Vulnerable: only a breaking update fixes it', rowLines(bySeverity(hardFix))),
-    section('Vulnerable: no update fixes everything', rowLines(bySeverity(noFix))),
+    section('Next steps', nextSteps(own, detailed, report, context, args)),
+    section('Upgraded', upgradedLines(report.outdated)),
+    ...Object.entries(OUTLOOKS).map(([outlook, title]) =>
+      section(
+        `Vulnerable: ${title}`,
+        rowLines(vulnerable.filter((row) => outlookOf(row) === outlook))
+      )
+    ),
     section('Compatible updates', rowLines(rest.filter((row) => row.compatible))),
-    section('Breaking updates', rowLines(rest.filter((row) => !row.compatible))),
+    section(
+      'Updates outside the declared range',
+      rowLines(rest.filter((row) => !row.compatible && !row.breaks))
+    ),
+    section('Breaking updates', rowLines(rest.filter((row) => !row.compatible && row.breaks))),
     section('Peer ranges, which inup never writes', rowLines(rows.filter((row) => row.peer))),
     section(...cooldownLines(report)),
-    section('Not checked', uncheckedLines(report, context.root)),
+    section('Not checked', uncheckedLines(report, rows)),
     ...(report.changelogs ?? []).map(renderHistory),
   ]
   return sections.filter(Boolean).join('\n\n')
@@ -92,21 +128,30 @@ function section(title: string, lines: string[]): string {
   return `## ${title}\n\n${shown.join('\n')}\n- and ${more} more: name packages (\`inup "@scope/*" --agent\`) or use --json`
 }
 
+/** A vulnerable package without an update, as an entry that names none. */
+function asEntry({ reason, ...entry }: HeadlessVulnerableWithoutUpdate): Entry {
+  const { current: range, latest } = entry
+  // A newer version that is not on offer is one that ignoreMajor rules out.
+  const majorIgnored = newer(latest, range) !== undefined
+  return { ...entry, reason, range, hasMajorUpdate: false, majorIgnored }
+}
+
 /** One row per package and set of targets, however many manifests declare it. */
-function toRows(entries: HeadlessReportEntry[], root: string): Row[] {
+function toRows(entries: Entry[]): Row[] {
   const rows = new Map<string, Row>()
   for (const entry of entries) {
     const declared = entry.applied ?? entry.current
     const compatible = newer(entry.range, declared)
-    const breaking = entry.hasMajorUpdate ? newer(entry.latest, compatible ?? declared) : undefined
-    const advisories = (entry.vulnerability?.advisories ?? []).filter(
-      ({ vulnerableVersions }) =>
-        entry.applied === undefined || !upgradeClears(entry.applied, vulnerableVersions)
-    )
-    if (!compatible && !breaking && advisories.length === 0) continue
+    const beyond = entry.hasMajorUpdate ? newer(entry.latest, compatible ?? declared) : undefined
+    const known = new Map(Object.entries(entry.advisoriesByVersion ?? {}))
+    const { advisories, declaredIsVulnerable } = openAdvisories(entry, known)
+    if (!compatible && !beyond && advisories.length === 0) continue
 
     const peer = entry.type === 'peerDependencies'
-    const key = [entry.name, peer, compatible, breaking, advisories.map(({ id }) => id)].join()
+    const breaks = beyond !== undefined && isBreakingUpgrade(declared, beyond)
+    const holes = [declaredIsVulnerable, ...advisories.map(({ id }) => id)]
+    const held = [entry.reason, entry.vulnerability?.heldFix?.version]
+    const key = [entry.name, peer, compatible, beyond, breaks, ...holes, ...held].join()
     let row = rows.get(key)
     if (!row) {
       const { name } = entry
@@ -115,14 +160,53 @@ function toRows(entries: HeadlessReportEntry[], root: string): Row[] {
         files: new Set<string>(),
         installed: new Set<string | undefined>(),
       }
-      row = { name, ...sets, peer, compatible, breaking, advisories, entry }
+      const vulnerable = { advisories, declaredIsVulnerable, known }
+      row = { name, ...sets, peer, compatible, beyond, breaks, ...vulnerable, entry }
       rows.set(key, row)
     }
     row.declared.add(declared)
-    row.files.add(placeOf(entry, root))
+    row.files.add(placeOf(entry))
     row.installed.add(entry.installed)
+    for (const [version, found] of known) row.known.set(version, found)
   }
   return [...rows.values()]
+}
+
+/** What is wrong with the version that is declared now, and with the one that is installed. */
+function openAdvisories(
+  { current, applied, installed, vulnerability }: Entry,
+  known: Row['known']
+): Pick<Row, 'advisories' | 'declaredIsVulnerable'> {
+  // When nobody could be asked about the version that was written, the ones from before that it
+  // still has are the least there is to say.
+  const written = applied === undefined ? undefined : known.get(toComparableVersion(applied) ?? '')
+  const onDeclared =
+    written ??
+    (vulnerability?.advisories ?? []).filter(
+      ({ vulnerableVersions }) => !upgradeClears(applied ?? current, vulnerableVersions)
+    )
+  const onInstalled = (installed && known.get(installed)) || []
+  const more = onInstalled.filter(({ id }) => !onDeclared.some((advisory) => advisory.id === id))
+  return {
+    advisories: [...onDeclared, ...more].sort(worstFirst),
+    declaredIsVulnerable: onDeclared.length > 0,
+  }
+}
+
+/** Which version fixes everything, as far as the registries were asked about it. */
+function outlookOf({ compatible, beyond, breaks, known, installed, entry }: Row): string {
+  const { majorIgnored, latest, vulnerability } = entry
+  const targets = { compatible, [breaks ? 'breaking' : 'beyond']: beyond }
+  const isFix = (version: string | undefined) =>
+    version !== undefined &&
+    known.get(version)?.length === 0 &&
+    // One that is older than the installed version is no way forward.
+    ![...installed].some((one) => one !== undefined && newer(one, version))
+  const [fix] = Object.entries(targets).find(([, version]) => isFix(version)) ?? []
+  if (fix) return fix
+  if (vulnerability?.heldFix || (majorIgnored && isFix(latest))) return 'held'
+  const unknown = Object.values(targets).some((version) => version && !known.has(version))
+  return unknown || entry.reason === 'notChecked' ? 'unknown' : 'none'
 }
 
 /** `version` when it is newer than what `than` pins or starts at. */
@@ -131,81 +215,113 @@ function newer(version: string, than: string): string | undefined {
   return a && b && semver.gt(a, b) ? version : undefined
 }
 
-function placeOf({ packageJsonPath, catalog }: HeadlessReportEntry, root: string): string {
-  const path = showPath(packageJsonPath, root)
-  return catalog ? `${path} (catalog ${catalog})` : path
-}
-
-function showPath(path: string, root: string): string {
-  return relative(root, path).replaceAll('\\', '/')
+function placeOf({ packageJsonPath, catalog }: HeadlessReportEntry): string {
+  return catalog ? `${packageJsonPath} (catalog ${catalog})` : packageJsonPath
 }
 
 function describe(row: Row, detailed: boolean): string[] {
-  const { compatible, breaking, advisories, entry } = row
+  const { compatible, beyond, breaks, advisories, entry } = row
   const target =
-    compatible && breaking ? `${compatible}, breaking ${breaking}` : (compatible ?? breaking)
+    compatible && beyond
+      ? `${compatible}, ${breaks ? 'breaking' : 'outside its range'} ${beyond}`
+      : (compatible ?? beyond)
   const count = !detailed && row.files.size > 1 ? ` (${row.files.size} files)` : ''
   const line = `- ${row.name} ${[...row.declared].join(', ')}${target ? ` → ${target}` : ''}${count}`
 
   const facts = []
-  const safe = advisories.length > 0 && installedIsClear(row)
-  if (advisories.length > 0) {
-    const but = safe ? `, but the installed ${[...row.installed].join(', ')} is not affected` : ''
-    facts.push(vulnerabilityFact(advisories, detailed) + but)
+  const isVulnerable = advisories.length > 0
+  if (isVulnerable) facts.push(vulnerabilityFact(advisories, detailed) + installedNote(row))
+  for (const version of [compatible, beyond]) {
+    const own = (version && row.known.get(version)) || []
+    const more = own.filter(({ id }) => !advisories.some((advisory) => advisory.id === id))
+    if (more.length === 0) continue
+    const holes = more.length === 1 ? 'a known vulnerability' : 'known vulnerabilities'
+    const too = isVulnerable ? ' too' : ''
+    facts.push(`${version} has ${holes}${too}: ${vulnerabilityFact(more, false)}`)
   }
-  if (entry.majorIgnored) facts.push(`${entry.latest} is held back by ignoreMajor in the config`)
+  if (isVulnerable) facts.push(...noFixFacts(row))
+  if (compatible && [...row.declared].some((one) => isBreakingUpgrade(one, compatible))) {
+    facts.push(`the range allows ${compatible}, but every 0.0.x release may break something`)
+  }
+  if (entry.majorIgnored) {
+    const fixes = isVulnerable && row.known.get(entry.latest)?.length === 0
+    facts.push(
+      fixes
+        ? `${entry.latest} fixes it, but ignoreMajor in the config holds it back`
+        : `${entry.latest} is held back by ignoreMajor in the config`
+    )
+  }
   if (entry.heldByPatch) {
     facts.push(
       `not upgraded: the pnpm patch ${entry.heldByPatch} is pinned to it, so upgrade by hand and re-create the patch`
     )
   }
-  if (entry.revertedByVerify) facts.push(`put back: \`${entry.revertedByVerify}\` fails with it`)
+  if (entry.revertedByVerify) {
+    const failing = entry.installFailed ? 'the install' : entry.revertedByVerify
+    facts.push(`put back: ${failing} fails with it`)
+  }
   // Both describe the newest version, which is not where the config lets this package go.
   const engines = checkNodeEngineCompatibility(entry.enginesNode)
   if (!entry.majorIgnored) {
     if (engines) facts.push(`${entry.latest} ${engines}`)
-    if (entry.deprecated) facts.push(`${entry.latest} is deprecated: ${quote(entry.deprecated)}`)
+    if (entry.deprecated) facts.push(`${entry.latest} is deprecated: ${entry.deprecated}`)
   }
   const lines = [facts.length > 0 ? `${line}: ${facts.join('; ')}` : line]
   if (!detailed) return lines
 
   for (const { severity, title, url, vulnerableVersions } of advisories) {
-    lines.push(`  - ${severity}: ${oneLine(title)} (affects ${vulnerableVersions}) ${url}`)
+    const affected = vulnerableVersions && `(affects ${vulnerableVersions})`
+    lines.push(`  - ${[`${severity}:`, title, affected, url].filter(Boolean).join(' ')}`)
   }
   if (entry.enginesNode && !entry.majorIgnored && !engines) {
-    lines.push(`  - ${entry.latest} needs Node.js ${oneLine(entry.enginesNode)}`)
+    lines.push(`  - ${entry.latest} needs Node.js ${entry.enginesNode}`)
   }
   const installed = [...row.installed].filter(Boolean).join(', ')
   lines.push(
-    `  - ${installed && !safe ? `installed ${installed}, ` : ''}declared in ${[...row.files].join(', ')}`
+    `  - ${installed ? `installed ${installed}, ` : ''}declared in ${[...row.files].join(', ')}`
   )
   return lines
 }
 
-/** Whether every file's install is known, and none has the holes the declared range allows. */
-function installedIsClear({ installed, advisories }: Row): boolean {
-  return [...installed].every(
-    (version) =>
-      version !== undefined &&
-      advisories.every(({ vulnerableVersions }) => upgradeClears(version, vulnerableVersions))
-  )
+/** What the installed version changes about a vulnerability, where that was checked. */
+function installedNote({ installed, known, declaredIsVulnerable }: Row): string {
+  const versions = [...installed]
+  const affected = versions.filter((version) => version && known.get(version)?.length)
+  if (!declaredIsVulnerable) return ` on the installed ${affected.join(', ')}`
+  if (affected.length > 0) return `, the installed ${affected.join(', ')} is affected too`
+  const isClear = versions.every((version) => version && known.has(version))
+  return isClear ? `, but the installed ${versions.join(', ')} is not affected` : ''
 }
 
-function vulnerabilityFact(advisories: HeadlessAdvisory[], detailed: boolean): string {
+/** Why there is no update for a vulnerable package, as far as it isn't ignoreMajor. */
+function noFixFacts({ declared, advisories, entry }: Row): string[] {
+  const { heldFix } = entry.vulnerability ?? {}
+  if (heldFix) {
+    const { version, clears, eligibleInMinutes, takeEarly } = heldFix
+    const all = advisories.length
+    const left = eligibleInMinutes > 0 ? ` (${formatAge(eligibleInMinutes)} left)` : ''
+    return [
+      `${version} fixes ${clears < all ? `${clears} of them` : 'it'}, but the release-age cooldown holds it back${left}. To take it now: ${takeEarly}`,
+    ]
+  }
+  const isNewest = [...declared].every((version) => !newer(entry.latest, version))
+  const isKnown = entry.reason !== 'notChecked' && !entry.heldByCooldown
+  return isNewest && isKnown ? ['there is no newer version'] : []
+}
+
+function vulnerabilityFact(advisories: VersionAdvisory[], detailed: boolean): string {
   const [worst] = advisories
   const count = `${advisories.length} ${advisories.length === 1 ? 'advisory' : 'advisories'}`
   if (detailed) return `${worst.severity}, ${count}`
-  const title = `${oneLine(worst.title)} ${worst.url}`
+  const title = [worst.title, worst.url].filter(Boolean).join(' ')
   return advisories.length === 1
     ? `${worst.severity}, ${title}`
     : `${worst.severity}, ${count}, worst: ${title}`
 }
 
-const SEVERITIES = ['critical', 'high', 'moderate', 'low', 'info']
-
-function bySeverity(rows: Row[]): Row[] {
-  const rank = ({ advisories }: Row) => SEVERITIES.indexOf(advisories[0].severity)
-  return [...rows].sort((a, b) => rank(a) - rank(b))
+function bySeverity(a: Row, b: Row): number {
+  const [worst, other] = [a, b].map(({ advisories }) => ({ ...advisories[0], id: 0 }))
+  return worstFirst(worst, other)
 }
 
 const names = (rows: Row[]) => new Set(rows.map((row) => row.name)).size
@@ -223,30 +339,46 @@ function headline(
     const files = new Set(written.map((entry) => entry.packageJsonPath)).size
     lines.push(
       upgraded > 0
-        ? `Upgraded ${packages(upgraded)} in ${files} file${files === 1 ? '' : 's'} and installed.${verify ? ` \`${verify}\` passes.` : ''}`
+        ? `Upgraded ${packages(upgraded)} in ${files} file${files === 1 ? '' : 's'} and installed.${verify ? ` ${verify} passes.` : ''}`
         : 'Nothing was written.'
     )
-    const reverted = new Set(
-      outdated.flatMap((entry) => (entry.revertedByVerify ? [entry.name] : []))
-    )
-    if (reverted.size > 0) {
-      lines.push(`Put back because \`${verify}\` fails with them: ${[...reverted].join(', ')}.`)
+    const putBack = outdated.filter((entry) => entry.revertedByVerify)
+    const list = (entries: HeadlessReportEntry[]) =>
+      [...new Set(entries.map(({ name }) => name))].join(', ')
+    const uninstallable = putBack.filter((entry) => entry.installFailed)
+    const failing = putBack.filter((entry) => !entry.installFailed)
+    if (uninstallable.length > 0) {
+      lines.push(`Put back because the install fails with them: ${list(uninstallable)}.`)
+    }
+    if (failing.length > 0) {
+      lines.push(`Put back because ${verify} fails with them: ${list(failing)}.`)
     }
   }
 
   // `total` counts declarations, as in the JSON: a package once per manifest.
   const scanned = `Scanned ${summary.total} declared ${summary.total === 1 ? 'dependency' : 'dependencies'}`
   const scope = only.length > 0 ? ` for ${only.join(', ')}` : ''
-  const compatible = names(own.filter((row) => row.compatible))
-  const breaking = names(own.filter((row) => row.breaking))
   if (own.length === 0) {
     lines.push(apply ? `No updates left${scope}.` : `${scanned}${scope}: no updates.`)
   } else {
-    lines.push(
-      `${apply ? 'Left to do' : scanned}${scope}. Packages with a compatible update: ${compatible}, with a breaking one: ${breaking}, vulnerable: ${names(own.filter((row) => row.advisories.length > 0))}.`
-    )
+    const beyond = names(own.filter((row) => row.beyond && !row.breaks))
+    const counts = [
+      `with a compatible update: ${names(own.filter((row) => row.compatible))}`,
+      ...(beyond > 0 ? [`with one outside the declared range: ${beyond}`] : []),
+      `with a breaking one: ${names(own.filter((row) => row.breaks))}`,
+    ]
+    // Zero would read as "none known" when nobody asked.
+    if (summary.vulnerable !== null) {
+      const unknown = summary.auditFailed > 0 ? ` (${summary.auditFailed} not checked)` : ''
+      const vulnerable = names(own.filter((row) => row.advisories.length > 0))
+      counts.push(`vulnerable: ${vulnerable}${unknown}`)
+    }
+    lines.push(`${apply ? 'Left to do' : scanned}${scope}. Packages ${counts.join(', ')}.`)
   }
   if (summary.vulnerable === null) lines.push('Vulnerabilities were not checked.')
+  else if (own.length === 0 && summary.auditFailed > 0) {
+    lines.push(`Vulnerabilities of ${packages(summary.auditFailed)} were not checked.`)
+  }
   if (own.length > 0) {
     lines.push(
       'Versions are the lowest each manifest allows; the lockfile may already have newer ones. Transitive dependencies are not checked.'
@@ -255,19 +387,44 @@ function headline(
   return lines
 }
 
+/** What can be typed after `inup`. Everything in a command that doesn't come from inup is here. */
+interface CommandArguments {
+  /** For each name as the report shows it, unless no shell could be trusted with it. */
+  byName: Map<string, string>
+  /** The filters of this run, or undefined when one can't be written: fewer would mean more packages. */
+  only?: string
+  /** The filters that can't be written, as the report shows them. */
+  leftOut: string[]
+}
+
+function commandArguments(
+  entries: Array<{ name: string }>,
+  only: string[],
+  shown: string[]
+): CommandArguments {
+  const filters = only.map(shellArgument)
+  const byName = new Map<string, string>()
+  for (const { name } of entries) {
+    // These are shown as they are: the report has quotes only around names npm doesn't allow.
+    const argument = isPackageName(name) ? shellArgument(name) : undefined
+    if (argument) byName.set(name, argument)
+  }
+  const leftOut = shown.filter((_, i) => filters[i] === undefined)
+  return { byName, only: leftOut.length > 0 ? undefined : filters.join(' '), leftOut }
+}
+
 /** The commands that act on the report, as this run was started. */
 function nextSteps(
   own: Row[],
   detailed: boolean,
   { summary, changelogs }: HeadlessReport,
-  { verify, only, global }: AgentReportContext
+  { verify, global }: AgentReportContext,
+  args: CommandArguments
 ): string[] {
   const inup = global ? 'inup -g' : 'inup'
-  const inShell = (list: string[]) =>
-    list.map((name) => (/^[\w@/.-]+$/.test(name) ? name : `"${name}"`)).join(' ')
-  const named = inShell(only)
-  const all = named ? `${inup} ${named}` : inup
-  const some = named ? all : `${inup} <names>`
+  const named = `${inup} ${NAMES}`
+  const all = args.only === undefined ? named : `${inup} ${args.only}`.trim()
+  const some = args.only ? all : named
   const steps: string[] = []
 
   const writable = own.filter(
@@ -277,19 +434,34 @@ function nextSteps(
     const check =
       verify || global
         ? ''
-        : ' Add `--verify "<test command>"` to put back the ones the tests fail with.'
+        : ' Add `--verify "npm test"`, or whatever runs the tests here, to put back the ones they fail with.'
     steps.push(`- \`${all} --apply --agent\` writes the compatible updates and installs.${check}`)
   }
   // Asked to fix the vulnerabilities, a reader should not have to work out how to do only that.
-  const fixes = new Set(writable.filter((row) => row.advisories.length > 0).map((row) => row.name))
+  const outlooks = new Map(
+    own.filter((row) => row.advisories.length > 0).map((row) => [row, outlookOf(row)])
+  )
+  const fixes = new Set(
+    writable.filter((row) => outlooks.get(row) === 'compatible').map((row) => row.name)
+  )
   if (fixes.size > 0 && fixes.size < names(writable)) {
+    const fixing = [...fixes].flatMap((name) => args.byName.get(name) ?? [])
+    if (fixes.size > NAMES_IN_COMMAND) {
+      steps.push(
+        `- \`${named} --apply --agent\` writes only the updates you name, such as the ${fixes.size} that fix a vulnerability.`
+      )
+    } else if (fixing.length > 0) {
+      steps.push(
+        `- \`${inup} ${fixing.join(' ')} --apply --agent\` writes only the updates that fix a vulnerability.`
+      )
+    }
+  }
+  if (own.some((row) => row.beyond && !row.breaks)) {
     steps.push(
-      fixes.size <= NAMES_IN_COMMAND
-        ? `- \`${inup} ${inShell([...fixes])} --apply --agent\` writes only the updates that fix a vulnerability.`
-        : `- \`${inup} <names> --apply --agent\` writes only the updates you name, such as the ${fixes.size} that fix a vulnerability.`
+      `- \`${some} --apply --target latest --agent\` writes an update outside the declared range.`
     )
   }
-  if (own.some((row) => row.breaking)) {
+  if (own.some((row) => row.breaks)) {
     if (!changelogs) {
       steps.push(`- \`${some} --agent --changelog\` shows what a breaking update changes.`)
     }
@@ -300,13 +472,32 @@ function nextSteps(
   }
   if (!detailed) {
     steps.push(
-      `- \`${inup} <names> --agent\` has all there is on up to ${DETAILED_ROWS} packages: files and every advisory.`
+      `- \`${named} --agent\` has all there is on up to ${DETAILED_ROWS} packages: files and every advisory.`
     )
   }
-  if (steps.length > 0) {
+  const reported = new Set(outlooks.values())
+  if (reported.has('held')) {
+    steps.push(
+      "- Where a fix is held back, the project's own rules do that. Tell the user which version has it, and don't install it another way."
+    )
+  }
+  if (reported.has('none')) {
+    steps.push(
+      '- Where no update fixes a vulnerability, read the advisory: it may not apply to how the package is used here. Replacing the package is for the user to decide.'
+    )
+  }
+  if (steps.some((step) => step.startsWith('- `inup'))) {
+    const unsafe = new Set([
+      ...args.leftOut,
+      ...own.flatMap((row) => (args.byName.has(row.name) ? [] : row.name)),
+    ])
+    if (unsafe.size > 0) steps.push(unsafeNamesLine([...unsafe]))
+    const names = steps.some((step) => step.includes(NAMES))
+      ? ` ${NAMES} stands for package names with spaces between them, a scoped one in double quotes: \`"@scope/name"\`.`
+      : ''
     steps.push(
       '',
-      'Start inup the way you started this run (`npx inup`, same directory and options).'
+      `Start inup the way you started this run (\`npx inup\`, same directory and options).${names}`
     )
   }
   if (summary.applied > 0 && !global) {
@@ -317,7 +508,18 @@ function nextSteps(
   return steps
 }
 
-function upgradedLines(entries: HeadlessReportEntry[], root: string): string[] {
+function unsafeNamesLine(unsafe: string[]): string {
+  return `- Left out of these commands, because a shell could run or misread them: ${listSome(unsafe)}. Don't type them into one.`
+}
+
+/** Each name once, and a count of those there is no room for. */
+function listSome(all: string[]): string {
+  const unique = [...new Set(all)]
+  const more = unique.length - NAMES_LISTED
+  return unique.slice(0, NAMES_LISTED).join(', ') + (more > 0 ? ` and ${more} more` : '')
+}
+
+function upgradedLines(entries: HeadlessReportEntry[]): string[] {
   const upgrades = new Map<string, { from: Set<string>; files: Set<string> }>()
   for (const entry of entries) {
     if (entry.applied === undefined) continue
@@ -325,7 +527,7 @@ function upgradedLines(entries: HeadlessReportEntry[], root: string): string[] {
     const upgrade = upgrades.get(key) ?? { from: new Set(), files: new Set() }
     upgrades.set(key, upgrade)
     upgrade.from.add(entry.current)
-    upgrade.files.add(placeOf(entry, root))
+    upgrade.files.add(placeOf(entry))
   }
   return Array.from(upgrades, ([key, { from, files }]) => {
     const [name, applied] = key.split('\n')
@@ -349,20 +551,37 @@ function cooldownLines({ cooldown, heldByCooldown }: HeadlessReport): [string, s
   return [title, [...held.values()]]
 }
 
-function uncheckedLines({ outdated, failed, unreadable }: HeadlessReport, root: string): string[] {
-  const list = (entries: Array<{ name: string }>) =>
-    [...new Set(entries.map(({ name }) => name))].join(', ')
-  const unaudited = outdated.filter((entry) => entry.auditFailed)
+function uncheckedLines(
+  { failed, unaudited, unreadable, ignored }: HeadlessReport,
+  rows: Row[]
+): string[] {
+  const line = (what: string, all: string[]) =>
+    all.length > 0 ? [`- ${what}: ${listSome(all)}`] : []
+  // Rows without the advisories of a version they name, although there was an audit.
+  const halfAudited = rows.filter(
+    ({ installed, compatible, beyond, known, entry }) =>
+      entry.advisoriesByVersion &&
+      [...installed, compatible, beyond].some((version) => version && !known.has(version))
+  )
   return [
-    ...(failed.length > 0
-      ? [`- Updates unknown, the registry lookup failed: ${list(failed)}`]
-      : []),
-    ...(unaudited.length > 0
-      ? [`- Vulnerabilities unknown, the advisory request failed: ${list(unaudited)}`]
-      : []),
+    ...line(
+      'Updates unknown, the registry lookup failed',
+      failed.map(({ name }) => name)
+    ),
+    ...unaudited.flatMap(({ registry, reason, packages }) => {
+      const who = registry ? `, ${registry} did not answer the advisory request` : ''
+      return line(`Vulnerabilities unknown${who} (${reason})`, packages)
+    }),
+    ...line(
+      'Vulnerabilities of the installed and the newer versions unknown, the advisory request failed',
+      halfAudited.map(({ name }) => name)
+    ),
     ...unreadable.map(
-      ({ packageJsonPath, reason }) =>
-        `- ${showPath(packageJsonPath, root)} could not be read: ${oneLine(reason)}`
+      ({ packageJsonPath, reason }) => `- ${packageJsonPath} could not be read: ${reason}`
+    ),
+    ...line(
+      'Ignored by the config, so neither updates nor vulnerabilities were looked up',
+      ignored
     ),
   ]
 }
@@ -383,8 +602,7 @@ function renderHistory(history: ReleaseHistory): string {
 
   for (const { version, notes, truncated } of releases) {
     // A fence longer than any in the notes, so they can't end their own quotation.
-    const longest = Math.max(2, ...(notes.match(/`+/g) ?? []).map((run) => run.length))
-    const fence = '`'.repeat(longest + 1)
+    const fence = '`'.repeat(Math.max(3, longestBacktickRun(notes) + 1))
     const marks = [breaking.includes(version) && 'breaking', truncated && 'cut short']
     const marked = marks.filter(Boolean).join(', ')
     lines.push(
@@ -398,11 +616,3 @@ function renderHistory(history: ReleaseHistory): string {
   }
   return lines.join('\n')
 }
-
-/** Text from a package's author, as one line of what a person would see of it. */
-function oneLine(text: string): string {
-  const line = visibleText(text).replace(/\s+/g, ' ').trim()
-  return line.length > QUOTE_CHARS ? `${line.slice(0, QUOTE_CHARS)}…` : line
-}
-
-const quote = (text: string) => JSON.stringify(oneLine(text))

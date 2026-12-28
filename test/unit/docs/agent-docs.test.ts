@@ -2,8 +2,10 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, posix, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { program } from '../../../src/cli'
+import { summarizeVulnerabilities } from '../../../src/features/audit'
 import { buildHeadlessReport, renderAgentReport } from '../../../src/features/headless'
 import { makePackageInfo } from '../../fixtures/package-info-factory'
+import { knownFor, makeAdvisory } from '../../helpers/known-advisories'
 
 /**
  * The skill and the guides are instructions an agent follows to the letter, and nobody notices when
@@ -98,6 +100,31 @@ describe('the inup skill', () => {
     }
   })
 
+  it('calls vulnerabilities that stay what the report calls them', () => {
+    const vulnerable = { isOutdated: false, hasRangeUpdate: false, hasMajorUpdate: false }
+    const packages = [
+      makePackageInfo({ ...vulnerable, name: 'capped', majorIgnored: true }),
+      makePackageInfo({ ...vulnerable, name: 'request', latestVersion: '1.0.0' }),
+      makePackageInfo({ hasMajorUpdate: false }),
+    ]
+    const advisories = new Map([
+      [packages[0], [makeAdvisory(1, '<1.1.0')]],
+      [packages[1], [makeAdvisory(2, '*')]],
+    ])
+    const known = knownFor(packages, advisories)
+    const vulnerabilities = summarizeVulnerabilities(packages, known)
+    const installed = new Map(packages.map((pkg) => [pkg, undefined]))
+    const report = renderAgentReport(
+      buildHeadlessReport(packages, [], vulnerabilities, { known, installed }),
+      { root: '/repo', only: [], global: false, apply: false }
+    )
+    for (const term of ['the fix is held back', 'no update fixes everything']) {
+      expect(report).toContain(`## Vulnerable: ${term}\n`)
+      expect(skill.toLowerCase()).toContain(`**${term}**`)
+    }
+    expect(skill.replace(/\n/g, ' ')).toContain('the installed 1.4.0 is not affected')
+  })
+
   it('is what the Claude Code marketplace file installs', () => {
     const { plugins } = JSON.parse(read('.claude-plugin/marketplace.json'))
     expect(plugins).toHaveLength(1)
@@ -143,24 +170,17 @@ describe('docs/guide/agents.md', () => {
     const total = [...outdated, ...inFiles(212 - outdated.length, { isOutdated: false })]
     const advisory = {
       id: 1,
-      title: 'Denial of Service in undici',
+      title: 'Denial of service in undici',
       severity: 'moderate' as const,
-      url: 'https://github.com/advisories/GHSA-…',
-      vulnerableVersions: '<7.10.1',
-      fixedByRange: true,
-      fixedByLatest: true,
+      url: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc',
+      vulnerable_versions: '<7.10.1',
     }
-    const { severity: highestSeverity } = advisory
-    const vulnerability = {
-      count: 1,
-      highestSeverity,
-      fixedByRange: true,
-      fixedByLatest: true,
-      advisories: [advisory],
-    }
+    const known = knownFor(total, new Map([[undici, [advisory]]]))
+    const installed = new Map([[undici, undefined]])
+    const vulnerabilities = summarizeVulnerabilities(total, known, installed)
 
     const report = renderAgentReport(
-      buildHeadlessReport(total, outdated, new Map([[undici, vulnerability]])),
+      buildHeadlessReport(total, outdated, vulnerabilities, { known, installed }),
       { root: '/repo', only: [], global: false, apply: false }
     ).split('\n')
 

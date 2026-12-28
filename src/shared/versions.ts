@@ -135,6 +135,15 @@ export function parseCurrentVersion(specifier: string): semver.SemVer | null {
 }
 
 /**
+ * `range` on one line, or undefined when it isn't one. Ranges come from strangers, and semver's loose
+ * reading drops every word it doesn't know: a whole paragraph after `>=18` would pass for a range.
+ */
+export function cleanRange(range: string): string | undefined {
+  const line = range.replace(/\s+/g, ' ').trim()
+  return line !== '' && semver.validRange(line) !== null ? line : undefined
+}
+
+/**
  * Build the pool of upgrade candidates for one dependency.
  * Stable current version: the stable list, untouched — prereleases stay invisible.
  * Prerelease current version: stable list plus prereleases sharing the current
@@ -248,16 +257,38 @@ export function isBreakingUpdate(installed: semver.SemVer, version: string): boo
 }
 
 /**
- * Exclusive upper bound of the range target, following the specifier's operator. Only simple
- * specifiers (isSimpleVersionSpecifier) are ever resolved, so the first character is the operator:
- * - `^1.2.3` → 2.0.0-0 (same major), `^0.2.3` → 0.3.0-0 (same 0.y), `^0.0.3` → 0.0.4-0 (itself)
- * - `~1.2.3` → 1.3.0-0 (same major.minor)
- * - exact pins, `=` and `>=` → the next major: the "minor" target for pinned projects
+ * `isBreakingUpdate` for two specifiers as a manifest has them. Leaving the declared range is not
+ * enough: `~1.2.3` → 1.9.0 breaks nothing.
  */
-function rangeTargetCeiling(specifier: string, installed: semver.SemVer): string {
-  if (specifier.startsWith('^')) return nextBreakingVersion(installed)
-  if (specifier.startsWith('~')) return `${installed.major}.${installed.minor + 1}.0-0`
-  return `${installed.major + 1}.0.0-0`
+export function isBreakingUpgrade(from: string, to: string): boolean {
+  const installed = parseCurrentVersion(from)
+  const target = parseCurrentVersion(to)
+  return installed !== null && target !== null && isBreakingUpdate(installed, target.version)
+}
+
+/** The first version outside `installed`'s own major.minor line, which is as far as `~` goes. */
+function nextMinorVersion({ major, minor }: semver.SemVer): string {
+  return `${major}.${minor + 1}.0-0`
+}
+
+/**
+ * Exclusive upper bound of the range target. Only simple specifiers (isSimpleVersionSpecifier) are
+ * ever resolved, so the first character is the operator:
+ * - `~1.2.3` → 1.3.0-0 (same major.minor). Of 0.0.z it allows breaking versions, and so does this:
+ *   the package manager installs them for that range anyway. Not with `holdBreaking`.
+ * - everything else → the next breaking version. That is what `^` means, and how far a version
+ *   that is pinned, or has no upper bound, can move without breaking: `1.2.3` → 2.0.0-0,
+ *   `0.2.3` → 0.3.0-0, `0.0.3` → 0.0.4-0 (itself)
+ */
+function rangeTargetCeiling(
+  specifier: string,
+  installed: semver.SemVer,
+  holdBreaking: boolean
+): string {
+  const breaking = nextBreakingVersion(installed)
+  if (!specifier.startsWith('~')) return breaking
+  const nextMinor = nextMinorVersion(installed)
+  return holdBreaking && semver.lt(breaking, nextMinor) ? breaking : nextMinor
 }
 
 /**
@@ -295,31 +326,37 @@ function newestBelow(
  * The range target: what the "range" column offers, what `--apply --target minor` writes and
  * what the GitHub Action applies unattended. The newest candidate the specifier's operator
  * allows (see `rangeTargetCeiling`), or null when nothing newer is in reach. Prerelease installs
- * get npm range semantics from their candidate pool (`buildRangeCandidates`).
+ * get npm range semantics from their candidate pool (`buildRangeCandidates`). `holdBreaking` is for
+ * packages the config file's `ignoreMajor` names.
  */
-export function findRangeTargetVersion(specifier: string, candidates: string[]): string | null {
+export function findRangeTargetVersion(
+  specifier: string,
+  candidates: string[],
+  holdBreaking = false
+): string | null {
   const installed = parseCurrentVersion(specifier)
   if (!installed) {
     return null
   }
-  return newestBelow(installed, candidates, rangeTargetCeiling(specifier, installed))
+  return newestBelow(installed, candidates, rangeTargetCeiling(specifier, installed, holdBreaking))
 }
 
 /**
  * Find the highest patch version in the installed version's own major.minor line.
  * This is the `--target patch` policy: never crosses a minor (or major) boundary, and never
- * leaves the declared range either — `^0.0.3` allows no newer patch.
+ * takes what the range target would not — for `0.0.3` and `^0.0.3` every newer patch is breaking.
  */
 export function findHighestPatchVersion(
   installedVersion: string,
-  allVersions: string[]
+  allVersions: string[],
+  holdBreaking = false
 ): string | null {
   const installed = parseCurrentVersion(installedVersion)
   if (!installed) {
     return null
   }
-  const nextMinor = `${installed.major}.${installed.minor + 1}.0-0`
-  const rangeCeiling = rangeTargetCeiling(installedVersion, installed)
+  const nextMinor = nextMinorVersion(installed)
+  const rangeCeiling = rangeTargetCeiling(installedVersion, installed, holdBreaking)
   return newestBelow(
     installed,
     allVersions,

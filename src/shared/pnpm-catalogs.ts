@@ -126,7 +126,9 @@ export function writeCatalogUpdates(
   updates: CatalogUpdate[]
 ): CatalogUpdate[] {
   const raw = readFileSync(workspaceFilePath, 'utf8')
-  const contents = loadYaml().parseDocument(raw).contents
+  const { contents, errors } = loadYaml().parseDocument(raw)
+  // In a broken file the offsets are guesses, and an edit could swallow the lines after it.
+  if (errors.length > 0) throw errors[0]
 
   const skipped: CatalogUpdate[] = []
   const edits: Array<{ start: number; end: number; text: string }> = []
@@ -140,7 +142,8 @@ export function writeCatalogUpdates(
           ]
         : [['catalogs', update.catalog, update.name]]
     const node = keyPaths.map((path) => findNode(contents, path)).find((found) => found?.range)
-    if (!node?.range) {
+    // `react:` without a version has a node too, of no length.
+    if (!node?.range || node.range[0] === node.range[1]) {
       debugLog.warn(
         'PnpmCatalogs',
         `catalog entry ${update.catalog}:${update.name} no longer exists in ${workspaceFilePath} — skipping`

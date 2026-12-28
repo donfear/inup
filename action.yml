@@ -74,7 +74,7 @@ outputs:
     description: 'Number of outdated packages found.'
     value: ${{ steps.inup.outputs.outdated }}
   vulnerable:
-    description: 'Number of outdated packages with known vulnerabilities.'
+    description: 'Number of dependencies with a known vulnerability, with an upgrade or without one. Empty when none of them could be checked.'
     value: ${{ steps.inup.outputs.vulnerable }}
   pull-request-number:
     description: 'The number of the created/updated PR (empty if no changes).'
@@ -96,7 +96,7 @@ runs:
         case "$MINIMUM_RELEASE_AGE" in
           ''|*[!0-9]*)
             if [ -n "$MINIMUM_RELEASE_AGE" ]; then
-              echo "::error title=inup: invalid minimum-release-age::'$MINIMUM_RELEASE_AGE' is not valid. Use a non-negative whole number of minutes (e.g. 10080), or leave empty to disable."
+              echo "::error title=inup: invalid minimum-release-age::'$MINIMUM_RELEASE_AGE' is not valid. Use a non-negative whole number of minutes (e.g. 10080), 0 to turn the cooldown off, or leave empty for the one in the inup config or the package manager's own."
               exit 1
             fi
             ;;
@@ -149,20 +149,27 @@ runs:
 
         echo "report=${REPORT}" >> "$GITHUB_OUTPUT"
 
-        # Extract both summary counts in a single Node invocation. Tolerate a missing/malformed
-        # report (e.g. inup printed nothing) by defaulting to 0 rather than crashing the step.
+        # Extract the summary counts in a single Node invocation. Tolerate a missing/malformed
+        # report (e.g. inup printed nothing) rather than crashing the step. "vulnerable" is null when
+        # nothing could be checked: the output is empty then, because 0 would say "none known".
         SUMMARY=$(REPORT="$REPORT" node -e '
           try {
             const r = require(process.env.REPORT);
-            process.stdout.write(`${r.summary.outdated|0}\n${r.summary.vulnerable|0}\n`);
+            process.stdout.write(`${r.summary.outdated|0}\n${r.summary.vulnerable ?? ""}\n${r.summary.heldFixes|0}\n`);
           } catch {
-            process.stdout.write("0\n0\n");
+            process.stdout.write("0\n\n0\n");
           }
         ')
         OUTDATED=$(printf '%s\n' "$SUMMARY" | sed -n '1p')
         VULNERABLE=$(printf '%s\n' "$SUMMARY" | sed -n '2p')
+        HELD_FIXES=$(printf '%s\n' "$SUMMARY" | sed -n '3p')
         echo "outdated=${OUTDATED}" >> "$GITHUB_OUTPUT"
         echo "vulnerable=${VULNERABLE}" >> "$GITHUB_OUTPUT"
+
+        # With nothing else to upgrade there is no pull request to say this in.
+        if [ "$HELD_FIXES" -gt 0 ]; then
+          echo "::warning title=inup: security fix held back::${HELD_FIXES} package(s) have a known vulnerability whose fix the release-age cooldown holds back. The log of this step says which version, and how to take it now."
+        fi
 
     - name: Render PR body
       id: body

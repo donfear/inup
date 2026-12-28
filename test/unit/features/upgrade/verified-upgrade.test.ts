@@ -148,6 +148,7 @@ describe('VerifiedUpgrade', () => {
     expect(result).toEqual({
       kept: ['a', 'b'],
       reverted: [],
+      installFailed: [],
       written: [choice('a'), choice('b')],
     })
     expect(upgrader.upgradePackages).toHaveBeenCalledTimes(1)
@@ -167,6 +168,7 @@ describe('VerifiedUpgrade', () => {
     expect(result).toEqual({
       kept: ['a', 'c'],
       reverted: ['b'],
+      installFailed: [],
       written: [choice('a'), choice('c')],
     })
     expect(readFileSync(manifest, 'utf-8')).toBe('after a,c')
@@ -189,6 +191,7 @@ describe('VerifiedUpgrade', () => {
     expect(result).toEqual({
       kept: ['a'],
       reverted: ['b'],
+      installFailed: [],
       written: [choice('a'), choice('a', nested)],
     })
     expect(upgrader.upgradePackages.mock.calls.map(([choices]) => choices)).toEqual([
@@ -204,7 +207,7 @@ describe('VerifiedUpgrade', () => {
 
     const result = await verified().run([choice('a')])
 
-    expect(result).toEqual({ kept: [], reverted: ['a'], written: [] })
+    expect(result).toEqual({ kept: [], reverted: ['a'], installFailed: [], written: [] })
     expect(upgrader.upgradePackages).toHaveBeenCalledTimes(1)
     expect(spawnSyncMock).toHaveBeenCalledTimes(2)
     expect(upgrader.reinstall).toHaveBeenCalledWith([choice('a')])
@@ -216,24 +219,48 @@ describe('VerifiedUpgrade', () => {
     expect(lines.some((line) => line.includes('Reverted 1 that fail it: a'))).toBe(true)
   })
 
-  it('treats an upgrade whose install fails as one that breaks it', async () => {
-    upgrader.upgradePackages.mockImplementation(async (choices: PackageUpgradeChoice[]) => {
-      writeFileSync(manifest, 'half-written')
-      if (choices.some(({ name }) => name === 'b')) throw new Error('install exited 1')
-      for (const { name } of choices) installed.add(name)
-      writeFileSync(manifest, `after ${[...installed].join(',')}`)
-      return choices
+  describe('when an install fails', () => {
+    /** The names it fails with. */
+    const failWith = (...names: string[]) =>
+      upgrader.upgradePackages.mockImplementation(async (choices: PackageUpgradeChoice[]) => {
+        writeFileSync(manifest, 'half-written')
+        if (choices.some(({ name }) => names.includes(name))) throw new Error('install exited 1')
+        for (const { name } of choices) installed.add(name)
+        writeFileSync(manifest, `after ${[...installed].join(',')}`)
+        return choices
+      })
+    const lines = () => log.mock.calls.map(([line]) => String(line))
+
+    it('puts the upgrade back like one the command fails with, and says which it was', async () => {
+      failWith('b')
+      breaking.add('c')
+
+      const result = await verified().run([choice('a'), choice('b'), choice('c')])
+
+      expect(result).toEqual({
+        kept: ['a'],
+        reverted: ['b', 'c'],
+        installFailed: ['b'],
+        written: [choice('a')],
+      })
+      expect(readFileSync(manifest, 'utf-8')).toBe('after a')
+      expect(lines().some((line) => line.includes('with b upgraded: install exited 1'))).toBe(true)
+      expect(lines().some((line) => line.includes('Reverted 1 that fail it: c'))).toBe(true)
+      expect(lines().some((line) => line.includes("Reverted 1 that can't be installed: b"))).toBe(
+        true
+      )
     })
 
-    const result = await verified().run([choice('a'), choice('b')])
+    it('doesn’t blame the command when it never ran with the only upgrade', async () => {
+      failWith('a')
 
-    expect(result).toEqual({ kept: ['a'], reverted: ['b'], written: [choice('a')] })
-    expect(readFileSync(manifest, 'utf-8')).toBe('after a')
-    expect(
-      log.mock.calls.some(([line]) =>
-        String(line).includes('Upgrade failed with b upgraded: install exited 1')
-      )
-    ).toBe(true)
+      const result = await verified().run([choice('a')])
+
+      expect(result).toEqual({ kept: [], reverted: ['a'], installFailed: ['a'], written: [] })
+      expect(spawnSyncMock).toHaveBeenCalledTimes(1)
+      expect(lines().join()).not.toContain('that fail it')
+      expect(readFileSync(manifest, 'utf-8')).toBe('before')
+    })
   })
 
   it('refuses to start when the command already fails', async () => {

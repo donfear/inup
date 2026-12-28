@@ -84,6 +84,16 @@ describe('InteractiveUI.selectPackagesToUpgrade', () => {
     expect(controller.getProgress().off).toBe(off)
   })
 
+  it('counts the rows whose audit failed', async () => {
+    vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')))
+    const ui = new InteractiveUI(npmInfo)
+    expect(ui.getUnauditedCount()).toBe(0)
+
+    ui.enqueueSecurityAudit([makeSelectionState()])
+    await vi.waitFor(() => expect(ui.getUnauditedCount()).toBe(1))
+    vi.unstubAllGlobals()
+  })
+
   it('passes normalized vulnerability display options to the session', async () => {
     const ui = new InteractiveUI(npmInfo, { showPeerDependencyVulnerabilities: true })
     sessionMock.mockResolvedValue([])
@@ -469,6 +479,12 @@ describe('InteractiveUI refresh plumbing', () => {
       ui.prefetchSecurityAudit(declared)
 
       expect(audit.prefetch).toHaveBeenCalledExactlyOnceWith(declared)
+    })
+
+    it('passes on what the audit found about them', async () => {
+      const ui = new InteractiveUI(npmInfo, { audit: false })
+      ui.prefetchSecurityAudit(declared)
+      expect(await ui.getDeclaredAudit()).toBeNull()
     })
 
     it('holds a prefetch made before the picker opens and sends it ahead of the queued rows', () => {

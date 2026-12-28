@@ -7,7 +7,7 @@ export class NpmRegistryClient {
   constructor(
     private readonly resolveRegistryTarget: (
       packageName: string
-    ) => RegistryTarget = registryTargetFor
+    ) => RegistryTarget | null = registryTargetFor
   ) {}
 
   async fetchPackageManifest(
@@ -17,6 +17,7 @@ export class NpmRegistryClient {
   ): Promise<Record<string, unknown> | null> {
     try {
       const target = this.resolveRegistryTarget(packageName)
+      if (!target) return null
       const response = await fetch(
         `${target.origin}${target.pathPrefix}/${encodeURIComponent(packageName)}/${encodeURIComponent(version)}`,
         {
@@ -50,7 +51,7 @@ export class NpmRegistryClient {
     // Download counts only exist for the public registry. Skip the call for
     // packages that resolve elsewhere — no stats there, and private package
     // names should not be sent to api.npmjs.org.
-    if (this.resolveRegistryTarget(packageName).origin !== PUBLIC_REGISTRY_ORIGIN) {
+    if (this.resolveRegistryTarget(packageName)?.origin !== PUBLIC_REGISTRY_ORIGIN) {
       return null
     }
     try {

@@ -272,6 +272,52 @@ describe('buildPackageInfoSections (info tab)', () => {
     expect(text).not.toContain('0m left')
   })
 
+  it('says which version fixes the vulnerability, what holds it and how to take it', () => {
+    const heldFix = {
+      version: '1.0.1',
+      publishedAt: '2026-07-26T14:51:07.269Z',
+      ageMinutes: 30,
+      eligibleInMinutes: 1410,
+      takeEarly: 'add "demo@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml',
+      clears: 1,
+    }
+    const fixText = (count: number) => {
+      const vulnerability = {
+        count,
+        highestSeverity: 'critical' as const,
+        advisories: [
+          { id: 1, title: 'Hole', severity: 'critical' as const, url: 'https://a.example' },
+        ],
+        heldFix,
+      }
+      const state = makeSelectionState({ vulnerability })
+      return plain(buildPackageInfoSections(state, MODAL_WIDTH, 'info')).replace(/\s+/g, ' ')
+    }
+
+    expect(fixText(1)).toContain(
+      '1.0.1 fixes it, but the cooldown holds it back. To take it now, add "demo@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml.'
+    )
+    expect(fixText(3)).toContain('1.0.1 fixes 1, but the cooldown')
+  })
+
+  it('says when it could not check whether a held version fixes the vulnerability', () => {
+    const vulnerability = {
+      count: 1,
+      highestSeverity: 'critical' as const,
+      advisories: [
+        { id: 1, title: 'Hole', severity: 'critical' as const, url: 'https://a.example' },
+      ],
+    }
+    const text = (heldFixUnknown?: true) => {
+      const state = makeSelectionState({ vulnerability: { ...vulnerability, heldFixUnknown } })
+      return plain(buildPackageInfoSections(state, MODAL_WIDTH, 'info')).replace(/\s+/g, ' ')
+    }
+    expect(text(true)).toContain(
+      'Could not check whether a version that the cooldown holds back fixes it.'
+    )
+    expect(text()).not.toContain('Could not check')
+  })
+
   it('omits the cooldown line entirely when nothing was held', () => {
     const text = plain(buildPackageInfoSections(makeSelectionState(), MODAL_WIDTH, 'info'))
 
@@ -378,12 +424,12 @@ describe('buildReleaseNotesSections', () => {
     expect(text).toContain('Loading release notes for v2.0.0...')
   })
 
-  it('prompts to load when the version has not been fetched yet', () => {
+  it('says the same in the moment before the fetch starts, which it does by itself', () => {
     const state = makeSelectionState({ releaseNotesVersions: ['2.0.0'] })
 
     const text = plain(buildReleaseNotesSections(state, MODAL_WIDTH))
 
-    expect(text).toContain('Press ←/→ to load release notes for v2.0.0')
+    expect(text).toContain('Loading release notes for v2.0.0...')
   })
 
   it('reports when a fetched version has no notes', () => {

@@ -11,8 +11,9 @@ import { POOL_CONNECTIONS } from '../config/constants'
  *   ceiling so it is never silently throttled below its chosen limit.
  * - The body is streamed raw: no automatic decompression, so the controller
  *   can account compressed bytes and the decoder gets the original encoding.
- * - A headers timeout catches stalled connections (they would otherwise be
- *   invisible to the completion-based controller); bodies have no timeout,
+ * - A silence timeout catches stalled connections (they would otherwise be
+ *   invisible to the completion-based controller): no headers for that long, or
+ *   nothing more of the body. A body that keeps coming has no time limit,
  *   because large packuments legitimately stream slowly on slow links.
  */
 
@@ -31,14 +32,14 @@ export interface HttpRequestOptions {
   /** Path including query, e.g. `/@scope%2Fname`. */
   path: string
   headers: Record<string, string>
-  /** Time allowed until response headers arrive (connect included). */
-  headersTimeoutMs: number
+  /** Time allowed until response headers arrive (connect included), then between body chunks. */
+  silenceTimeoutMs: number
   signal?: AbortSignal
 }
 
 /** Rejection reason for a stalled request; classified as a transient network error. */
-export class HeadersTimeoutError extends Error {
-  override readonly name = 'HeadersTimeoutError'
+export class SilenceTimeoutError extends Error {
+  override readonly name = 'SilenceTimeoutError'
 }
 
 const agents = {
@@ -78,6 +79,12 @@ export function httpRequest(origin: string, options: HttpRequestOptions): Promis
       },
       (response) => {
         clearTimeout(timer)
+        // The socket's own idle timer; Node takes it off when the response is complete.
+        request.setTimeout(options.silenceTimeoutMs, () => {
+          response.destroy(
+            new SilenceTimeoutError(`the response stopped for ${options.silenceTimeoutMs} ms`)
+          )
+        })
         resolve({
           // Always set on a client response.
           statusCode: response.statusCode as number,
@@ -88,9 +95,9 @@ export function httpRequest(origin: string, options: HttpRequestOptions): Promis
     )
     const timer = setTimeout(() => {
       request.destroy(
-        new HeadersTimeoutError(`no response headers within ${options.headersTimeoutMs} ms`)
+        new SilenceTimeoutError(`no response headers within ${options.silenceTimeoutMs} ms`)
       )
-    }, options.headersTimeoutMs)
+    }, options.silenceTimeoutMs)
     request.on('error', (error) => {
       clearTimeout(timer)
       reject(error)

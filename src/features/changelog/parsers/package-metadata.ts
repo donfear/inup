@@ -1,10 +1,10 @@
-import { stripControlCharacters } from '../../../shared/terminal'
+import { singleLine } from '../../../shared/terminal'
 import type { PackageManifestInput, PackageMetadata } from '../types'
 import { extractRepositoryUrl } from './repository-ref'
 
-// Registry fields are free text from the package author, printed to the terminal.
+// Registry fields are free text from the package author, printed to the terminal and in reports.
 const text = (value: unknown): string | undefined =>
-  typeof value === 'string' ? stripControlCharacters(value) : undefined
+  typeof value === 'string' ? singleLine(value) : undefined
 
 export function mapPackageManifestToMetadata(
   packageName: string,

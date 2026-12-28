@@ -9,6 +9,7 @@ import {
   getVulnerabilitySeverityColor,
   selectRepresentativeAdvisory,
 } from '../../../audit'
+import { truncateMiddle } from '../../renderer/version-format'
 import { getThemeColor } from '../../themes-colors'
 import type { InfoModalTab, ModalSection } from '../types'
 import { buildReleaseNotesSections } from './release-notes'
@@ -48,10 +49,10 @@ export function buildUsedBySections(
 ): ModalSection[] {
   const paths = getUsedByPaths(state)
   const cwd = process.cwd()
-  const contentWidth = Math.max(10, modalWidth - 4)
+  const itemWidth = modalWidth - 6 // borders, their padding, and the bullet
   const formatRelative = (absolutePath: string): string => {
     const display = path.relative(cwd, absolutePath) || absolutePath
-    return truncatePlainText(display, contentWidth)
+    return truncatePlainText(display, itemWidth)
   }
 
   const sections: ModalSection[] = [
@@ -86,7 +87,7 @@ export function buildUsedBySections(
         chalk.bold(`Catalog "${state.catalog}"`) + chalk.gray(' — pnpm-workspace.yaml'),
         ...state.catalogEntries.map((entry) => {
           const isCurrent = entry.name === state.name
-          const label = truncatePlainText(`${entry.name}: ${entry.range}`, contentWidth - 2)
+          const label = truncatePlainText(`${entry.name}: ${entry.range}`, itemWidth)
           return isCurrent
             ? `${getThemeColor('packageName')('▸')} ${chalk.bold(label)}`
             : `${chalk.gray('•')} ${label}`
@@ -104,10 +105,13 @@ export function buildPackageInfoSections(
   modalWidth: number,
   activeTab: InfoModalTab
 ): ModalSection[] {
-  const title =
-    chalk.bold('Package: ') +
-    getThemeColor('packageName')(state.name) +
-    buildTabBarSuffix(activeTab, getUsedByPaths(state).length)
+  const tabBar = buildTabBarSuffix(activeTab, getUsedByPaths(state).length)
+  // A long name gives way to the tabs, and in a narrow box the label does too.
+  const besideTabs = modalWidth - 4 - getVisualLength(tabBar)
+  const shortestName = 12
+  const label = besideTabs >= 'Package: '.length + shortestName ? 'Package: ' : ''
+  const name = truncateMiddle(state.name, Math.max(shortestName, besideTabs - label.length))
+  const title = chalk.bold(label) + getThemeColor('packageName')(name) + tabBar
   const authorLicense = chalk.gray(`${state.author || 'Unknown'} • ${state.license || 'MIT'}`)
   const currentVersion = chalk.yellow(state.currentVersionSpecifier)
   const targetVersion = chalk.green(
@@ -151,8 +155,8 @@ export function buildPackageInfoSections(
   const warningContentWidth = Math.max(10, modalWidth - 4)
   if (state.deprecated) {
     // Wrap (don't truncate) so a deprecation URL stays whole and clickable —
-    // truncation with "..." produces a dead link. `wrapPlainText` breaks on
-    // spaces only, so the URL keeps its own intact line. No emoji marker:
+    // truncation with "..." produces a dead link. `wrapPlainText` breaks a URL
+    // only when it is wider than the box. No emoji marker:
     // terminal fonts disagree on whether such glyphs render one or two columns
     // wide, which throws off the modal's border alignment.
     for (const line of wrapPlainText(`Deprecated: ${state.deprecated}`, warningContentWidth)) {
@@ -161,7 +165,9 @@ export function buildPackageInfoSections(
   }
   const engineWarning = checkNodeEngineCompatibility(state.enginesNode)
   if (engineWarning) {
-    warningRows.push(getThemeColor('warning')(`Hold: ${engineWarning}`))
+    for (const line of wrapPlainText(`Hold: ${engineWarning}`, warningContentWidth)) {
+      warningRows.push(getThemeColor('warning')(line))
+    }
   }
   if (state.patchHold) {
     const patch = state.patchHold.latest ?? state.patchHold.range
@@ -250,6 +256,22 @@ export function buildPackageInfoSections(
 
     if (state.vulnerability.count > 1) {
       vulnerabilityRows.push(chalk.gray(` ... and ${state.vulnerability.count - 1} more`))
+    }
+
+    const { heldFix, heldFixUnknown } = state.vulnerability
+    if (heldFixUnknown) {
+      const text = 'Could not check whether a version that the cooldown holds back fixes it.'
+      for (const line of wrapPlainText(text, warningContentWidth)) {
+        vulnerabilityRows.push(getThemeColor('warning')(line))
+      }
+    }
+    if (heldFix) {
+      const fixes =
+        heldFix.clears < state.vulnerability.count ? `fixes ${heldFix.clears}` : 'fixes it'
+      const text = `${heldFix.version} ${fixes}, but the cooldown holds it back. To take it now, ${heldFix.takeEarly}.`
+      for (const line of wrapPlainText(text, warningContentWidth)) {
+        vulnerabilityRows.push(getThemeColor('warning')(line))
+      }
     }
 
     sections.push({

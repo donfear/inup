@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
 import {
   getVisualLength,
+  singleLine,
   stripAnsi,
   stripControlCharacters,
   truncatePlainText,
@@ -52,8 +53,20 @@ describe('stripControlCharacters', () => {
     expect(stripControlCharacters('a\u0007b\rc\u001bd\u007fe\u0085f\u009b')).toBe('abcdef')
   })
 
+  it('drops the marks that make a terminal show text in another order than it was written', () => {
+    expect(
+      stripControlCharacters('safe\u202egpj.exe\u202c \u2066a\u2069\u202a\u202b\u202d\u2067\u2068')
+    ).toBe('safegpj.exe a')
+  })
+
   it('keeps line breaks, tabs, and printable Unicode', () => {
     expect(stripControlCharacters('line one\n\tcafé — 你好 🚀')).toBe('line one\n\tcafé — 你好 🚀')
+  })
+})
+
+describe('singleLine', () => {
+  it('leaves nothing that could move the cursor or start a line of its own', () => {
+    expect(singleLine('\u001b[2J  a\n\n# b\t\u001b]52;c;ZXZpbA==\u0007c \r\n')).toBe('a # b c')
   })
 })
 
@@ -173,8 +186,13 @@ describe('wrapPlainText', () => {
     expect(wrapPlainText('the quick brown fox', 9)).toEqual(['the quick', 'brown fox'])
   })
 
-  it('puts an overlong word on its own line', () => {
-    expect(wrapPlainText('a extraordinarily b', 6)).toEqual(['a', 'extraordinarily', 'b'])
+  it('breaks a word that is wider than a line, without losing any of it', () => {
+    expect(wrapPlainText('a extraordinarily b', 6)).toEqual(['a extr', 'aordin', 'arily', 'b'])
+    expect(wrapPlainText('extraordinary', 6)).toEqual(['extrao', 'rdinar', 'y'])
+  })
+
+  it('flows text with line breaks and tabs as one paragraph', () => {
+    expect(wrapPlainText('one\n\ttwo\r\nthree', 20)).toEqual(['one two three'])
   })
 
   it('wraps CJK text by visual width', () => {
@@ -207,10 +225,7 @@ describe('wrapPlainText', () => {
     for (const input of inputs) {
       for (let width = 4; width <= 12; width++) {
         for (const line of wrapPlainText(input, width)) {
-          // Overflow is only permitted for a single unbreakable word.
-          if (getVisualLength(line) > width) {
-            expect(line).not.toContain(' ')
-          }
+          expect(getVisualLength(line)).toBeLessThanOrEqual(width)
         }
       }
     }

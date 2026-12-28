@@ -149,7 +149,10 @@ function resolveReleaseAge(
   projectDir: string | null
 ): Pick<
   UpgradeOptions,
-  'minimumReleaseAge' | 'minimumReleaseAgeExclude' | 'minimumReleaseAgeSource'
+  | 'minimumReleaseAge'
+  | 'minimumReleaseAgeExclude'
+  | 'minimumReleaseAgeSource'
+  | 'minimumReleaseAgeExcludeSetting'
 > {
   const exclude = config.minimumReleaseAgeExclude
   if (flag !== undefined) {
@@ -172,6 +175,7 @@ function resolveReleaseAge(
     minimumReleaseAge: native.minutes,
     minimumReleaseAgeExclude: [...native.exclude, ...(exclude ?? [])],
     minimumReleaseAgeSource: native.source,
+    minimumReleaseAgeExcludeSetting: native.excludeSetting,
   }
 }
 
@@ -478,7 +482,10 @@ program
     '--changelog',
     'with --agent or --json: add the release notes between the declared and the latest version of the packages named'
   )
-  .option('-c, --check', 'exit non-zero if updates exist, without writing (for CI; read-only)')
+  .option(
+    '-c, --check',
+    'exit non-zero if updates exist or a security fix is held back, without writing (for CI; read-only)'
+  )
   .option(
     '--apply',
     'non-interactively write upgrades to package.json and run install (honors config file ignore/exclude)'
@@ -496,7 +503,7 @@ program
   .addOption(
     new Option(
       '--target <level>',
-      'with --apply: how far to bump — minor (in-range: ^1.2.3 → 1.x, ^0.2.3 → 0.2.x, ~1.2.3 → 1.2.x) | patch (same major.minor only) | latest (default: minor)'
+      'with --apply: how far to bump — minor (in-range: ^1.2.3 → 1.x, ^0.2.3 → 0.2.x, ~1.2.3 → 1.2.x, exact versions as with ^) | patch (same major.minor only) | latest (default: minor)'
     ).choices(['minor', 'patch', 'latest'] satisfies ApplyTarget[])
   )
   .addHelpText(
@@ -508,13 +515,13 @@ Examples:
   $ inup --check                         fail when updates exist, for CI
   $ inup --apply --verify "npm test"     upgrade in range, put back what the tests fail with
 
-Exit codes: 0 done, 1 updates exist (with --check), 2 error.
+Exit codes: 0 done, 1 updates exist or a security fix is held back (with --check), 2 error.
 
 AI agents: \`inup --agent\` prints a short report with the commands to run next.
 Guide: https://github.com/donfear/inup/blob/main/docs/guide/agents.md`
   )
-  // Exit codes: 0 ok, 1 updates exist (--check), 2 error. Commander exits 1 on a usage error,
-  // which --check would read as "updates exist"; --help and --version keep their 0.
+  // Exit codes: 0 ok, 1 updates exist or a security fix is held back (--check), 2 error. Commander
+  // exits 1 on a usage error, which --check would read as that; --help and --version keep their 0.
   .exitOverride((error) => process.exit(error.exitCode === 0 ? 0 : 2))
   .action((packages: string[], options: CliOptions) => runCli({ ...options, packages }))
 

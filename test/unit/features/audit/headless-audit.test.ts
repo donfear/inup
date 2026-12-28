@@ -1,12 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-
-const mocks = vi.hoisted(() => ({ fetchVulnerabilities: vi.fn() }))
-
-vi.mock('../../../../src/features/audit/vulnerability-checker', () => ({
-  fetchVulnerabilities: mocks.fetchVulnerabilities,
-}))
-
-import { auditVulnerabilities, upgradeClears } from '../../../../src/features/audit'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  fetchVulnerabilitiesPerVersion,
+  KnownAdvisories,
+  summarizeVulnerabilities,
+  upgradeClears,
+  versionsInQuestion,
+} from '../../../../src/features/audit'
+import type { PackageInfo } from '../../../../src/shared/types'
+import {
+  type AdvisoryEndpointOptions,
+  advisoryEndpoint,
+  type Hole,
+} from '../../../helpers/advisory-endpoint'
 
 describe('upgradeClears', () => {
   it('reports a fix when the target escapes the affected range', () => {
@@ -27,151 +32,190 @@ describe('upgradeClears', () => {
   it('coerces loose target versions (prefixes) before comparing', () => {
     expect(upgradeClears('^1.16.1', '<1.0.0')).toBe(true)
   })
+
+  it('does not take a declared prerelease for its release', () => {
+    expect(upgradeClears('^1.0.0-beta.2', '<1.0.0')).toBe(false)
+  })
 })
 
-describe('auditVulnerabilities', () => {
-  const pkg = {
-    name: 'axios',
-    currentVersion: '^0.27.0',
-    rangeVersion: '0.27.2',
-    latestVersion: '1.16.1',
-    type: 'dependencies',
-    packageJsonPath: '/repo/package.json',
-    isOutdated: true,
-    hasRangeUpdate: true,
-    hasMajorUpdate: true,
-  } as any
+const axios: PackageInfo = {
+  name: 'axios',
+  currentVersion: '^0.27.0',
+  rangeVersion: '0.27.2',
+  latestVersion: '1.16.1',
+  type: 'dependencies',
+  packageJsonPath: '/repo/package.json',
+  isOutdated: true,
+  hasRangeUpdate: true,
+  hasMajorUpdate: true,
+}
 
-  beforeEach(() => vi.clearAllMocks())
+describe('versionsInQuestion', () => {
+  it('has the installed and the written version, both targets and what the cooldown holds', () => {
+    const heldUpgrades = [{ version: '1.16.2' }, { version: '2.0.0' }] as never
+    expect(versionsInQuestion({ ...axios, applied: '^0.27.2', heldUpgrades }, '0.27.1')).toEqual([
+      '0.27.1',
+      '^0.27.2',
+      '0.27.2',
+      '1.16.1',
+      '1.16.2',
+      '2.0.0',
+    ])
+    expect(versionsInQuestion(axios, undefined)).toEqual(['0.27.2', '1.16.1'])
+  })
+})
 
-  it('returns an empty map when there is nothing outdated', async () => {
-    const result = await auditVulnerabilities([], Promise.resolve(new Map()))
-    expect(result.size).toBe(0)
+describe('summarizeVulnerabilities', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  /** As a run does it: the declared versions first, then everything else the report is about. */
+  const summarize = async (
+    packages: PackageInfo[],
+    holes: Record<string, Hole[]>,
+    installed = new Map<PackageInfo, string | undefined>(),
+    options?: AdvisoryEndpointOptions
+  ) => {
+    vi.stubGlobal('fetch', advisoryEndpoint(holes, options).fetch)
+    const declared = packages.map(({ name, currentVersion }) => ({ name, version: currentVersion }))
+    const known = new KnownAdvisories(declared, await fetchVulnerabilitiesPerVersion(declared))
+    await known.ask(
+      packages.map((pkg) => ({
+        name: pkg.name,
+        versions: versionsInQuestion(pkg, installed.get(pkg)),
+      }))
+    )
+    return summarizeVulnerabilities(packages, known, installed)
+  }
+  const hole = (ghsa: string, severity: string, ranges: Record<number, string>): Hole => ({
+    ghsa,
+    severity,
+    ranges,
   })
 
-  it('aggregates per-advisory fix verdicts with AND across advisories', async () => {
-    const advisories = Promise.resolve(
-      new Map([
-        [
-          'axios@^0.27.0',
-          {
-            packageName: 'axios',
-            highestSeverity: 'high',
-            vulnerabilities: [
-              { id: 1, title: 'A', severity: 'high', url: 'u1', vulnerable_versions: '<1.0.0' },
-              {
-                id: 2,
-                title: 'B',
-                severity: 'moderate',
-                url: 'u2',
-                vulnerable_versions: '>=0.0.1',
-              },
-            ],
-          },
-        ],
-      ])
-    )
+  it('is empty without packages, or without advisories', async () => {
+    expect((await summarize([], {})).size).toBe(0)
+    expect((await summarize([axios], {})).size).toBe(0)
+  })
 
-    const result = await auditVulnerabilities([pkg], advisories as any)
-    const summary = result.get(pkg)!
-
-    expect(summary.count).toBe(2)
-    expect(summary.highestSeverity).toBe('high')
-    // Advisory B (>=0.0.1) affects every target, so neither aggregate can be a full fix.
-    expect(summary.fixedByRange).toBe(false)
-    expect(summary.fixedByLatest).toBe(false)
-    expect(summary.advisories[0]).toMatchObject({ id: 1, fixedByLatest: true, fixedByRange: false })
-    expect(summary.advisories[1]).toMatchObject({
-      id: 2,
-      fixedByLatest: false,
+  it('says of each advisory and of the whole which target fixes it', async () => {
+    const result = await summarize([axios], {
+      axios: [hole('A', 'moderate', { 2: '>=0.0.1' }), hole('B', 'high', { 1: '<1.0.0' })],
+    })
+    expect(result.get(axios)).toEqual({
+      count: 2,
+      highestSeverity: 'high',
+      // One of them affects every target, so neither is a complete fix.
       fixedByRange: false,
+      fixedByLatest: false,
+      advisories: [
+        {
+          id: 1,
+          title: 'B',
+          severity: 'high',
+          url: 'https://github.com/advisories/B',
+          vulnerableVersions: '<1.0.0',
+          fixedByRange: false,
+          fixedByLatest: true,
+        },
+        expect.objectContaining({ id: 2, fixedByRange: false, fixedByLatest: false }),
+      ],
     })
   })
 
-  it('summarizes the pre-fetched advisories', async () => {
-    const advisories = Promise.resolve(
-      new Map([
-        [
-          'axios@^0.27.0',
-          {
-            packageName: 'axios',
-            highestSeverity: 'high',
-            vulnerabilities: [
-              {
-                id: 1,
-                title: 'SSRF',
-                severity: 'high',
-                url: 'https://example.test/1',
-                vulnerable_versions: '<1.0.0',
-              },
-            ],
-          },
-        ],
-      ])
-    )
-
-    const result = await auditVulnerabilities([pkg], advisories as any)
-
-    expect(result.get(pkg)?.count).toBe(1)
-    expect(result.get(pkg)?.fixedByLatest).toBe(true)
+  it('calls a target no fix when it has another advisory', async () => {
+    const result = await summarize([axios], {
+      axios: [hole('A', 'high', { 1: '<0.27.1' }), hole('B', 'high', { 2: '>=0.27.1 <1.0.0' })],
+    })
+    expect(result.get(axios)).toMatchObject({
+      count: 1,
+      fixedByRange: false,
+      fixedByLatest: true,
+      advisories: [{ title: 'A', fixedByRange: true, fixedByLatest: true }],
+    })
   })
 
-  it('omits packages with no advisories', async () => {
-    const result = await auditVulnerabilities([pkg], Promise.resolve(new Map()))
+  it('names the fix that the cooldown holds back, for a package with nothing on offer', async () => {
+    const onHold: PackageInfo = {
+      ...axios,
+      currentVersion: '^1.0.0',
+      rangeVersion: '^1.0.0',
+      latestVersion: '1.0.0',
+      isOutdated: false,
+      hasRangeUpdate: false,
+      hasMajorUpdate: false,
+      heldUpgrades: [{ version: '1.0.1', takeEarly: 'add it' }] as never,
+    }
+    const fixed = await summarize([onHold], { axios: [hole('A', 'critical', { 1: '<1.0.1' })] })
+    expect(fixed.get(onHold)).toMatchObject({
+      fixedByRange: false,
+      fixedByLatest: false,
+      heldFix: { version: '1.0.1', clears: 1 },
+    })
+    const open = await summarize([onHold], { axios: [hole('A', 'critical', { 1: '<2.0.0' })] })
+    expect(open.get(onHold)).not.toHaveProperty('heldFix')
+  })
+
+  it('has every declaration, each with what its own version has', async () => {
+    const second = { ...axios, packageJsonPath: '/repo/b/package.json' }
+    const upgraded = { ...axios, currentVersion: '^1.16.0' }
+    const quiet = { ...axios, name: 'left-pad' }
+    const result = await summarize([axios, second, upgraded, quiet], {
+      axios: [hole('A', 'high', { 1: '<1.0.0' })],
+    })
+    expect([...result.keys()]).toEqual([axios, second])
+  })
+
+  it('counts what the installed version has as well, once', async () => {
+    const holes = {
+      axios: [
+        hole('A', 'low', { 1: '<0.27.1', 2: '>=0.27.1 <0.27.2' }),
+        hole('B', 'high', { 3: '0.27.1' }),
+      ],
+    }
+    const result = await summarize([axios], holes, new Map([[axios, '0.27.1']]))
+    expect(result.get(axios)).toMatchObject({
+      count: 2,
+      highestSeverity: 'high',
+      fixedByRange: true,
+      fixedByLatest: true,
+      advisories: [
+        { title: 'B' },
+        { title: 'A', vulnerableVersions: '<0.27.1 || >=0.27.1 <0.27.2' },
+      ],
+    })
+  })
+
+  it('calls going back to an older version than the installed one no fix', async () => {
+    const holes = { axios: [hole('A', 'high', { 1: '0.27.3' })] }
+    const result = await summarize([axios], holes, new Map([[axios, '0.27.3']]))
+    expect(result.get(axios)).toMatchObject({
+      fixedByRange: false,
+      fixedByLatest: true,
+      advisories: [{ fixedByRange: false, fixedByLatest: true }],
+    })
+  })
+
+  it('says that a fix is unknown when the registry did not answer about the targets', async () => {
+    const result = await summarize(
+      [axios],
+      { axios: [hole('A', 'high', { 1: '<0.27.1' })] },
+      undefined,
+      {
+        status: (request) => (request === 0 ? 200 : 500),
+      }
+    )
+    expect(result.get(axios)).toMatchObject({
+      count: 1,
+      fixUnknown: true,
+      fixedByRange: false,
+      fixedByLatest: false,
+      advisories: [{ fixedByRange: false, fixedByLatest: false }],
+    })
+  })
+
+  it("leaves out the repo's own packages, whose names may be somebody else's on npm", async () => {
+    const own = { ...axios, unpublished: true as const }
+    const result = await summarize([own], { axios: [hole('A', 'high', { 1: '<1.0.0' })] })
     expect(result.size).toBe(0)
-  })
-
-  it('summarizes every manifest of a package and skips advisory-free entries', async () => {
-    const duplicate = { ...pkg, packageJsonPath: '/repo/packages/b/package.json' }
-    const quiet = { ...pkg, name: 'left-pad' }
-    const advisories = Promise.resolve(
-      new Map([
-        [
-          'axios@^0.27.0',
-          {
-            packageName: 'axios',
-            highestSeverity: 'high',
-            vulnerabilities: [
-              { id: 1, title: 'A', severity: 'high', url: 'u1', vulnerable_versions: '<1.0.0' },
-            ],
-          },
-        ],
-        // An entry with no vulnerabilities must be skipped, not summarized.
-        [
-          'left-pad@^0.27.0',
-          { packageName: 'left-pad', highestSeverity: 'low', vulnerabilities: [] },
-        ],
-      ])
-    )
-
-    const result = await auditVulnerabilities([pkg, duplicate, quiet], advisories as any)
-
-    // Both axios manifests summarized.
-    expect(result.has(pkg)).toBe(true)
-    expect(result.has(duplicate)).toBe(true)
-    expect(result.has(quiet)).toBe(false)
-  })
-
-  it('matches each declaration on its own version, not just its name', async () => {
-    const upgraded = { ...pkg, currentVersion: '^1.16.0', packageJsonPath: '/repo/b/package.json' }
-    const advisories = Promise.resolve(
-      new Map([
-        [
-          'axios@^0.27.0',
-          {
-            packageName: 'axios',
-            highestSeverity: 'high',
-            vulnerabilities: [
-              { id: 1, title: 'A', severity: 'high', url: 'u1', vulnerable_versions: '<1.0.0' },
-            ],
-          },
-        ],
-      ])
-    )
-
-    const result = await auditVulnerabilities([pkg, upgraded], advisories as any)
-
-    expect(result.has(pkg)).toBe(true)
-    expect(result.has(upgraded)).toBe(false)
   })
 })

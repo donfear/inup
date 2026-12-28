@@ -22,6 +22,7 @@ vi.mock('child_process', async (importOriginal) => {
 })
 
 import { program } from '../../src/cli'
+import { advisoryEndpoint } from '../helpers/advisory-endpoint'
 
 describe('inup --agent', () => {
   let root: string
@@ -114,33 +115,176 @@ describe('inup --agent', () => {
     })
   }, 30_000)
 
-  it('tells a hole in the declared range from one in the installed version', async () => {
-    const install = (version: string) => {
-      mkdirSync(join(root, 'node_modules/zod'), { recursive: true })
-      writeFileSync(join(root, 'node_modules/zod/package.json'), JSON.stringify({ version }))
-    }
+  const install = (version: string, member = '') => {
+    mkdirSync(join(root, member, 'node_modules/zod'), { recursive: true })
+    writeFileSync(join(root, member, 'node_modules/zod/package.json'), JSON.stringify({ version }))
+  }
+  /** Every zod below 1.4.0 has a known hole. */
+  const stubHole = () => {
     const github = globalThis.fetch
-    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-      if (!String(url).endsWith('/security/advisories/bulk')) return github(url, init)
-      const url1 = 'https://github.com/advisories/GHSA-1'
-      const hole = {
-        id: 1,
-        title: 'Hole',
-        severity: 'high',
-        url: url1,
-        vulnerable_versions: '<1.4.0',
-      }
-      return Response.json({ zod: [hole] })
+    const registry = advisoryEndpoint({
+      zod: [{ ghsa: 'GHSA-1', severity: 'high', ranges: { 1: '<1.4.0' } }],
     })
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
+      String(url).endsWith('/security/advisories/bulk')
+        ? registry.fetch(url, init)
+        : github(url, init)
+    )
+  }
 
+  it('tells a hole in the declared range from one in the installed version', async () => {
+    stubHole()
     install('1.4.0')
     expect(await inup('zod', '--agent', '--audit')).toContain(
       '- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory, but the installed 1.4.0 is not affected'
     )
     install('1.2.0')
     const affected = await inup('zod', '--agent', '--audit')
-    expect(affected).toContain('- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory\n')
+    expect(affected).toContain(
+      '- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory, the installed 1.2.0 is affected too\n'
+    )
     expect(affected).toContain('- installed 1.2.0, declared in package.json')
+  }, 20_000)
+
+  describe('with a pnpm catalog entry', () => {
+    const HOLE = '- zod 1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory'
+
+    const members = (...names: string[]) => {
+      for (const name of names) {
+        mkdirSync(join(root, 'packages', name), { recursive: true })
+        writeFileSync(
+          join(root, 'packages', name, 'package.json'),
+          JSON.stringify({ name, dependencies: { zod: 'catalog:' } })
+        )
+      }
+    }
+    const look = async () => {
+      const lines = (await inup('zod', '--agent', '--audit')).split('\n')
+      const { outdated } = JSON.parse(await inup('zod', '--json', '--audit'))
+      const entry = outdated.find((found: { catalog?: string }) => found.catalog)
+      return {
+        line: lines.find((line) => line.startsWith('- zod 1.0.0')),
+        installed: entry.installed,
+      }
+    }
+
+    beforeEach(() => {
+      stubHole()
+      rmSync(join(root, 'package-lock.json'))
+      writeFileSync(join(root, 'pnpm-lock.yaml'), '')
+      writeFileSync(
+        join(root, 'pnpm-workspace.yaml'),
+        'packages:\n  - packages/*\ncatalog:\n  zod: 1.0.0\n'
+      )
+      // The root has a copy of its own, which is nobody else's.
+      writeFileSync(manifest, '{"name":"root","devDependencies":{"zod":"^1.4.0"}}\n')
+      install('1.4.5')
+      members('web')
+    })
+
+    it('reports what the packages that use it have, not the copy of the root', async () => {
+      install('1.0.0', 'packages/web')
+      expect(await look()).toEqual({
+        line: `${HOLE}, the installed 1.0.0 is affected too`,
+        installed: '1.0.0',
+      })
+    }, 20_000)
+
+    it('calls it safe only when every package that uses it has a safe version', async () => {
+      members('api')
+      install('1.4.0', 'packages/web')
+      expect(await look()).toEqual({ line: HOLE, installed: undefined })
+
+      install('1.0.0', 'packages/api')
+      expect(await look()).toEqual({ line: HOLE, installed: undefined })
+
+      install('1.4.0', 'packages/api')
+      expect(await look()).toEqual({
+        line: `${HOLE}, but the installed 1.4.0 is not affected`,
+        installed: '1.4.0',
+      })
+    }, 30_000)
+
+    it('says after --apply what the install put there', async () => {
+      install('1.0.0', 'packages/web')
+      mocks.spawnSync.mockImplementation(() => {
+        install('1.5.0', 'packages/web')
+        return { status: 0 }
+      })
+      const { outdated } = JSON.parse(await inup('zod', '--apply', '--json', '--audit'))
+      expect(outdated).toContainEqual(
+        expect.objectContaining({ catalog: 'default', applied: '1.5.0', installed: '1.5.0' })
+      )
+    }, 20_000)
+  })
+
+  it("doesn't take the copy of the root for that of a package not installed yet", async () => {
+    stubHole()
+    writeFileSync(
+      manifest,
+      '{"name":"root","workspaces":["web"],"devDependencies":{"zod":"^1.4.0"}}\n'
+    )
+    install('1.4.5')
+    mkdirSync(join(root, 'web'))
+    writeFileSync(join(root, 'web/package.json'), '{"name":"web","dependencies":{"zod":"1.0.0"}}\n')
+    expect((await inup('zod', '--agent', '--audit')).split('\n')).toContain(
+      '- zod 1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory'
+    )
+
+    // One copy for both, hoisted to the root.
+    mocks.spawnSync.mockImplementation(() => {
+      install('1.5.0')
+      return { status: 0 }
+    })
+    const { outdated } = JSON.parse(await inup('zod', '--apply', '--json', '--audit'))
+    const [own, web] = outdated
+    expect(web).toMatchObject({ current: '1.0.0', installed: '1.5.0' })
+    // Looked up where there is something to say on it.
+    expect(own).toMatchObject({ current: '^1.4.0', applied: '^1.5.0' })
+    expect(own).not.toHaveProperty('installed')
+  }, 20_000)
+
+  it('knows nothing of an install in the folder that a project happens to be in', async () => {
+    stubHole()
+    install('1.4.0')
+    root = join(root, 'cloned')
+    mkdirSync(root)
+    writeFileSync(join(root, 'package.json'), '{"dependencies":{"zod":"^1.0.0"}}\n')
+
+    const report = await inup('--agent', '--audit')
+    expect(report).toContain('- zod ^1.0.0 → 1.5.0, breaking 2.0.0: high, 1 advisory\n')
+    expect(report).not.toContain('not affected')
+    const { outdated } = JSON.parse(await inup('--json', '--audit'))
+    expect(outdated[0]).toMatchObject({ name: 'zod', vulnerability: { count: 1 } })
+    expect(outdated[0]).not.toHaveProperty('installed')
+
+    root = join(root, '..')
+  }, 20_000)
+
+  it('tells an upgrade that can’t be installed from one the tests fail with', async () => {
+    // npm refuses zod, the tests don't like vite.
+    mocks.spawnSync.mockImplementation((command: string) => {
+      const { vite, zod } = JSON.parse(readFileSync(manifest, 'utf-8')).dependencies
+      const fails = command === 'npm test' ? vite !== '^1.0.0' : zod !== '^1.0.0'
+      return { status: fails ? 1 : 0, stdout: '', stderr: '' }
+    })
+    const before = readFileSync(manifest, 'utf-8')
+
+    const report = await inup('--apply', '--verify', 'npm test', '--agent')
+    expect(report).toContain(
+      'Nothing was written.\nPut back because the install fails with them: zod.\nPut back because `npm test` fails with them: vite.\n'
+    )
+    expect(report).toContain('- vite ^1.0.0 → 1.5.0, breaking 2.0.0: put back: `npm test` fails')
+    expect(report).toContain('- zod ^1.0.0 → 1.5.0, breaking 2.0.0: put back: the install fails')
+    expect(readFileSync(manifest, 'utf-8')).toBe(before)
+
+    const { outdated } = JSON.parse(await inup('--apply', '--verify', 'npm test', '--json'))
+    expect(outdated).toMatchObject([
+      { name: 'vite', revertedByVerify: 'npm test' },
+      { name: 'zod', revertedByVerify: 'npm test', installFailed: true },
+    ])
+    expect(outdated[0]).not.toHaveProperty('installFailed')
+    expect(readFileSync(manifest, 'utf-8')).toBe(before)
   }, 20_000)
 
   it('exits 1 with --check when there is something to do', async () => {

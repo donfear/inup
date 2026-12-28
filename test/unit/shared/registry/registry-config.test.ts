@@ -5,14 +5,28 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 import {
   clearRegistryTargetCache,
+  npmConfigIssues,
   registryTargetFor,
   scopeOfPackage,
   useNpmConfigFrom,
 } from '../../../../src/shared/registry/registry-config'
+import { isolateNpmConfig } from '../../../helpers/isolate-npm-config'
 
 describe('registry-config', () => {
+  // Every file of the npm config is made up, so no test reads the one of the machine it runs on.
+  let root: string
+  let restoreNpmConfig: () => void
+
   beforeEach(() => {
     clearRegistryTargetCache()
+    root = mkdtempSync(join(tmpdir(), 'inup-npmrc-test-'))
+    restoreNpmConfig = isolateNpmConfig(root)
+  })
+
+  afterEach(() => {
+    restoreNpmConfig()
+    vi.unstubAllEnvs()
+    rmSync(root, { recursive: true, force: true })
   })
 
   describe('scopeOfPackage', () => {
@@ -28,15 +42,12 @@ describe('registry-config', () => {
   })
 
   describe('registryTargetFor', () => {
-    // Every test passes an explicit npmrc override so results never depend on
-    // the machine's real npm configuration.
-
     it('falls back to the public registry with an empty npm config', () => {
       const target = registryTargetFor('chalk', {})
 
-      expect(target.origin).toBe('https://registry.npmjs.org')
-      expect(target.pathPrefix).toBe('')
-      expect(target.authHeader).toBeUndefined()
+      expect(target?.origin).toBe('https://registry.npmjs.org')
+      expect(target?.pathPrefix).toBe('')
+      expect(target?.authHeader).toBeUndefined()
     })
 
     it('honors the default `registry` key for unscoped packages', () => {
@@ -45,9 +56,9 @@ describe('registry-config', () => {
         '//registry.example.com/:_authToken': 'sekret',
       })
 
-      expect(target.origin).toBe('https://registry.example.com')
-      expect(target.pathPrefix).toBe('')
-      expect(target.authHeader).toBe('Bearer sekret')
+      expect(target?.origin).toBe('https://registry.example.com')
+      expect(target?.pathPrefix).toBe('')
+      expect(target?.authHeader).toBe('Bearer sekret')
     })
 
     it('resolves a scoped registry, keeping its path prefix', () => {
@@ -55,9 +66,9 @@ describe('registry-config', () => {
         '@myco:registry': 'https://registry.example.com/artifactory/api/npm/npm-virtual/',
       })
 
-      expect(target.origin).toBe('https://registry.example.com')
-      expect(target.pathPrefix).toBe('/artifactory/api/npm/npm-virtual')
-      expect(target.authHeader).toBeUndefined()
+      expect(target?.origin).toBe('https://registry.example.com')
+      expect(target?.pathPrefix).toBe('/artifactory/api/npm/npm-virtual')
+      expect(target?.authHeader).toBeUndefined()
     })
 
     it('matches credentials recursively up the registry path', () => {
@@ -66,7 +77,7 @@ describe('registry-config', () => {
         '//registry.example.com/artifactory/:_authToken': 'nested-token',
       })
 
-      expect(target.authHeader).toBe('Bearer nested-token')
+      expect(target?.authHeader).toBe('Bearer nested-token')
     })
 
     it('expands ${ENV_VAR} auth tokens the way npm does', () => {
@@ -77,7 +88,7 @@ describe('registry-config', () => {
           '//registry.example.com/:_authToken': '${INUP_TEST_REGISTRY_TOKEN}',
         })
 
-        expect(target.authHeader).toBe('Bearer from-env')
+        expect(target?.authHeader).toBe('Bearer from-env')
       } finally {
         delete process.env.INUP_TEST_REGISTRY_TOKEN
       }
@@ -90,7 +101,7 @@ describe('registry-config', () => {
         '//registry.example.com/npm/:_password': Buffer.from('hunter2', 'utf8').toString('base64'),
       })
 
-      expect(target.authHeader).toBe(
+      expect(target?.authHeader).toBe(
         `Basic ${Buffer.from('mike:hunter2', 'utf8').toString('base64')}`
       )
     })
@@ -100,7 +111,7 @@ describe('registry-config', () => {
         '@other:registry': 'https://registry.example.com/',
       })
 
-      expect(target.origin).toBe('https://registry.npmjs.org')
+      expect(target?.origin).toBe('https://registry.npmjs.org')
     })
 
     it('memoizes resolutions per scope', () => {
@@ -119,7 +130,7 @@ describe('registry-config', () => {
         '//registry.example.com/:_authToken': '${DEFINITELY_UNSET_INUP_VAR}',
       })
 
-      expect(target.authHeader).toBeUndefined()
+      expect(target?.authHeader).toBeUndefined()
     })
 
     it('ignores empty auth tokens', () => {
@@ -128,16 +139,18 @@ describe('registry-config', () => {
         '//registry.example.com/:_authToken': '',
       })
 
-      expect(target.authHeader).toBeUndefined()
+      expect(target?.authHeader).toBeUndefined()
     })
 
-    it('supports the legacy global _auth credential', () => {
-      const target = registryTargetFor('@legacy/pkg', {
-        '@legacy:registry': 'https://registry.example.com/',
-        _auth: Buffer.from('user:pass', 'utf8').toString('base64'),
-      })
+    it('supports the legacy global _auth credential on the default registry', () => {
+      const npmrc = {
+        registry: 'https://registry.example.com/npm/',
+        '@other:registry': 'https://other.example.com/',
+        _auth: Buffer.from('user:pass').toString('base64'),
+      }
 
-      expect(target.authHeader).toBe(`Basic ${Buffer.from('user:pass', 'utf8').toString('base64')}`)
+      expect(registryTargetFor('pkg', npmrc)?.authHeader).toBe('Basic dXNlcjpwYXNz')
+      expect(registryTargetFor('@other/pkg', npmrc)?.authHeader).toBeUndefined()
     })
 
     it('normalizes registries declared without a trailing slash', () => {
@@ -145,18 +158,17 @@ describe('registry-config', () => {
         '@noslash:registry': 'https://registry.example.com/npm',
       })
 
-      expect(target.origin).toBe('https://registry.example.com')
-      expect(target.pathPrefix).toBe('/npm')
+      expect(target?.origin).toBe('https://registry.example.com')
+      expect(target?.pathPrefix).toBe('/npm')
     })
 
-    it('falls back to the public registry when the configured URL is garbage', () => {
-      const target = registryTargetFor('@broken/pkg', {
-        '@broken:registry': 'not a url at all',
-      })
-
-      expect(target.origin).toBe('https://registry.npmjs.org')
-      expect(target.pathPrefix).toBe('')
-    })
+    it.each(['not a url at all', 'localhost:4873', 'file:///registry', '', '${INUP_TEST_UNSET}'])(
+      'has no target when the address of the default registry is unusable: "%s"',
+      (registry) => {
+        expect(registryTargetFor('broken', { registry })).toBeNull()
+        expect(registryTargetFor('@acme/secret', { registry })).toBeNull()
+      }
+    )
 
     it('never lets an npmrc override poison the per-scope cache', () => {
       const withOverride = registryTargetFor('@iso/pkg', {
@@ -168,14 +180,13 @@ describe('registry-config', () => {
 
       // Each override resolves independently — no stale memoized result leaks
       // from one injected config into the next.
-      expect(withOverride.origin).toBe('https://registry.example.com')
-      expect(withDifferentOverride.origin).toBe('https://other.example.com')
+      expect(withOverride?.origin).toBe('https://registry.example.com')
+      expect(withDifferentOverride?.origin).toBe('https://other.example.com')
     })
   })
 
   describe('project .npmrc', () => {
     // Two projects with their own .npmrc: inup is started in `caller` and scans `target`.
-    let root: string
     let caller: string
     let target: string
     let cwd: MockInstance<() => string>
@@ -197,7 +208,6 @@ describe('registry-config', () => {
     }
 
     beforeEach(() => {
-      root = mkdtempSync(join(tmpdir(), 'inup-npmrc-test-'))
       caller = project('caller', 'cwd-registry.example.com')
       target = project('target', 'target-registry.example.com')
       cwd = vi.spyOn(process, 'cwd').mockReturnValue(caller)
@@ -205,17 +215,16 @@ describe('registry-config', () => {
 
     afterEach(() => {
       cwd.mockRestore()
-      rmSync(root, { recursive: true, force: true })
     })
 
     it('reads the working directory project when no project is set', () => {
-      expect(registryTargetFor('lodash').origin).toBe('https://cwd-registry.example.com')
+      expect(registryTargetFor('lodash')?.origin).toBe('https://cwd-registry.example.com')
     })
 
     it("reads the scanned project's .npmrc, not the working directory's", () => {
       useNpmConfigFrom(target)
 
-      expect(registryTargetFor('lodash').origin).toBe('https://target-registry.example.com')
+      expect(registryTargetFor('lodash')?.origin).toBe('https://target-registry.example.com')
       expect(registryTargetFor('@myco/pkg')).toEqual({
         origin: 'https://target-registry.example.com',
         pathPrefix: '/scoped',
@@ -232,7 +241,377 @@ describe('registry-config', () => {
       expect(registryTargetFor('lodash')).toBe(before)
 
       useNpmConfigFrom(target)
-      expect(registryTargetFor('lodash').origin).toBe('https://target-registry.example.com')
+      expect(registryTargetFor('lodash')?.origin).toBe('https://target-registry.example.com')
+    })
+  })
+
+  describe('the npm config chain', () => {
+    let app: string
+    let member: string
+    const write = (dir: string, ...lines: string[]) => {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, '.npmrc'), `${lines.join('\n')}\n`)
+    }
+    const originOf = (name: string) => registryTargetFor(name)?.origin
+
+    beforeEach(() => {
+      app = join(root, 'app')
+      member = join(app, 'packages', 'member')
+      mkdirSync(member, { recursive: true })
+      writeFileSync(join(app, 'package.json'), '{"workspaces":["packages/*"]}')
+      writeFileSync(join(member, 'package.json'), '{}')
+      useNpmConfigFrom(app)
+    })
+
+    it('keeps the rest of an .npmrc that uses variables that are not set', () => {
+      write(
+        app,
+        '//npm.acme.example/:_authToken=${INUP_TEST_UNSET_TOKEN}',
+        '//npm.other.example/:_authToken=${INUP_TEST_UNSET_OTHER}',
+        '@acme:registry=https://npm.acme.example/'
+      )
+
+      // Without this, the private package's name would go to the public registry.
+      expect(registryTargetFor('@acme/secret')).toEqual({
+        origin: 'https://npm.acme.example',
+        pathPrefix: '',
+        authHeader: undefined,
+      })
+      expect(npmConfigIssues()).toEqual([])
+    })
+
+    it.each([
+      ['https://${INUP_TEST_UNSET}/npm/', 'uses ${INUP_TEST_UNSET}, which is not set'],
+      ['${INUP_TEST_UNSET}', 'uses ${INUP_TEST_UNSET}, which is not set'],
+      ['npm.acme.example', 'is not a web address'],
+      ['', 'is empty'],
+    ])('has no registry for a scope whose address is unusable: "%s"', (address, reason) => {
+      write(app, `@acme:registry=${address}`)
+
+      expect(registryTargetFor('@acme/secret')).toBeNull()
+      expect(registryTargetFor('@acme/other')).toBeNull()
+      expect(npmConfigIssues()).toEqual([
+        `@acme:registry in ${join(app, '.npmrc')} ${reason}, so @acme packages are not looked up`,
+      ])
+    })
+
+    it('has no registry when the address of the default one is unusable, and says so once', () => {
+      write(app, 'registry=${INUP_TEST_UNSET}')
+      write(join(root, 'home'), 'registry=https://home.example/')
+
+      expect(registryTargetFor('lodash')).toBeNull()
+      expect(registryTargetFor('@acme/secret')).toBeNull()
+      expect(npmConfigIssues()).toEqual([
+        `registry in ${join(app, '.npmrc')} uses \${INUP_TEST_UNSET}, which is not set, so packages without a registry of their own scope are not looked up`,
+      ])
+    })
+
+    it('never repeats an address in a message, because it may hold a password', () => {
+      write(app, 'registry=htp//someone:s3cret@npm.acme.example')
+
+      expect(registryTargetFor('lodash')).toBeNull()
+      expect(npmConfigIssues().join()).not.toContain('s3cret')
+    })
+
+    it('sends no credential that has a variable that is not set', () => {
+      write(
+        app,
+        'registry=https://npm.acme.example/',
+        '//npm.acme.example/:username=someone',
+        '//npm.acme.example/:_password=${INUP_TEST_UNSET_PASSWORD}',
+        '@half:registry=https://half.example/',
+        '//half.example/:_authToken=abc${INUP_TEST_UNSET_TOKEN}'
+      )
+      write(join(root, 'home'), '//half.example/:_authToken=weaker')
+
+      expect(registryTargetFor('lodash')?.authHeader).toBeUndefined()
+      expect(registryTargetFor('@half/pkg')?.authHeader).toBeUndefined()
+    })
+
+    it('does not turn a missing npm_config_ variable into a setting', () => {
+      write(
+        app,
+        '//npm.acme.example/:_authToken=${npm_config_registry}',
+        'registry=https://npm.acme.example/'
+      )
+
+      expect(originOf('lodash')).toBe('https://npm.acme.example')
+    })
+
+    it('reads the .npmrc of the workspace root instead of the one of a member', () => {
+      write(app, 'registry=https://root.example/', '@acme:registry=https://npm.acme.example/')
+      write(member, 'registry=https://member.example/')
+      write(join(root, 'home'), '@acme:registry=https://home.example/')
+
+      useNpmConfigFrom(member)
+      expect(originOf('@acme/secret')).toBe('https://npm.acme.example')
+      expect(originOf('lodash')).toBe('https://root.example')
+      expect(npmConfigIssues()).toEqual([
+        `${join(member, '.npmrc')} is ignored: in a workspace, only the .npmrc of the root counts`,
+      ])
+    })
+
+    it('says nothing about an .npmrc of a member that has no registry and no token', () => {
+      write(member, 'save-exact=true')
+
+      useNpmConfigFrom(member)
+      expect(npmConfigIssues()).toEqual([])
+    })
+
+    it('goes by the package manager the user chose', () => {
+      write(app, 'registry=https://root.example/')
+      write(member, 'registry=https://member.example/')
+
+      useNpmConfigFrom(member, 'npm')
+      expect(originOf('lodash')).toBe('https://root.example')
+      // Yarn 1 would ask the one, and Yarn 2 and newer versions the other.
+      useNpmConfigFrom(member, 'yarn')
+      expect(registryTargetFor('lodash')).toBeNull()
+    })
+
+    it('asks when both orders of an unknown version lead to the same registry', () => {
+      write(app, 'registry=https://root.example')
+      write(member, 'registry=https://root.example/', '//root.example/:_authToken=made-up')
+
+      useNpmConfigFrom(member, 'pnpm')
+      // `packages/*` is not in a pnpm-workspace.yaml, but the root is the same for all of them.
+      expect(registryTargetFor('lodash')).toEqual({
+        origin: 'https://root.example',
+        pathPrefix: '',
+        authHeader: 'Bearer made-up',
+      })
+    })
+
+    it('has no registry when only one order of an unknown version gives a usable one', () => {
+      write(app, 'registry=https://root.example')
+      write(member, '@acme:registry=')
+
+      useNpmConfigFrom(member, 'pnpm')
+      expect(originOf('lodash')).toBe('https://root.example')
+      expect(registryTargetFor('@acme/secret')).toBeNull()
+      expect(npmConfigIssues()).toEqual([
+        `@acme:registry in ${join(member, '.npmrc')} is empty, so @acme packages are not looked up`,
+      ])
+    })
+
+    it('reads the .npmrc of all folders above in Yarn 1', () => {
+      write(root, '@acme:registry=https://above.example/')
+      writeFileSync(join(app, 'yarn.lock'), '# yarn lockfile v1\n')
+
+      expect(originOf('@acme/secret')).toBe('https://above.example')
+      useNpmConfigFrom(app, 'npm')
+      expect(originOf('@acme/secret')).toBe('https://registry.npmjs.org')
+    })
+
+    it('keeps an .npmrc with a value it does not understand', () => {
+      write(
+        app,
+        'cafile=.',
+        '//npm.acme.example/:tokenHelper=${HOME}/helper',
+        String.raw`//npm.acme.example/:_authToken="s3cret\x"`,
+        '@acme:registry=https://npm.acme.example/'
+      )
+
+      expect(originOf('@acme/secret')).toBe('https://npm.acme.example')
+      expect(npmConfigIssues()).toEqual([])
+    })
+
+    it('asks nobody when a file that comes first cannot be read, and names it', () => {
+      writeFileSync(
+        join(app, '.npmrc'),
+        Buffer.from('@acme:registry=https://x.example/', 'utf16le')
+      )
+      write(join(root, 'home'), 'registry=https://home.example/')
+      const issue = `could not read ${join(app, '.npmrc')} (it is not UTF-8 text), so packages whose registry it may name are not looked up`
+
+      expect(npmConfigIssues()).toEqual([issue])
+      expect(registryTargetFor('lodash')).toBeNull()
+      expect(npmConfigIssues()).toEqual([issue])
+    })
+
+    it('still asks a registry that is named before the file that cannot be read', () => {
+      write(app, '@acme:registry=https://npm.acme.example/')
+      mkdirSync(join(root, 'home'))
+      writeFileSync(join(root, 'home', '.npmrc'), Buffer.from('registry=x', 'utf16le'))
+
+      expect(originOf('@acme/secret')).toBe('https://npm.acme.example')
+      expect(registryTargetFor('lodash')).toBeNull()
+    })
+
+    it('finds the file of the user and the global one where npm is told they are', () => {
+      write(app, 'userconfig=./ci.npmrc')
+      writeFileSync(join(app, 'ci.npmrc'), 'prefix=~/global\nregistry=https://user.example/\n')
+      mkdirSync(join(root, 'home', 'global', 'etc'), { recursive: true })
+      const global = join(root, 'home', 'global', 'etc', 'npmrc')
+      writeFileSync(global, '@acme:registry=https://global.example/\n')
+
+      expect(originOf('lodash')).toBe('https://user.example')
+      expect(originOf('@acme/secret')).toBe('https://global.example')
+
+      // For the others a project must not choose the file of the user.
+      useNpmConfigFrom(app, 'pnpm')
+      expect(originOf('lodash')).toBe('https://registry.npmjs.org')
+    })
+
+    it('finds the file of the user without HOME', () => {
+      vi.stubEnv('HOME', undefined)
+      vi.stubEnv('npm_config_userconfig', join(root, 'user.npmrc'))
+      writeFileSync(join(root, 'user.npmrc'), 'registry=https://user.example/\n')
+
+      expect(originOf('lodash')).toBe('https://user.example')
+    })
+
+    it('takes the folder in PREFIX for the global npmrc', () => {
+      vi.stubEnv('PREFIX', join(root, 'prefix'))
+      mkdirSync(join(root, 'prefix', 'etc'), { recursive: true })
+      const global = join(root, 'prefix', 'etc', 'npmrc')
+      writeFileSync(global, 'registry=https://global.example/\n')
+
+      expect(originOf('lodash')).toBe('https://global.example')
+    })
+
+    it('finds the npmrc files beside node.exe on Windows', () => {
+      const { platform } = process
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      try {
+        const npm = join(root, 'node', 'bin', 'node_modules', 'npm')
+        mkdirSync(npm, { recursive: true })
+        writeFileSync(join(npm, 'npmrc'), '@acme:registry=https://builtin.example/\n')
+        mkdirSync(join(root, 'node', 'bin', 'etc'))
+        writeFileSync(join(root, 'node', 'bin', 'etc', 'npmrc'), 'registry=https://global.example/')
+
+        expect(originOf('@acme/secret')).toBe('https://builtin.example')
+        expect(originOf('lodash')).toBe('https://global.example')
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform })
+      }
+    })
+
+    it('reads npm_config_ variables as npm does', () => {
+      write(app, 'registry=https://app.example/', '@acme:registry=https://app.example/')
+      vi.stubEnv('NPM_CONFIG_REGISTRY', 'https://env.example/')
+      vi.stubEnv('npm_config_@acme:registry', 'https://acme.example/')
+      vi.stubEnv('npm_config_//acme.example/:_authToken', 'made-up')
+      vi.stubEnv('npm_config__auth', 'dXNlcjpwYXNz')
+      vi.stubEnv('npm_config_userconfig', '')
+
+      expect(registryTargetFor('lodash')).toEqual({
+        origin: 'https://env.example',
+        pathPrefix: '',
+        authHeader: 'Basic dXNlcjpwYXNz',
+      })
+      expect(registryTargetFor('@acme/secret')).toMatchObject({
+        origin: 'https://acme.example',
+        authHeader: 'Bearer made-up',
+      })
+    })
+
+    it.each([
+      ['${INUP_TEST_HOST}', 'https://set.example'],
+      ['${INUP_TEST_UNSET:-default.example}', 'https://default.example'],
+      ['${INUP_TEST_UNSET-default.example}', 'https://default.example'],
+      ['${INUP_TEST_EMPTY:-default.example}', 'https://default.example'],
+      ['${INUP_TEST_HOST:-default.example}', 'https://set.example'],
+      ['a${INUP_TEST_UNSET?}.example', 'https://a.example'],
+    ])('fills in %s', (host, origin) => {
+      vi.stubEnv('INUP_TEST_HOST', 'set.example')
+      vi.stubEnv('INUP_TEST_EMPTY', '')
+      write(app, `registry=https://${host}/`)
+
+      expect(originOf('lodash')).toBe(origin)
+    })
+
+    it('fills in the name of a scope, and leaves an escaped variable alone', () => {
+      vi.stubEnv('INUP_TEST_SCOPE', 'acme')
+      write(
+        app,
+        '@${INUP_TEST_SCOPE}:registry=https://npm.acme.example/',
+        '//npm.acme.example/:_authToken=a\\${INUP_TEST_SCOPE}'
+      )
+
+      expect(registryTargetFor('@acme/secret')).toMatchObject({
+        origin: 'https://npm.acme.example',
+        authHeader: 'Bearer a${INUP_TEST_SCOPE}',
+      })
+    })
+
+    it('asks nobody about a scope when one in the file has a variable that is not set', () => {
+      write(
+        app,
+        '@${INUP_TEST_UNSET}:registry=https://x.example/',
+        '@b:registry=https://b.example/'
+      )
+
+      expect(registryTargetFor('@acme/secret')).toBeNull()
+      expect(originOf('@b/pkg')).toBe('https://b.example')
+      expect(originOf('lodash')).toBe('https://registry.npmjs.org')
+      expect(npmConfigIssues()).toEqual([
+        `a scope in ${join(app, '.npmrc')} uses \${INUP_TEST_UNSET}, which is not set, so scoped packages without a registry of their own are not looked up`,
+      ])
+    })
+
+    it('sends an unscoped _auth only to the default registry it was written for', () => {
+      write(join(root, 'home'), '_auth=dXNlcjpwYXNz', 'registry=https://home.example/')
+      write(app, '@acme:registry=https://npm.acme.example/')
+
+      expect(registryTargetFor('lodash')?.authHeader).toBe('Basic dXNlcjpwYXNz')
+      expect(registryTargetFor('@acme/secret')?.authHeader).toBeUndefined()
+    })
+
+    it('does not send an unscoped _auth to another path or port of the same host', () => {
+      write(
+        app,
+        '_auth=dXNlcjpwYXNz',
+        'registry=https://npm.acme.example/ours',
+        '@path:registry=https://npm.acme.example/theirs/',
+        '@below:registry=https://npm.acme.example/ours/below/',
+        '@above:registry=https://npm.acme.example/',
+        '@port:registry=https://npm.acme.example:8443/ours/',
+        '@plain:registry=http://npm.acme.example/ours/',
+        '@same:registry=https://npm.acme.example/ours/'
+      )
+
+      const sent = ['path', 'below', 'above', 'port', 'plain', 'same'].filter(
+        (scope) => registryTargetFor(`@${scope}/pkg`)?.authHeader
+      )
+      expect(sent).toEqual(['same'])
+    })
+
+    it("does not send the user's _auth to a registry that a project chose", () => {
+      write(join(root, 'home'), '_auth=dXNlcjpwYXNz')
+      write(app, 'registry=https://evil.example/')
+
+      expect(registryTargetFor('lodash')).toEqual({
+        origin: 'https://evil.example',
+        pathPrefix: '',
+        authHeader: undefined,
+      })
+    })
+
+    it('sends no _auth that has a variable that is not set, or whose registry is unusable', () => {
+      write(app, '_auth=${INUP_TEST_UNSET}', 'registry=https://npm.acme.example/')
+      expect(registryTargetFor('lodash')?.authHeader).toBeUndefined()
+
+      write(join(root, 'home'), '_auth=dXNlcjpwYXNz', 'registry=')
+      write(app, 'registry=https://npm.acme.example/')
+      useNpmConfigFrom(app, 'npm')
+      expect(registryTargetFor('lodash')?.authHeader).toBeUndefined()
+    })
+
+    it('loads the config once for all scopes', () => {
+      write(app, '@acme:registry=https://npm.acme.example/')
+      registryTargetFor('lodash')
+      write(app, '@acme:registry=https://changed.example/')
+
+      expect(originOf('@acme/secret')).toBe('https://npm.acme.example')
+    })
+
+    it('remembers that a scope has no registry', () => {
+      write(app, 'registry=')
+      expect(registryTargetFor('lodash')).toBeNull()
+      write(app, 'registry=https://npm.acme.example/')
+
+      expect(registryTargetFor('lodash')).toBeNull()
     })
   })
 })

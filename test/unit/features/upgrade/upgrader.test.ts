@@ -87,7 +87,7 @@ describe('PackageUpgrader', () => {
 
     expect(written).toEqual([])
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('file not found'))
-    expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('Successfully upgraded'))
+    expect(logSpy.mock.calls.join('\n')).not.toContain('Successfully upgraded')
     // Nothing was written, so there is nothing to install (and no directory to install in).
     expect(execSyncMock).not.toHaveBeenCalled()
     expect(spawnSyncMock).not.toHaveBeenCalled()
@@ -525,6 +525,16 @@ catalogs:
           messages.length = 0
           expect(await upgrader.upgradePackages([choice('gone', '^1.1.0')])).toEqual([])
           expect(messages.at(-1)).not.toContain('Successfully upgraded')
+
+          // Gone from one catalog, still in the other.
+          messages.length = 0
+          writeFileSync(yamlPath, 'catalogs:\n  react19:\n    react: ^19.0.0\n')
+          await upgrader.upgradePackages([
+            choice('react', '^18.3.1'),
+            { ...choice('react', '^19.1.0'), catalog: 'react19' },
+          ])
+          expect(messages).toContain(`⚠️  Skipped react (catalog) - no longer in ${yamlPath}`)
+          expect(messages.some((m) => m.includes('✓ react (catalog:react19) → ^19.1.0'))).toBe(true)
         } finally {
           logSpy.mockRestore()
           errorSpy.mockRestore()
@@ -623,7 +633,7 @@ catalogs:
 
     expect(written).toEqual([])
     expect(messages.some((m) => m.includes('file not found'))).toBe(true)
-    expect(messages.some((m) => m.includes('Successfully upgraded'))).toBe(false)
+    expect(messages.join('\n')).not.toContain('Successfully upgraded')
     logSpy.mockRestore()
   })
 

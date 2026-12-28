@@ -23,8 +23,16 @@ export function readInput(argv = process.argv, stdin = 0) {
 export function vulnVerdict(vuln) {
   if (!vuln) return ''
   if (vuln.fixedByRange) return `🟢 fixed by in-range bump`
-  if (vuln.fixedByLatest) return `🟠 fixed only by major (latest)`
-  return `🔴 not fixed by any upgrade`
+  const held = vuln.heldFix ? `, ${vuln.heldFix.version} has a fix but is held by the cooldown` : ''
+  if (vuln.fixedByLatest) return `🟠 fixed only by major (latest)${held}`
+  if (vuln.fixUnknown) return `⚪ not checked whether an upgrade fixes it${held}`
+  return `🔴 not fixed by any upgrade${held}`
+}
+
+/** What a table says about a package's security. A dash means that no vulnerability is known. */
+function securityCell(entry) {
+  if (entry.vulnerability) return vulnVerdict(entry.vulnerability)
+  return entry.auditFailed ? 'not checked' : '—'
 }
 
 export function severityBadge(sev) {
@@ -100,13 +108,43 @@ export function formatAge(minutes) {
   return `${Math.floor(minutes / (60 * 24))}d`
 }
 
+/** The cooldown in force and who set it: it may be the package manager's, not this Action's input. */
+export function cooldownLabel({ cooldown } = {}) {
+  if (!cooldown) return 'release-age cooldown'
+  const source = cooldown.source ? `, from \`${cooldown.source}\`` : ''
+  return `release-age cooldown (${formatAge(cooldown.minimumReleaseAge)}${source})`
+}
+
 /**
- * The release-age cooldown section: versions that exist but were deliberately withheld.
- *
- * Rendered even when nothing else was upgraded. A cooldown that silently skips a version is
- * indistinguishable from being up to date, which would let a reviewer conclude there is
- * nothing newer — the opposite of what a supply-chain control should communicate.
+ * Known vulnerabilities whose fix exists and only waits for the cooldown. Above everything else:
+ * inup did not apply these, and nothing in the diff says so.
  */
+export function heldFixSection(report) {
+  const seen = new Map()
+  for (const h of report.heldByCooldown ?? []) {
+    if (h.vulnerability?.heldFix) seen.set(`${h.name}@${h.current}`, h)
+  }
+  if (seen.size === 0) return []
+
+  const lines = ['> [!CAUTION]']
+  lines.push(
+    `> The ${cooldownLabel(report)} holds back the fix for a known vulnerability. It is **not applied**.`,
+    '>'
+  )
+  for (const { name, current, vulnerability } of seen.values()) {
+    const { count, highestSeverity, heldFix } = vulnerability
+    const fixes = heldFix.clears < count ? `, fixes ${heldFix.clears}` : ''
+    const left =
+      heldFix.eligibleInMinutes > 0 ? `, ${formatAge(heldFix.eligibleInMinutes)} left` : ''
+    // The hint has `@scope/name` in it, which GitHub would take for a mention outside of code.
+    lines.push(
+      `> - \`${name}\` \`${current}\` → **${heldFix.version}** — ${count} advisory(ies)${fixes}, highest ${severityBadge(highestSeverity)}, published ${formatAge(heldFix.ageMinutes)} ago${left}. To take it now: \`${heldFix.takeEarly}\`.`
+    )
+  }
+  lines.push('')
+  return lines
+}
+
 /**
  * A warning when the configured cooldown could not act at all.
  *
@@ -120,12 +158,86 @@ export function cooldownWarningSection(report) {
   if (!cooldown || cooldown.publishTimesAvailable) return []
   return [
     `> [!WARNING]`,
-    `> \`minimum-release-age\` is set to **${cooldown.minimumReleaseAge}** minutes, but the registry returned no publish times.`,
-    `> The cooldown had **no effect** on this run — every version was treated as eligible.`,
+    `> The ${cooldownLabel(report)} had **no effect** on this run: the registry returned no publish times.`,
+    `> Every version was treated as eligible.`,
     '',
   ]
 }
 
+/**
+ * A warning when a registry failed to answer the request for security advisories.
+ *
+ * Its packages have no advisories in the report, just like packages without known ones, so a
+ * reviewer has to be told which of the two it is.
+ */
+export function auditWarningSection(report) {
+  // Older versions of inup, which `inup-version` can ask for, only mark the entries.
+  const entries = [...report.outdated, ...(report.heldByCooldown ?? [])]
+  const marked = entries.filter((e) => e.auditFailed).map((e) => e.name)
+  const listed = (report.unaudited ?? []).flatMap(({ packages }) => packages)
+  const names = [...new Set([...marked, ...listed])]
+  if (names.length === 0) return []
+  const shown = names
+    .slice(0, 5)
+    .map((name) => `\`${name}\``)
+    .join(', ')
+  const more = names.length > 5 ? ` and ${names.length - 5} more` : ''
+  return [
+    `> [!WARNING]`,
+    `> **${names.length}** package(s) could not be checked for known vulnerabilities, because the request to their registry failed: ${shown}${more}.`,
+    `> They may have some. The log of the workflow run has the reason.`,
+    '',
+  ]
+}
+
+/** The vulnerable packages without an upgrade, once for each range that is declared. */
+function vulnerableWithoutUpgrade(report) {
+  const entries = report.vulnerableWithoutUpdate ?? []
+  return [...new Map(entries.map((e) => [`${e.name}@${e.current}`, e])).values()]
+}
+
+/** Links to the advisories. An address that is not GitHub's could be anything, and is left out. */
+function advisoryLinks({ advisories }) {
+  const links = advisories.flatMap(({ url }) => {
+    const id = /^https:\/\/github\.com\/advisories\/(GHSA-[\w-]+)$/.exec(url)?.[1]
+    return id ? [`[${id}](${url})`] : []
+  })
+  return links.length > 0 ? `: ${links.join(', ')}` : ''
+}
+
+/**
+ * Known vulnerabilities that stay, because there is nothing to upgrade to. A fix that waits for the
+ * cooldown is in the warning at the top.
+ */
+export function unfixedSection(report) {
+  const open = vulnerableWithoutUpgrade(report).filter((e) => !e.vulnerability.heldFix)
+  if (open.length === 0) return []
+  const why = {
+    ignoreMajor: (e) => `${escapeCell(e.latest)} fixes it, \`ignoreMajor\` holds it back`,
+    notChecked: () => 'not checked whether a version fixes it',
+  }
+  return [
+    '### 🔓 Known vulnerabilities without an upgrade',
+    '',
+    '| Package | Current | Vulnerability | Why |',
+    '|---|---|---|---|',
+    ...open.map((e) => {
+      const { count, highestSeverity } = e.vulnerability
+      const found = `${count} advisory(ies), highest ${severityBadge(highestSeverity)}${advisoryLinks(e.vulnerability)}`
+      const reason = why[e.reason]?.(e) ?? 'no version fixes it'
+      return `| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${found} | ${reason} |`
+    }),
+    '',
+  ]
+}
+
+/**
+ * The release-age cooldown section: versions that exist but were deliberately withheld.
+ *
+ * Rendered even when nothing else was upgraded. A cooldown that silently skips a version is
+ * indistinguishable from being up to date, which would let a reviewer conclude there is
+ * nothing newer — the opposite of what a supply-chain control should communicate.
+ */
 export function heldSection(report) {
   const held = report.heldByCooldown ?? []
   if (held.length === 0) return []
@@ -139,15 +251,15 @@ export function heldSection(report) {
 
   const lines = ['### ⏳ Held by release-age cooldown', '']
   lines.push(
-    'A newer version exists but is younger than the configured `minimum-release-age`, so it was **not** applied. ' +
+    `A newer version exists but is still inside the ${cooldownLabel(report)}, so it was **not** applied. ` +
       'Freshly published versions are the ones most likely to be a compromised release nobody has caught yet.'
   )
   lines.push('')
-  lines.push('| Package | Held version | Published | Clears in | Versions held |')
-  lines.push('|---|---|---|---|---|')
+  lines.push('| Package | Held version | Published | Clears in | Versions held | Security |')
+  lines.push('|---|---|---|---|---|---|')
   for (const h of seen.values()) {
     lines.push(
-      `| \`${escapeCell(h.name)}\` | ${escapeCell(h.version)} | ${formatAge(h.ageMinutes)} ago | ${h.eligibleInMinutes > 0 ? formatAge(h.eligibleInMinutes) : 'next run'} | ${h.count} |`
+      `| \`${escapeCell(h.name)}\` | ${escapeCell(h.version)} | ${formatAge(h.ageMinutes)} ago | ${h.eligibleInMinutes > 0 ? formatAge(h.eligibleInMinutes) : 'next run'} | ${h.count} | ${securityCell(h)} |`
     )
   }
   lines.push('')
@@ -182,27 +294,43 @@ export function patchedSection(entries) {
 }
 
 /**
- * Upgrades `--verify` put back because the verify command (from `.inuprc`) failed with them.
- * Listed so the reviewer knows the update exists and needs code changes before it can land.
+ * Upgrades `--verify` put back, because the verify command (from `.inuprc`) or already the install
+ * failed with them. Listed so the reviewer knows the update exists and what it needs to land.
  */
 export function revertedSection(entries) {
   const reverted = entries.filter((e) => e.revertedByVerify)
-  if (reverted.length === 0) return []
+  const failing = reverted.filter((e) => !e.installFailed)
+  const command = failing.length > 0 ? `\`${escapeCell(failing[0].revertedByVerify)}\`` : ''
+  return [
+    ...revertedTable(
+      failing,
+      `fails ${command}`,
+      `With these upgrades ${command} fails`,
+      'once your code is ready for them'
+    ),
+    ...revertedTable(
+      reverted.filter((e) => e.installFailed),
+      'the install fails',
+      'With these upgrades the install fails',
+      'once you know why: often a peer range or an engine rules them out'
+    ),
+  ]
+}
 
-  const command = escapeCell(reverted[0].revertedByVerify)
-  const lines = [`### ↩️ Reverted: fails \`${command}\``, '']
-  lines.push(
-    `With these upgrades \`${command}\` fails, so inup put them back and they are **not in this PR**. ` +
-      'Upgrade them by hand once your code is ready for them.'
-  )
-  lines.push('')
-  lines.push('| Package | Current | Available |')
-  lines.push('|---|---|---|')
-  for (const e of reverted) {
-    lines.push(`| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${escapeCell(e.latest)} |`)
-  }
-  lines.push('')
-  return lines
+function revertedTable(entries, title, reason, when) {
+  if (entries.length === 0) return []
+  return [
+    `### ↩️ Reverted: ${title}`,
+    '',
+    `${reason}, so inup put them back and they are **not in this PR**. Upgrade them by hand ${when}.`,
+    '',
+    '| Package | Current | Available |',
+    '|---|---|---|',
+    ...entries.map(
+      (e) => `| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${escapeCell(e.latest)} |`
+    ),
+    '',
+  ]
 }
 
 export function render(report) {
@@ -220,25 +348,40 @@ export function render(report) {
 
   lines.push('## 📦 Dependency upgrades')
   lines.push('')
+  // null: nothing was checked, so there is no number to give.
+  const vulnerableNote =
+    summary.vulnerable === null
+      ? 'not checked for known vulnerabilities'
+      : `${outdated.filter((e) => e.vulnerability).length} with known vulnerabilities`
+  const withoutUpgrade = vulnerableWithoutUpgrade(report).length
+  const openNote =
+    withoutUpgrade > 0
+      ? ` **${withoutUpgrade}** more with a known vulnerability, but no upgrade.`
+      : ''
   const uniqueNote =
     outdated.length !== summary.outdated ? ` (${summary.outdated} across workspaces)` : ''
   lines.push(
     `Scanned **${summary.total}** packages — **${outdated.length}** unique upgrade(s)${uniqueNote} ` +
-      `(${majorOnly.length} with a major available, ${outdated.filter((e) => e.vulnerability).length} with known vulnerabilities).`
+      `(${majorOnly.length} with a major available, ${vulnerableNote}).${openNote}`
   )
   lines.push('')
 
   lines.push(...cooldownWarningSection(report))
+  lines.push(...heldFixSection(report))
+  const notAudited = auditWarningSection(report)
+  lines.push(...notAudited)
 
   if (outdated.length === 0) {
     const held = heldSection(report)
-    if (held.length === 0) {
+    if (held.length > 0) {
+      lines.push('No upgrades were applied, but the cooldown is holding versions back.')
+    } else if (withoutUpgrade > 0 || notAudited.length > 0) {
+      lines.push('No upgrades were found.')
+    } else {
       lines.push('Everything is up to date. 🎉')
-      return lines.join('\n')
     }
-    lines.push('No upgrades were applied, but the cooldown is holding versions back.')
-    lines.push('')
-    lines.push(...held)
+    const rest = [...unfixedSection(report), ...held]
+    if (rest.length > 0) lines.push('', ...rest)
     return lines.join('\n')
   }
 
@@ -267,7 +410,7 @@ export function render(report) {
   lines.push('|---|---|---|---|---|---|---|---|')
   for (const e of outdated) {
     const major = e.hasMajorUpdate ? '⚠️ yes' : '—'
-    const security = e.vulnerability ? vulnVerdict(e.vulnerability) : '—'
+    const security = securityCell(e)
     const appliedCell = wasApplied(e) ? '✅' : '—'
     lines.push(
       `| \`${escapeCell(e.name)}\` | ${escapeCell(e.current)} | ${escapeCell(applyVersionPrefix(e.current, e.range))} | ` +
@@ -291,7 +434,9 @@ export function render(report) {
           ? 'cleared by in-range bump'
           : adv.fixedByLatest
             ? 'cleared only by major'
-            : 'not cleared by upgrade'
+            : v.fixUnknown
+              ? 'not checked whether an upgrade clears it'
+              : 'not cleared by upgrade'
         lines.push(
           `  - [${escapeCell(adv.title)}](${adv.url}) (${severityBadge(adv.severity)}, affects \`${escapeCell(adv.vulnerableVersions)}\`) — ${fix}`
         )
@@ -299,6 +444,8 @@ export function render(report) {
     }
     lines.push('')
   }
+
+  lines.push(...unfixedSection(report))
 
   // ---- Skipped majors ----
   if (majorOnly.length > 0) {

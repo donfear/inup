@@ -3,6 +3,17 @@ import { truncatePlainText } from './text'
 
 export const RAW_EXIT_ALT_SCREEN = '\x1b[?1049l'
 export const RAW_SHOW_CURSOR = '\x1b[?25h'
+export const RAW_HIDE_CURSOR = '\x1b[?25l'
+/** Clears the screen and moves the cursor to the top-left corner. */
+export const RAW_CLEAR_SCREEN = '\x1b[2J\x1b[H'
+export const RAW_CLEAR_TO_LINE_END = '\x1b[K'
+/**
+ * Around everything one frame sends. A terminal that supports synchronized updates (2026) shows
+ * the frame at once. Line wrap (7) is off meanwhile: a line that a terminal shows wider than it was
+ * measured is cut at the edge, instead of pushing every line below it down.
+ */
+export const RAW_BEGIN_FRAME = '\x1b[?2026h\x1b[?7l'
+export const RAW_END_FRAME = '\x1b[?7h\x1b[?2026l'
 
 export const CursorUtils = {
   /**
@@ -16,28 +27,28 @@ export const CursorUtils = {
    * Return to the terminal primary screen buffer.
    */
   exitAlternateScreen(): void {
-    process.stdout.write('\x1b[?1049l')
+    process.stdout.write(RAW_EXIT_ALT_SCREEN)
   },
 
   /**
    * Hide the cursor in the terminal
    */
   hide(): void {
-    process.stdout.write('\x1b[?25l')
+    process.stdout.write(RAW_HIDE_CURSOR)
   },
 
   /**
    * Show the cursor in the terminal
    */
   show(): void {
-    process.stdout.write('\x1b[?25h')
+    process.stdout.write(RAW_SHOW_CURSOR)
   },
 
   /**
    * Clear the full screen and move the cursor to the top-left corner.
    */
   clearScreen(): void {
-    process.stdout.write('\x1b[2J\x1b[H')
+    process.stdout.write(RAW_CLEAR_SCREEN)
   },
 
   /**
