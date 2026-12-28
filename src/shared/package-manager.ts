@@ -239,6 +239,22 @@ export class PackageManagerDetector {
     return root ?? null
   }
 
+  /**
+   * The directory whose install covers `dir`: the root of the workspace above it, whichever package
+   * manager it is for, or `dir` itself. A lockfile on the way up belongs to a project of its own,
+   * such as an example inside of a monorepo.
+   */
+  static findProjectRoot(dir: string): string {
+    const root = findUp(dir, (above) => {
+      // The filesystem root itself is never treated as a workspace root.
+      if (dirname(above) === above) return undefined
+      const { pnpm, npm } = PACKAGE_MANAGERS
+      if ([pnpm, npm].some((pm) => PackageManagerDetector.isWorkspaceRoot(above, pm))) return above
+      return LOCK_FILES.some(({ file }) => existsSync(join(above, file))) ? dir : undefined
+    })
+    return resolve(root ?? dir)
+  }
+
   private static isWorkspaceRoot(dir: string, pmInfo: PackageManagerInfo): boolean {
     // Check for package manager-specific workspace file
     if (pmInfo.workspaceFile) {

@@ -1,5 +1,7 @@
 import chalk from 'chalk'
+import { packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
+import { InstalledVersions } from '../../shared/installed-versions'
 import { PackageManagerDetector } from '../../shared/package-manager'
 import { findBlockingPatch } from '../../shared/pnpm-patches'
 import { ConsoleUtils } from '../../shared/terminal'
@@ -7,29 +9,37 @@ import type { PackageInfo, PackageUpgradeChoice, UpgradeOptions } from '../../sh
 import { applyVersionPrefix, findHighestPatchVersion } from '../../shared/versions'
 import {
   type AuditFailure,
+  type AuditPackageInput,
   auditKey,
-  auditVulnerabilities,
   describeCooldownNotices,
   fetchVulnerabilitiesPerVersion,
   type HeadlessVulnerability,
-  type PackageVulnerabilities,
+  KnownAdvisories,
+  summarizeVulnerabilities,
+  versionsInQuestion,
 } from '../audit'
+import type { ReleaseHistory } from '../changelog'
 import { PackageDetector, PackageUpgrader, VerifiedUpgrade } from '../upgrade'
+import { renderAgentReport } from './agent-report'
+import { describeMovedPeerRanges } from './moved-peer-ranges'
 import {
   buildHeadlessReport,
   cooldownNotices,
   failedLookupNames,
-  packagesToAudit,
+  type HeadlessRunFindings,
+  renderNothingUpgraded,
   renderPlainReport,
+  upToFive,
 } from './report'
 import type { ApplyTarget, HeadlessOptions } from './types'
+import { upgradePaths } from './upgrade-paths'
 
 /**
  * Non-interactive entry point. Resolves the outdated list without rendering the TUI, then either
- * emits a JSON report (--json) or a plain line-based report. With --check, sets a non-zero exit
- * code when updates exist, or the cooldown leaves a vulnerability to do something about, so CI can
- * gate on it. With --apply, writes the bumps to package.json and runs install — the only
- * non-interactive write path.
+ * emits a JSON report (--json), a short one for AI agents (--agent) or a plain line-based report.
+ * With --check, sets a non-zero exit code when updates exist, or the cooldown leaves a vulnerability
+ * to do something about, so CI can gate on it. With --apply, writes the bumps to package.json and
+ * runs install — the only non-interactive write path.
  *
  * This is the headless counterpart to the interactive `UpgradeRunner`; it shares the
  * `PackageDetector` (scan/resolve) and, for --apply, the `PackageUpgrader` (write + install).
@@ -69,13 +79,9 @@ export class HeadlessRunner {
       // before it touches the registry. Start it from the `initial` event so it
       // overlaps the fetch instead of adding a round-trip at the end.
       // A registry that fails costs only its own packages' advisories: each failure is kept, the
-      // run warns about it at the end, and the report marks the packages it left unchecked.
-      // The detector always emits `initial` before `complete`; the empty default only
-      // gives the variable a value until then.
-      let advisories: Promise<Map<string, PackageVulnerabilities>> = Promise.resolve(new Map())
+      // run warns about it at the end, and the report names the packages it left unchecked.
+      let audited: Promise<KnownAdvisories> | undefined
       const auditFailures: AuditFailure[] = []
-      // Set when the audit threw outright (not one registry failing): nothing was checked.
-      let auditCrash: string | null = null
       let packages: PackageInfo[] = []
       await this.detector.streamOutdatedPackages((event) => {
         if (event.type === 'warning') {
@@ -104,12 +110,7 @@ export class HeadlessRunner {
               break
           }
         } else if (event.type === 'initial' && audit) {
-          advisories = fetchVulnerabilitiesPerVersion(event.payload.declaredVersions, {
-            onFailure: (failure) => auditFailures.push(failure),
-          }).catch((error: unknown) => {
-            auditCrash = error instanceof Error ? error.message : String(error)
-            return new Map()
-          })
+          audited = auditDeclared(event.payload.declaredVersions, auditFailures)
         } else if (event.type === 'complete') {
           packages = event.payload.packages
           ConsoleUtils.clearProgress()
@@ -117,10 +118,10 @@ export class HeadlessRunner {
       })
       const outdated = this.detector.getOutdatedPackagesOnly(packages)
 
-      // Audit the current versions (bulk requests, best-effort) and cross-reference each
-      // advisory against the upgrade targets, so the report says whether upgrading *fixes* it.
-      const toAudit = packagesToAudit(packages, outdated)
-      const vulnerabilities = await auditVulnerabilities(toAudit, advisories)
+      const [known = new KnownAdvisories(), changelogs] = await Promise.all([
+        audited,
+        options.changelog ? this.fetchChangelogs(outdated) : undefined,
+      ])
 
       // Before the report is built, so it can say which packages --apply left alone and why.
       if (options.apply) {
@@ -141,55 +142,91 @@ export class HeadlessRunner {
       }
 
       // An audit that failed reads like a clean one: no advisories. Say so, as for failed lookups,
-      // naming each registry that failed, and mark exactly the packages it left unchecked.
-      const unaudited = this.reportAuditFailures(toAudit, auditFailures, auditCrash)
+      // naming each registry that failed.
+      warnAboutFailedAudit('vulnerabilities could not be checked', auditFailures)
 
       // A failed lookup is left out of `outdated` just like an up-to-date package, so without
       // this an expired registry token or an outage would read as a clean run.
       const failed = failedLookupNames(packages)
       if (failed.length > 0) {
-        const more = failed.length > 5 ? ` (+${failed.length - 5} more)` : ''
         console.error(
           chalk.yellow(
-            `Warning: ${failed.length} package(s) could not be checked — the registry lookup failed: ${failed.slice(0, 5).join(', ')}${more}`
+            `Warning: ${failed.length} package(s) could not be checked — the registry lookup failed: ${upToFive(failed)}`
           )
         )
       }
 
       // --apply writes the bumps + lockfile. The scan above already honored the config file
       // (ignore/exclude/scanDirs), so the set we write is exactly the set we report — never more.
+      const { target = 'minor' } = options
+      const choices = this.buildChoices(options.apply ? outdated : [], target)
+      // A run that writes nothing has nothing to say but the report.
+      const plain = !options.json && !options.agent && choices.size === 0
+      let assessed: Assessed
       try {
-        if (options.apply) {
-          await this.applyUpgrades(outdated, options.target ?? 'minor', !!options.json)
-        }
+        if (choices.size > 0) await this.applyUpgrades(choices, options)
       } finally {
+        assessed = await this.assess(known, packages, outdated, options)
         // Last, below the install's own output, and also when the install failed. The plain report
         // says it on stdout.
-        if (options.apply && options.target === 'latest') this.dropWrittenFixes(vulnerabilities)
-        if (options.apply || options.json) this.warnAboutCooldownNotices(vulnerabilities)
+        if (!plain) this.warnAboutCooldownNotices(assessed.vulnerabilities)
+        const movedPeers = await describeMovedPeerRanges([...choices.keys()], this.options)
+        if (movedPeers) console.error(chalk.yellow(movedPeers))
+      }
+      const { vulnerabilities, installed } = assessed
+      const unreadable = this.detector.getUnreadableManifests()
+      const findings: HeadlessRunFindings = {
+        cooldown: cooldownResult,
+        auditFailures,
+        unreadable,
+        ignored: this.detector.getIgnoredPackages(),
+        changelogs,
+        known,
+        installed,
       }
 
-      if (options.json) {
+      if (options.json || options.agent) {
         // From the outdated set found before --apply: the report describes what this run addressed,
         // marking what --apply held back or --verify put back. stdout is reserved for it alone.
         const report = buildHeadlessReport(
           packages,
           outdated,
           audit ? vulnerabilities : null,
-          cooldownResult,
-          unaudited
+          findings
         )
-        console.log(JSON.stringify(report, null, 2))
-      } else if (!options.apply) {
-        console.log(renderPlainReport(outdated, vulnerabilities, packages, cooldownResult))
+        const cwd = this.options?.cwd ?? process.cwd()
+        console.log(
+          options.json
+            ? JSON.stringify(report, null, 2)
+            : renderAgentReport(report, {
+                root: cwd,
+                only,
+                global: this.options?.global ?? false,
+                apply: options.apply ?? false,
+                verify: this.options?.verify,
+              })
+        )
+      } else if (plain) {
+        console.log(renderPlainReport(outdated, vulnerabilities, packages, findings))
+        if (options.apply && outdated.length > 0) {
+          console.log(`\n${renderNothingUpgraded(outdated, target)}`)
+        }
       }
 
+      if (options.check && unreadable.length > 0) {
+        console.error(
+          chalk.yellow(
+            `--check exits 2, because ${unreadable.length} package.json file(s) could not be read. If one is broken on purpose, such as a test fixture, add its folder to "exclude" in the config file.`
+          )
+        )
+      }
       // Exit 1 only means "there is something to do" (like `prettier --check`): an update, a fix to
       // take past the cooldown, or a vulnerable release to go back from that is so fresh that the
       // cooldown would not have let it in. Nobody would do these after a green check. Any other
       // vulnerability that no version fixes leaves nothing to do. 2 is reserved for errors. A failed
-      // lookup is one — the check could not be completed — so it wins over 1.
-      if (options.check && failed.length > 0) {
+      // lookup or an unreadable package.json is one — the check could not be completed — so it wins
+      // over 1.
+      if (options.check && (failed.length > 0 || unreadable.length > 0)) {
         process.exitCode = 2
       } else if (
         options.check &&
@@ -204,52 +241,59 @@ export class HeadlessRunner {
   }
 
   /**
-   * Warn on stderr about each registry whose advisory request failed, and return those of the
-   * packages to audit that were therefore not checked. An audit that threw outright checked
-   * nothing, so then it is all of them. Up to five names per registry, then a count.
+   * What is known about the vulnerabilities of every package, and which version of it is installed.
+   * Asks about the versions the report has something to say on: whether an update fixes a hole, and
+   * for an agent, who acts on every line, also whether the installed version or an update has one.
+   * Looking up what is installed takes time in a big monorepo, so --json only has it where it
+   * matters. After --apply, so it is what the install put there.
    */
-  private reportAuditFailures(
-    toAudit: PackageInfo[],
-    failures: AuditFailure[],
-    crash: string | null
-  ): Set<PackageInfo> {
-    if (crash !== null) {
-      console.error(
-        chalk.yellow(
-          `Warning: vulnerabilities could not be checked — ${crash}. The report lists none.`
-        )
-      )
-      return new Set(toAudit)
-    }
-
-    const failedKeys = new Set<string>()
-    for (const { registry, packages, message } of failures) {
-      const names = [...new Set(packages.map((pkg) => pkg.name))]
-      for (const pkg of packages) failedKeys.add(auditKey(pkg.name, pkg.version))
-      const more = names.length > 5 ? ` (+${names.length - 5} more)` : ''
-      console.error(
-        chalk.yellow(
-          `Warning: vulnerabilities could not be checked${registry ? ` at ${registry}` : ''} — ${message}. ${names.length} package(s) not audited: ${names.slice(0, 5).join(', ')}${more}`
-        )
-      )
-    }
-    return new Set(toAudit.filter((pkg) => failedKeys.has(auditKey(pkg.name, pkg.currentVersion))))
+  private async assess(
+    known: KnownAdvisories,
+    packages: PackageInfo[],
+    outdated: PackageInfo[],
+    { agent }: HeadlessOptions
+  ): Promise<Assessed> {
+    const vulnerable = packages.filter((pkg) => known.of(pkg.name, pkg.currentVersion)?.length)
+    const shown = agent
+      ? [...new Set([...outdated, ...packagesWithHolds(packages), ...vulnerable])]
+      : vulnerable
+    const installed = this.findInstalled(shown)
+    const failures: AuditFailure[] = []
+    await known.ask(
+      shown.map((pkg) => ({
+        name: pkg.name,
+        versions: versionsInQuestion(pkg, installed.get(pkg)),
+      })),
+      (failure) => failures.push(failure)
+    )
+    warnAboutFailedAudit(
+      'the installed and the newer versions could not be checked for vulnerabilities',
+      failures
+    )
+    return { installed, vulnerabilities: summarizeVulnerabilities(packages, known, installed) }
   }
 
   /**
-   * `--apply --target latest` may just have written a major that has the fix. Then the cooldown holds
-   * none back any more, and neither the warning nor the report may ask for it.
+   * A pnpm catalog entry is installed in the packages that use it, not next to the
+   * pnpm-workspace.yaml that declares it.
    */
-  private dropWrittenFixes(vulnerabilities: Map<PackageInfo, HeadlessVulnerability>): void {
-    for (const [pkg, vulnerability] of vulnerabilities) {
-      const written =
-        pkg.isOutdated &&
-        !pkg.majorIgnored &&
-        pkg.type !== 'peerDependencies' &&
-        !pkg.heldByPatch &&
-        !pkg.revertedByVerify
-      if (written && vulnerability.fixedByLatest) delete vulnerability.heldFix
-    }
+  private findInstalled(packages: PackageInfo[]): Map<PackageInfo, string | undefined> {
+    const installed = new InstalledVersions()
+    return new Map(
+      packages.map((pkg) => {
+        const manifests = pkg.catalogReferencedBy ?? [pkg.packageJsonPath]
+        return [pkg, installed.find(pkg.name, pkg.applied ?? pkg.currentVersion, manifests)]
+      })
+    )
+  }
+
+  /** Loaded on demand: most headless runs never read release notes. */
+  private async fetchChangelogs(outdated: PackageInfo[]): Promise<ReleaseHistory[]> {
+    ConsoleUtils.showProgress('Reading release notes…')
+    const { ReleaseHistoryService } = await import('../changelog')
+    const changelogs = await new ReleaseHistoryService().fetchHistories(upgradePaths(outdated))
+    ConsoleUtils.clearProgress()
+    return changelogs
   }
 
   /** Warn on stderr about each known vulnerability that no upgrade fixes but the user can act on. */
@@ -261,37 +305,36 @@ export class HeadlessRunner {
   }
 
   /**
-   * Apply upgrades to the already-filtered outdated set, by version policy. Reuses the interactive
-   * write path (`PackageUpgrader`) verbatim — we only build the choices programmatically instead of
-   * from a TUI selection. No path/package filtering happens here: `outdated` is config-filtered.
+   * Apply the upgrades that `buildChoices` picked from the already-filtered outdated set. Reuses the
+   * interactive write path (`PackageUpgrader`) verbatim — we only build the choices programmatically
+   * instead of from a TUI selection. No path/package filtering happens here.
    */
   private async applyUpgrades(
-    outdated: PackageInfo[],
-    target: ApplyTarget,
-    json: boolean
+    choices: Map<PackageInfo, PackageUpgradeChoice>,
+    { json, agent = false }: HeadlessOptions
   ): Promise<void> {
-    const choices = this.buildChoices(outdated, target)
-    if (choices.size === 0) return
-
+    const quiet = !!json || agent
     const packageManager = PackageManagerDetector.resolve(this.options)
-    // With --json, run the upgrader quietly: its own progress + the install child's stdout go to
-    // stderr, leaving stdout for the JSON document only.
+    // With --json or --agent, run the upgrader quietly: its own progress + the install child's
+    // stdout go to stderr, leaving stdout for the report only.
     const upgrader = new PackageUpgrader(packageManager, {
-      quiet: json,
+      quiet,
       global: this.options?.global,
     })
     const command = this.options?.verify
     if (!command) {
-      await upgrader.upgradePackages([...choices.values()])
+      markApplied(choices, await upgrader.upgradePackages([...choices.values()]))
       return
     }
 
     const cwd = this.options?.cwd ?? process.cwd()
-    const verified = new VerifiedUpgrade(upgrader, { command, cwd, quiet: json })
-    const { reverted } = await verified.run([...choices.values()])
+    const verified = new VerifiedUpgrade(upgrader, { command, cwd, quiet, captureOutput: agent })
+    const { reverted, installFailed, written } = await verified.run([...choices.values()])
+    markApplied(choices, written)
     // So the report never lists an upgrade --verify put back as applied.
     for (const [pkg, choice] of choices) {
       if (reverted.includes(choice.name)) pkg.revertedByVerify = command
+      if (installFailed.includes(choice.name)) pkg.installFailed = true
     }
   }
 
@@ -383,10 +426,58 @@ export class HeadlessRunner {
     if (target === 'patch') {
       // Strictly patch-level: computed from the full version list, not `rangeVersion` (which may
       // be a minor bump). Null when the only updates cross a minor boundary.
-      return findHighestPatchVersion(pkg.currentVersion, pkg.allVersions ?? [])
+      return findHighestPatchVersion(pkg.currentVersion, pkg.allVersions ?? [], pkg.majorIgnored)
     }
     // minor: in-range bump only; major-only updates are skipped.
     if (!pkg.hasRangeUpdate) return null
     return pkg.rangeVersion || null
+  }
+}
+
+interface Assessed {
+  vulnerabilities: Map<PackageInfo, HeadlessVulnerability>
+  /** For the packages the report says something about, where it could be told. */
+  installed: Map<PackageInfo, string | undefined>
+}
+
+/** Asks about every declared version, and never rejects: a registry that fails is in `failures`. */
+async function auditDeclared(
+  declared: AuditPackageInput[],
+  failures: AuditFailure[]
+): Promise<KnownAdvisories> {
+  const found = await fetchVulnerabilitiesPerVersion(declared, {
+    onFailure: (failure) => failures.push(failure),
+  }).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error)
+    failures.push({ registry: null, packages: declared, message })
+    return undefined
+  })
+  const failed = new Set(
+    failures.flatMap(({ packages }) => packages.map((pkg) => auditKey(pkg.name, pkg.version)))
+  )
+  const checked = declared.filter(({ name, version }) => !failed.has(auditKey(name, version)))
+  return new KnownAdvisories(checked, found)
+}
+
+/** Warn on stderr about each registry whose advisory request failed. Up to five names, then a count. */
+function warnAboutFailedAudit(what: string, failures: AuditFailure[]): void {
+  for (const { registry, packages, message } of failures) {
+    const names = [...new Set(packages.map((pkg) => pkg.name))]
+    console.error(
+      chalk.yellow(
+        `Warning: ${what}${registry ? ` at ${registry}` : ''} — ${message}. ${names.length} package(s) not audited: ${upToFive(names)}`
+      )
+    )
+  }
+}
+
+/** Stamp each package whose choice was written with the specifier it now has. */
+function markApplied(
+  choices: Map<PackageInfo, PackageUpgradeChoice>,
+  written: PackageUpgradeChoice[]
+): void {
+  const applied = new Set(written)
+  for (const [pkg, choice] of choices) {
+    if (applied.has(choice)) pkg.applied = choice.targetVersion
   }
 }

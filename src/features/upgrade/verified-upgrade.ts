@@ -1,5 +1,6 @@
 import { type StdioOptions, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { stripVTControlCharacters } from 'node:util'
 import chalk from 'chalk'
 import type { PackageUpgradeChoice } from '../../shared/types'
 import type { PackageUpgrader } from './upgrader'
@@ -11,14 +12,29 @@ export interface VerifyOptions {
   cwd: string
   /** Log to stderr and send the command's stdout there too, keeping stdout for `--json`. */
   quiet?: boolean
+  /**
+   * Keep what the command prints to ourselves, and show the end of it only when it fails: a
+   * passing test suite can be thousands of lines, and an agent reads and pays for all of them.
+   */
+  captureOutput?: boolean
 }
+
+/** How much of each stream of a failed command is shown when its output is captured. */
+const OUTPUT_TAIL_CHARS = 1500
 
 export interface VerifyResult {
   /** Packages upgraded with the command still passing. */
   kept: string[]
   /** Packages whose upgrade failed the command (or its install), put back as they were. */
   reverted: string[]
+  /** Those of the reverted whose install failed, so the command never ran with them. */
+  installFailed: string[]
+  /** The choices of the kept packages that were written. */
+  written: PackageUpgradeChoice[]
 }
+
+/** What was written, or what kept it from staying. */
+type Attempt = { written: PackageUpgradeChoice[] } | { failed: 'install' | 'command' }
 
 /** Each file an upgrade can write, with its contents before it (null: it did not exist). */
 type Snapshot = Map<string, string | null>
@@ -37,12 +53,13 @@ export class VerifiedUpgrade {
 
   constructor(
     private readonly upgrader: PackageUpgrader,
-    { command, cwd, quiet = false }: VerifyOptions
+    { command, cwd, quiet = false, captureOutput = false }: VerifyOptions
   ) {
     this.command = command
     this.cwd = cwd
     // As for the install: in quiet mode the command's stdout goes to stderr.
     this.stdio = quiet ? ['inherit', 2, 'inherit'] : 'inherit'
+    if (captureOutput) this.stdio = ['inherit', 'pipe', 'pipe']
     this.log = quiet ? (message) => console.error(message) : (message) => console.log(message)
   }
 
@@ -54,41 +71,66 @@ export class VerifiedUpgrade {
     }
 
     const byName = groupByName(choices)
-    if (await this.tryUpgrade(choices, 'with every upgrade')) {
-      return this.report({ kept: [...byName.keys()], reverted: [] })
+    const names = [...byName.keys()]
+    const all = await this.tryUpgrade(choices, 'with every upgrade')
+    if ('written' in all) {
+      return this.report({ kept: names, reverted: [], installFailed: [], ...all })
     }
     // With a single package, the round that just failed was already its own.
     if (byName.size === 1) {
-      return this.report({ kept: [], reverted: [...byName.keys()] })
+      const installFailed = all.failed === 'install' ? names : []
+      return this.report({ kept: [], reverted: names, installFailed, written: [] })
     }
 
     this.log(chalk.yellow('\nRetrying one package at a time to find the upgrades that break it.'))
-    const result: VerifyResult = { kept: [], reverted: [] }
+    const result: VerifyResult = { kept: [], reverted: [], installFailed: [], written: [] }
     for (const [name, group] of byName) {
-      if (await this.tryUpgrade(group, `with ${name} upgraded`)) result.kept.push(name)
-      else result.reverted.push(name)
+      const attempt = await this.tryUpgrade(group, `with ${name} upgraded`)
+      if ('written' in attempt) {
+        result.kept.push(name)
+        result.written.push(...attempt.written)
+      } else {
+        result.reverted.push(name)
+        if (attempt.failed === 'install') result.installFailed.push(name)
+      }
     }
     return this.report(result)
   }
 
-  /** Upgrade and run the command. When either fails, put the files back and install again. */
-  private async tryUpgrade(choices: PackageUpgradeChoice[], label: string): Promise<boolean> {
+  /** Upgrade and run the command. When either fails, the files are put back and installed again. */
+  private async tryUpgrade(choices: PackageUpgradeChoice[], label: string): Promise<Attempt> {
     const before = this.snapshot(choices)
+    let failed: 'install' | 'command' = 'command'
     try {
-      await this.upgrader.upgradePackages(choices)
-      if (this.passes(label)) return true
+      const written = await this.upgrader.upgradePackages(choices)
+      if (this.passes(label)) return { written }
     } catch (error) {
+      failed = 'install'
       this.log(chalk.yellow(`Upgrade failed ${label}: ${(error as Error).message}`))
     }
     this.restore(before)
     await this.upgrader.reinstall(choices)
-    return false
+    return { failed }
   }
 
   private passes(label: string): boolean {
     this.log(chalk.cyan(`\n🧪 Running ${this.command} ${label}...\n`))
-    const result = spawnSync(this.command, { cwd: this.cwd, stdio: this.stdio, shell: true })
-    return result.status === 0
+    const { status, stdout, stderr } = spawnSync(this.command, {
+      cwd: this.cwd,
+      stdio: this.stdio,
+      shell: true,
+      encoding: 'utf-8',
+      // Past the default of 1 MB, spawnSync kills the command: a pass would look like a failure.
+      maxBuffer: Number.POSITIVE_INFINITY,
+    })
+    if (status === 0) return true
+    // Both are null unless captured.
+    for (const output of [stdout, stderr]) {
+      const text = stripVTControlCharacters(output ?? '').trim()
+      if (text)
+        this.log(text.length > OUTPUT_TAIL_CHARS ? `…${text.slice(-OUTPUT_TAIL_CHARS)}` : text)
+    }
+    return false
   }
 
   private snapshot(choices: PackageUpgradeChoice[]): Snapshot {
@@ -107,13 +149,21 @@ export class VerifiedUpgrade {
   }
 
   private report(result: VerifyResult): VerifyResult {
-    const { kept, reverted } = result
+    const { kept, reverted, installFailed } = result
     const names = (list: string[]) => (list.length > 0 ? `: ${list.join(', ')}` : '')
     this.log(
       chalk.green(`\n✅ Kept ${kept.length} upgrade(s) that pass \`${this.command}\`${names(kept)}`)
     )
-    if (reverted.length > 0) {
-      this.log(chalk.yellow(`↩️  Reverted ${reverted.length} that fail it${names(reverted)}`))
+    const failing = reverted.filter((name) => !installFailed.includes(name))
+    if (failing.length > 0) {
+      this.log(chalk.yellow(`↩️  Reverted ${failing.length} that fail it${names(failing)}`))
+    }
+    if (installFailed.length > 0) {
+      this.log(
+        chalk.yellow(
+          `↩️  Reverted ${installFailed.length} that can't be installed${names(installFailed)}`
+        )
+      )
     }
     return result
   }

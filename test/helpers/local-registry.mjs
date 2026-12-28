@@ -18,6 +18,17 @@ const HOUR = 3_600_000
 export async function startRegistry(packages, advisories = {}) {
   const registry = { url: '', auditStatus: 200, close: async () => {} }
 
+  // Like npm's: only about the versions that were asked about, and with the same id every time.
+  // Unlike npm's, also about prereleases.
+  const advisoryFor = (name, versions) => {
+    const advisory = advisories[name]
+    const isAffected = (version) =>
+      semver.satisfies(version, advisory.vulnerable_versions, { includePrerelease: true })
+    if (!advisory || !versions.some(isAffected)) return undefined
+    const id = Object.keys(advisories).indexOf(name)
+    return { id, title: name, url: `u/${name}`, ...advisory }
+  }
+
   const server = createServer((request, response) => {
     const path = decodeURIComponent(new URL(String(request.url), 'http://localhost').pathname)
     const answer = (body, status = 200) => {
@@ -31,11 +42,16 @@ export async function startRegistry(packages, advisories = {}) {
       request.on('end', () => {
         const raw = Buffer.concat(chunks)
         const zipped = request.headers['content-encoding'] === 'gzip'
-        const asked = Object.keys(JSON.parse((zipped ? gunzipSync(raw) : raw).toString() || '{}'))
-        const found = asked.filter((name) => advisories[name])
-        const list = (name, id) => [{ id, title: name, url: `u/${name}`, ...advisories[name] }]
+        const asked = Object.entries(
+          JSON.parse((zipped ? gunzipSync(raw) : raw).toString() || '{}')
+        )
         answer(
-          Object.fromEntries(found.map((name, id) => [name, list(name, id)])),
+          Object.fromEntries(
+            asked.flatMap(([name, versions]) => {
+              const found = advisoryFor(name, versions)
+              return found ? [[name, [found]]] : []
+            })
+          ),
           registry.auditStatus
         )
       })

@@ -3,3 +3,5 @@
 *.sh  text eol=lf
 *.mjs text eol=lf
 *.cjs text eol=lf
+# Tests read these line by line, and agents match their front matter.
+*.md  text eol=lf
