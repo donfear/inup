@@ -1,7 +1,7 @@
 name: Native build
 
 # Reusable: Rust checks, then build and smoke-test the native core for every
-# published platform. ci.yml runs it on pull requests; publish.yml runs it
+# published platform. native.yml runs it on pull requests and main; publish.yml runs it
 # before publishing. Each platform uploads its addon as `bindings-<abi>`.
 on:
   workflow_call:
