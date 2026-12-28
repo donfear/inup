@@ -1,8 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { stripVTControlCharacters } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Hole } from '../helpers/advisory-endpoint'
+import {
+  type CliProject,
+  createCliProject,
+  type RegistryPackage,
+  type RunOptions,
+  sectionOf as section,
+} from '../helpers/cli-project'
 
 /**
  * What a run says about the vulnerabilities of the installed version and of the ones it offers. npm
@@ -10,47 +14,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  * here, too, a version is called safe, or a fix, only after a registry was asked about it. And a
  * known vulnerability is named even when there is nothing to upgrade to.
  *
- * Real chain from `runCli` to the report. Only the registry's versions, its advisory endpoint and
- * the install are stubbed.
+ * The built CLI in a project on the disk, against a registry on this machine that answers as npm's.
  */
 
-const mocks = vi.hoisted(() => ({ fetchPackageVersions: vi.fn(), spawnSync: vi.fn(), home: '' }))
-
-vi.mock('node:os', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:os')>()
-  return { ...actual, homedir: () => mocks.home }
-})
-
-vi.mock('../../src/shared/registry/npm-registry', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/shared/registry/npm-registry')>()
-  const { collectedFetch } = await import('../helpers/registry-fetch')
-  return { ...actual, startPackageVersionFetch: collectedFetch(mocks.fetchPackageVersions) }
-})
-
-vi.mock('child_process', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('child_process')>()
-  return { ...actual, spawnSync: mocks.spawnSync }
-})
-
-import { runCli } from '../../src/cli'
-import {
-  type AdvisoryEndpointOptions,
-  advisoryEndpoint,
-  type Hole,
-} from '../helpers/advisory-endpoint'
-
-const HOUR = 3_600_000
-/** Newest first; the ones published an hour ago are marked. */
-const PACKAGES: Record<string, string[]> = {
-  vite: ['8.4.6', '8.3.6', '8.2.4', '8.2.0'],
-  swiper: ['12.1.2', '6.8.4', '6.5.0'],
-  capped: ['2.0.0', '1.0.0'],
-  request: ['2.88.2'],
-  worse: ['1.5.0', '1.0.0'],
-  waiting: ['1.0.1 new', '1.0.0'],
-  fine: ['1.5.0', '1.0.0'],
-  current: ['1.0.0'],
-  missing: [],
+const PACKAGES: Record<string, RegistryPackage> = {
+  vite: { '8.4.6': {}, '8.3.6': {}, '8.2.4': {}, '8.2.0': {} },
+  swiper: { '12.1.2': {}, '6.8.4': {}, '6.5.0': {} },
+  capped: { '2.0.0': {}, '1.0.0': {} },
+  request: { '2.88.2': {} },
+  worse: { '1.5.0': {}, '1.0.0': {} },
+  waiting: { '1.0.1': { hoursOld: 1 }, '1.0.0': {} },
+  trap: { '1.0.2': { hoursOld: 1 }, '1.0.1': { hoursOld: 1 }, '1.0.0': {} },
+  fine: { '1.5.0': {}, '1.0.0': {} },
+  current: { '1.0.0': {} },
 }
 const HOLES: Record<string, Hole[]> = {
   vite: [
@@ -68,99 +44,51 @@ const HOLES: Record<string, Hole[]> = {
   request: [{ ghsa: 'GHSA-request', severity: 'moderate', ranges: { 41: '<=2.88.2' } }],
   worse: [{ ghsa: 'GHSA-worse', severity: 'high', ranges: { 51: '>=1.4.0' } }],
   waiting: [{ ghsa: 'GHSA-waiting', severity: 'high', ranges: { 61: '<1.0.1' } }],
-  missing: [{ ghsa: 'GHSA-missing', severity: 'low', ranges: { 71: '<9.0.0' } }],
+  trap: [
+    { ghsa: 'GHSA-trap', severity: 'high', ranges: { 71: '<1.0.1' } },
+    { ghsa: 'GHSA-trapped', severity: 'high', ranges: { 72: '1.0.1' } },
+  ],
+  missing: [{ ghsa: 'GHSA-missing', severity: 'low', ranges: { 81: '<9.0.0' } }],
 }
 
-interface Setup extends AdvisoryEndpointOptions {
+interface Setup extends RunOptions {
   installed?: Record<string, string>
-  files?: Record<string, string>
-  flags?: Record<string, unknown>
+  files?: Record<string, unknown>
+  flags?: string[]
 }
 
 describe('what is said about the vulnerabilities of a version', () => {
-  let root: string
-  const originalExitCode = process.exitCode
+  let project: CliProject
 
-  const write = (path: string, content: unknown) => {
-    const file = join(root, path)
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content, null, 2))
-  }
-
-  beforeEach(() => {
-    vi.clearAllMocks()
-    mocks.spawnSync.mockReturnValue({ status: 0, signal: null })
-    mocks.fetchPackageVersions.mockImplementation(
-      async (names: string[], opts: { onPackageReady?: (result: unknown) => void }) => {
-        for (const packageName of names) {
-          const listed = PACKAGES[packageName].map((version) => version.split(' '))
-          const allVersions = listed.map(([version]) => version)
-          const publishTimes = Object.fromEntries(
-            listed.map(([version, isNew]) => [
-              version,
-              new Date(Date.now() - (isNew ? 1 : 9999) * HOUR).toISOString(),
-            ])
-          )
-          const latestVersion = allVersions[0] ?? 'unknown'
-          opts.onPackageReady?.({
-            packageName,
-            data: { latestVersion, allVersions, publishTimes },
-          })
-        }
-      }
-    )
-    root = mkdtempSync(join(tmpdir(), 'inup-vulnerable-'))
-    mocks.home = join(root, 'home')
-    mkdirSync(mocks.home)
-  })
-
-  afterEach(() => {
-    vi.unstubAllGlobals()
-    vi.restoreAllMocks()
-    rmSync(root, { recursive: true, force: true })
-    process.exitCode = originalExitCode
-  })
+  beforeAll(async () => {
+    project = await createCliProject(PACKAGES, HOLES)
+  }, 60_000)
+  afterAll(() => project.close())
 
   const run = async (
     dependencies: Record<string, string>,
-    { installed = {}, files = {}, flags = {}, ...endpoint }: Setup = {}
+    { installed = {}, files = {}, flags = [], ...options }: Setup = {}
   ) => {
-    const { asked, fetch } = advisoryEndpoint(HOLES, endpoint)
-    vi.stubGlobal('fetch', fetch)
-    write('package-lock.json', '{}')
-    write('package.json', { name: 'root', dependencies })
-    for (const [name, version] of Object.entries(installed)) {
-      write(`node_modules/${name}/package.json`, { name, version })
-    }
-    for (const [path, content] of Object.entries(files)) write(path, content)
-    const printed = { log: [] as string[], error: [] as string[] }
-    for (const stream of ['log', 'error'] as const) {
-      vi.spyOn(console, stream).mockImplementation((message) => {
-        printed[stream].push(stripVTControlCharacters(String(message)))
-      })
-    }
-    process.exitCode = 0
-    await runCli({ dir: root, exclude: '', ignore: '', maxDepth: '10', native: false, ...flags })
-    const stdout = printed.log.join('\n')
-    return { stdout, stderr: printed.error.join('\n'), exitCode: process.exitCode, asked }
+    const node_modules = Object.entries(installed).map(([name, version]) => [
+      `node_modules/${name}/package.json`,
+      { name, version },
+    ])
+    project.reset({
+      'package.json': { name: 'root', dependencies },
+      ...Object.fromEntries(node_modules),
+      ...files,
+    })
+    return project.inup(flags, options)
   }
   const agent = (dependencies: Record<string, string>, setup: Setup = {}) =>
-    run(dependencies, { ...setup, flags: { agent: true, ...setup.flags } })
+    run(dependencies, { ...setup, flags: ['--agent', ...(setup.flags ?? [])] })
   const json = async (dependencies: Record<string, string>, setup: Setup = {}) => {
-    const result = await run(dependencies, { ...setup, flags: { json: true, ...setup.flags } })
+    const result = await run(dependencies, { ...setup, flags: ['--json', ...(setup.flags ?? [])] })
     return { ...result, report: JSON.parse(result.stdout) }
   }
-  const section = (report: string, title: string) =>
-    report
-      .split('\n## ')
-      .find((part) => part.startsWith(`${title}\n`))
-      ?.split('\n')
-      .slice(2)
-      .join('\n')
-      .trimEnd()
 
-  // The real CLI chain loads cold through dynamic imports: give a busy runner room.
-  const SLOW = 20_000
+  // Each run is a process of its own: give a busy machine room.
+  const SLOW = 60_000
 
   describe('the installed version', () => {
     it(
@@ -243,7 +171,7 @@ describe('what is said about the vulnerabilities of a version', () => {
         expect(section(stdout, 'Vulnerable: only a breaking update fixes it')).toContain(
           '- swiper ^6.5.0 → 6.8.4, breaking 12.1.2: critical, 1 advisory; 6.8.4 has a known vulnerability too: critical, GHSA-next https://github.com/advisories/GHSA-next\n'
         )
-        const plain = await run({ swiper: '^6.5.0' }, { flags: { check: true } })
+        const plain = await run({ swiper: '^6.5.0' }, { flags: ['--check'] })
         expect(plain.stdout).toContain('[vuln: 1 critical → fixed by latest only]')
       },
       SLOW
@@ -252,19 +180,19 @@ describe('what is said about the vulnerabilities of a version', () => {
     it(
       'is not called done once --apply wrote a vulnerable version',
       async () => {
-        const { stdout } = await agent({ swiper: '^6.5.0' }, { flags: { apply: true } })
-        expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')).dependencies).toEqual({
+        const { stdout } = await agent({ swiper: '^6.5.0' }, { flags: ['--apply'] })
+        expect(JSON.parse(project.read('package.json')).dependencies).toEqual({
           swiper: '^6.8.4',
         })
         expect(stdout).toContain('vulnerable: 1.')
         expect(section(stdout, 'Vulnerable: only a breaking update fixes it')).toContain(
-          '- swiper ^6.8.4 → 12.1.2: critical, 1 advisory\n  - critical: GHSA-next'
+          '- swiper ^6.8.4 → 12.1.2: critical, 1 advisory, the installed 6.8.4 is affected too\n  - critical: GHSA-next'
         )
 
-        const worse = await agent({ worse: '^1.0.0' }, { flags: { apply: true } })
+        const worse = await agent({ worse: '^1.0.0' }, { flags: ['--apply'] })
         expect(worse.stdout).not.toContain('No updates left')
         expect(section(worse.stdout, 'Vulnerable: no update fixes everything')).toContain(
-          '- worse ^1.5.0: high, 1 advisory; there is no newer version\n'
+          '- worse ^1.5.0: high, 1 advisory, the installed 1.5.0 is affected too; there is no newer version\n'
         )
       },
       SLOW
@@ -296,7 +224,7 @@ describe('what is said about the vulnerabilities of a version', () => {
         expect((await json({ fine: '^1.0.0' })).asked).toHaveLength(1)
         expect((await run({ fine: '^1.0.0' })).asked).toHaveLength(1)
         expect((await agent({ current: '^1.0.0' })).asked).toHaveLength(1)
-        expect((await agent(all, { flags: { audit: false } })).asked).toHaveLength(0)
+        expect((await agent(all, { flags: ['--no-audit'] })).asked).toHaveLength(0)
       },
       SLOW
     )
@@ -318,7 +246,7 @@ describe('what is said about the vulnerabilities of a version', () => {
           '- Vulnerabilities of the installed and the newer versions unknown, the advisory request failed: vite'
         )
         expect(stderr).toContain(
-          'Warning: the installed and the newer versions could not be checked for vulnerabilities at https://registry.npmjs.org'
+          `Warning: the installed and the newer versions could not be checked for vulnerabilities at ${project.registry}`
         )
 
         const { report } = await json({ vite: '^8.2.4' }, setup)
@@ -365,7 +293,7 @@ describe('what is said about the vulnerabilities of a version', () => {
           }),
         ])
 
-        const plain = await run(dependencies, { flags: { check: true } })
+        const plain = await run(dependencies, { flags: ['--check'] })
         expect(plain.stdout).not.toContain('up to date')
         expect(plain.stdout).toContain(
           [
@@ -390,7 +318,7 @@ describe('what is said about the vulnerabilities of a version', () => {
         expect(report.vulnerableWithoutUpdate).toEqual([
           expect.objectContaining({ name: 'capped', reason: 'ignoreMajor', latest: '2.0.0' }),
         ])
-        const plain = await run({ capped: '^1.0.0' }, { ...setup, flags: { check: true } })
+        const plain = await run({ capped: '^1.0.0' }, { ...setup, flags: ['--check'] })
         expect(plain.stdout).toContain(
           '  capped  ^1.0.0  [vuln: 1 high → fixed by 2.0.0, which ignoreMajor holds back]'
         )
@@ -402,7 +330,7 @@ describe('what is said about the vulnerabilities of a version', () => {
     it(
       'says that the cooldown holds the fix back, for how long, and how to take it',
       async () => {
-        const setup = { flags: { minimumReleaseAge: '10080' } }
+        const setup = { flags: ['--minimum-release-age', '10080'] }
         const { stdout } = await agent({ waiting: '^1.0.0' }, setup)
         expect(section(stdout, 'Vulnerable: the fix is held back')).toContain(
           '- waiting ^1.0.0: high, 1 advisory; 1.0.1 fixes it, but the release-age cooldown holds it back (6d left). To take it now: `add "waiting@1.0.1" to minimumReleaseAgeExclude in the inup config file`\n'
@@ -412,6 +340,21 @@ describe('what is said about the vulnerabilities of a version', () => {
           expect.objectContaining({ name: 'waiting', reason: 'heldByCooldown' }),
         ])
         expect(report.heldByCooldown[0].vulnerability.heldFix.version).toBe('1.0.1')
+
+        // Something to do, unlike a vulnerability that nothing fixes.
+        const flags = [...setup.flags, '--check']
+        expect((await run({ waiting: '^1.0.0' }, { flags })).exitCode).toBe(1)
+      },
+      SLOW
+    )
+
+    it(
+      'never sends anybody to a held version that has another vulnerability',
+      async () => {
+        const setup = { flags: ['--minimum-release-age', '10080'] }
+        const { report, stderr } = await json({ trap: '^1.0.0' }, setup)
+        expect(report.vulnerableWithoutUpdate[0].vulnerability.heldFix.version).toBe('1.0.2')
+        expect(stderr).toContain('add "trap@1.0.2" to minimumReleaseAgeExclude')
       },
       SLOW
     )
@@ -442,13 +385,13 @@ describe('what is said about the vulnerabilities of a version', () => {
           'Scanned 1 declared dependency: no updates.\nVulnerabilities were not checked.'
         )
         expect(section(stdout, 'Not checked')).toBe(
-          '- Vulnerabilities unknown, `https://registry.npmjs.org` did not answer the advisory request (`API returned HTTP 503`): current'
+          `- Vulnerabilities unknown, \`${project.registry}\` did not answer the advisory request (\`API returned HTTP 503\`): current`
         )
         const { report } = await json({ current: '^1.0.0' }, down)
         expect(report.summary).toMatchObject({ outdated: 0, vulnerable: null, auditFailed: 1 })
         expect(report.unaudited).toEqual([
           {
-            registry: 'https://registry.npmjs.org',
+            registry: project.registry,
             reason: 'API returned HTTP 503',
             packages: ['current'],
           },
