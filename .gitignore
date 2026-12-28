@@ -96,6 +96,9 @@ dist/
 
 .claude
 
+# Bugs the lab found, see test/lab/README.md
+.lab/
+
 .env.local
 
 # Rust core (native/): cargo output, local addon build, generated npm packages

@@ -41,6 +41,7 @@ test/
 │   ├── selection-state-factory.ts     # makeSelectionState(overrides)
 │   ├── performance-snapshot-factory.ts # makeSnapshot(overrides)
 │   └── release-age-configs.mjs        # ways to write a cooldown, for integration and e2e tests
+├── lab/                     # The built CLI in a real terminal: see lab/README.md
 └── helpers/                 # Shared test infrastructure
     ├── setup.ts             # hoisted() wrapper around vi.hoisted
     ├── screen.ts            # screenOf(output) — what a terminal shows after it
@@ -82,7 +83,9 @@ function/branch coverage drops below the configured floor.
 
 ## Testing the interactive TUI
 
-The TUI is tested end-to-end in-process — no real TTY needed:
+Two ways, and a change to the picker usually needs both. [The lab](lab/README.md) (`pnpm lab`) runs
+the built CLI in a real terminal and checks what is on the screen. Unit tests pin down one cause at a
+time, in-process and without a TTY:
 
 - **`installFakeStdin()`** ([helpers/fake-stdin.ts](helpers/fake-stdin.ts))
   swaps `process.stdin` for a `PassThrough` with `isTTY = true` and a
