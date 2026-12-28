@@ -9,7 +9,7 @@ inup looks for its config from the working directory upward to the filesystem ro
 
 (`.inuprc` and `.inuprc.json`, which older versions of `--init` wrote, are still read, between the two. If you have one, run `inup --init` to replace it.)
 
-The first file found wins and inup stops looking: configs are never merged, and no other file stands in for a broken one. If a directory has more than one, inup warns and names the ones it ignores. If that file can't be parsed, inup exits with an error (code 2) naming the file and where parsing failed, instead of running without your settings. A field inup doesn't recognize, usually a typo, is ignored with a warning that names it.
+The first file found wins and inup stops looking: configs are never merged, and no other file stands in for a broken one. If a directory has more than one, inup warns and names the ones it ignores. If that file can't be parsed, inup exits with an error (code 2) naming the file and where parsing failed, instead of running without your settings. A field inup doesn't recognize, usually a typo, is ignored with a warning that names it. So is a value of the wrong type, such as `"ignore": "react"` instead of a list, and a list entry that isn't a string: the warning has the field and the value, and the run goes on without it.
 
 Every mode honors it — the interactive picker, `--json`, `--check` and `--apply`. A package the config excludes is never reported or written.
 

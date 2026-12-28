@@ -304,7 +304,7 @@ export function stripTrailingCommas(content: string): string {
   return result
 }
 
-/** List-valued fields: kept when they are arrays, with any non-string entries dropped. */
+/** List-valued fields: only the strings in an array are kept, and a warning names the rest. */
 const STRING_LIST_KEYS = [
   'ignore',
   'only',
@@ -312,6 +312,12 @@ const STRING_LIST_KEYS = [
   'exclude',
   'scanDirs',
   'minimumReleaseAgeExclude',
+] as const
+
+const BOOLEAN_KEYS = [
+  'showPeerDependencyVulnerabilities',
+  'showOptionalDependencyVulnerabilities',
+  'native',
 ] as const
 
 /** Every field the loader reads. A Record, so a field added to the interface can't be missed. */
@@ -384,10 +390,17 @@ function normalizeConfig(config: InupProjectConfig, configPath: string): InupPro
 
   for (const key of STRING_LIST_KEYS) {
     const value = config[key]
+    // Never silently: without its `ignore` list, --apply would upgrade what the user holds back.
     if (Array.isArray(value)) {
       normalized[key] = value.filter((item) => typeof item === 'string')
+      const others = value.filter((item) => typeof item !== 'string')
+      if (others.length > 0) {
+        const got = others.map((item) => JSON.stringify(item)).join(', ')
+        console.warn(
+          `Warning: ignoring invalid entries of "${key}" in project config (expected strings such as "react", got ${got})`
+        )
+      }
     } else if (value !== undefined) {
-      // Never silently: without its `ignore` list, --apply would upgrade what the user holds back.
       console.warn(
         `Warning: ignoring invalid "${key}" in project config (expected a list such as ["react"], got ${JSON.stringify(value)})`
       )
@@ -406,16 +419,15 @@ function normalizeConfig(config: InupProjectConfig, configPath: string): InupPro
     }
   }
 
-  if (typeof config.showPeerDependencyVulnerabilities === 'boolean') {
-    normalized.showPeerDependencyVulnerabilities = config.showPeerDependencyVulnerabilities
-  }
-
-  if (typeof config.showOptionalDependencyVulnerabilities === 'boolean') {
-    normalized.showOptionalDependencyVulnerabilities = config.showOptionalDependencyVulnerabilities
-  }
-
-  if (typeof config.native === 'boolean') {
-    normalized.native = config.native
+  for (const key of BOOLEAN_KEYS) {
+    const value = config[key]
+    if (typeof value === 'boolean') {
+      normalized[key] = value
+    } else if (value !== undefined) {
+      console.warn(
+        `Warning: ignoring invalid "${key}" in project config (expected true or false, got ${JSON.stringify(value)})`
+      )
+    }
   }
 
   if (config.verify !== undefined) {

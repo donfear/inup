@@ -70,7 +70,7 @@ Registries set outside `.npmrc` (`.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.t
 - A catalog entry removed from `pnpm-workspace.yaml` while inup runs is reported as skipped and no longer counted as upgraded.
 - `--check` exits 2 when a `package.json` could not be read, as it does for a package that could not be looked up. It used to exit 0 and say that everything was up to date.
 - `--apply` always says what it did. When no update was within `--target`, it printed nothing at all.
-- A list in the config file that is not a list, such as `"ignore": "react"`, is reported. It was dropped without a word, so `--apply` upgraded the packages it should have left alone.
+- A value of the wrong type in the config file is reported, such as `"ignore": "react"` instead of a list, a list inside a list, or `"native": "false"`. It was dropped without a word, so `--apply` upgraded the packages it should have left alone. inup still goes on without it.
 - `--apply` upgrades a pnpm catalog entry that one package uses as a peer dependency and another as a regular one. Whether it did depended on which package it read first.
 - A registry that stops in the middle of an answer no longer leaves inup loading forever. After 30 seconds without a byte the package is asked for again, and the security audit gives up after 10 seconds without an answer, or 30 when an answer has begun.
 - A registry that asks to be left alone for an hour no longer keeps inup waiting that long. It waits for up to two minutes; when the registry asks for more, the package is reported as failed at once.
