@@ -42,10 +42,10 @@ It honors [the config file](configuration.md) exactly as the report does — a p
 
 The install runs once in each project that changed, with [that project's package manager](faq.md#how-does-inup-know-which-package-manager-to-use):
 
-- A member of a workspace is installed at the workspace root. A lockfile left in the member's own folder changes nothing.
-- A project that no workspace lists is installed in its own folder, also when it lies inside a workspace, such as `examples/demo`.
-- A project inside a workspace that doesn't list it, with neither a lockfile nor a `node_modules` folder, was never installed: a template or a fixture. inup writes the new versions there but runs no install, so it adds no files to your repository. One line names those projects. To leave their versions alone too, add them to [`exclude`](configuration.md#exclude); to have one installed, start inup in its folder.
-- Yarn 2 and newer refuse to install a project inside another one unless it is a member of its workspace or has a `yarn.lock` of its own. inup writes the new versions, skips the install and says so.
+- A member of a workspace is installed at the workspace root, also when the workspace lists it by a link. A lockfile left in the member's own folder changes nothing. When several workspaces list it, each is installed.
+- A project that no workspace lists is installed in its own folder, also when it lies inside a workspace, such as `examples/demo`. Yarn 1 ignores `!` in `workspaces`, so there an excluded package is installed at the workspace root, and in its own folder too when that has a lockfile.
+- A project inside a workspace that doesn't list it, with neither a lockfile nor a `node_modules` folder, was never installed: a template or a fixture. inup writes the new versions there but runs no install, so it adds no files to your repository. The same goes for the packages of a workspace within the workspace that has no lockfile. One line names those projects. To leave their versions alone too, add them to [`exclude`](configuration.md#exclude); to have one installed, start inup in its folder.
+- Yarn 2 and newer refuse to install a project inside another one unless it is a member of its workspace or has a `yarn.lock` of its own. inup writes the new versions, skips the install and says so, also when it is started in that folder. An empty `yarn.lock` there is enough to have it installed.
 
 If an install fails or the package manager isn't installed, `--apply` exits `2` and names each directory with the command to run there. The version bumps stay written.
 
