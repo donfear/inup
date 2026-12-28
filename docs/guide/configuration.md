@@ -164,7 +164,7 @@ These are not read. If your cooldown is set in one of them, set this field too:
 
 If you set a cooldown here or with the flag and your package manager has one too, that one still holds the install. The line then names both lists, unless the version is old enough or already exempt for the package manager. This counts the day that Yarn 4.15.0 and newer have built in, where `packageManager` in `package.json` says the version of Yarn.
 
-**The installed version can be the fresh one.** When it came out within the cooldown, has a known vulnerability, and nothing newer fixes it, inup says so as well, and `--check` exits `1`: it may be a bad release that an older version is safe from. inup never calls an older version a fix, and doesn't go back to one by itself.
+**The installed version can be the fresh one.** When it came out within the cooldown, has a known vulnerability, and nothing newer fixes it, inup says so as well, and `--check` exits `1`: it may be a bad release that an older version is safe from. inup never calls an older version a fix, and doesn't go back to one by itself. This goes by the lowest version your range allows. A newer one that only `node_modules` has is named by `inup --agent`, not by the other reports.
 
 Unlike other tools' cooldowns, inup does not skip silently: a withheld version shows a `[HELD]` badge in the picker, appears in the `heldByCooldown` array of the `--json` report, and gets its own table in the GitHub Action's PR body.
 

@@ -193,6 +193,18 @@ describe('summarizeVulnerabilities', () => {
       expect((await summarize([major], both)).get(major)?.heldFix).toMatchObject({ clears: 1 })
       expect((await summarize([written], both)).get(written)).not.toHaveProperty('heldFix')
     })
+
+    it('names none once the patch that was written does as much, though the newest does not', async () => {
+      const minor = { ...waiting, rangeVersion: '1.2.0', isOutdated: true, hasRangeUpdate: true }
+      minor.heldUpgrades = [{ version: '1.2.1', takeEarly: '' }] as never
+      const holes = { axios: [hole('A', 'high', { 1: '1.0.0', 2: '1.2.0' })] }
+      expect((await summarize([minor], holes)).get(minor)).toHaveProperty(
+        'heldFix.version',
+        '1.2.1'
+      )
+      const written = { ...minor, applied: '^1.0.1' }
+      expect((await summarize([written], holes)).get(written)).not.toHaveProperty('heldFix')
+    })
   })
 
   it('has every declaration, each with what its own version has', async () => {
