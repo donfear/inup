@@ -76,6 +76,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.7",
     "@napi-rs/cli": "^3.10.12",
+    "@types/ini": "^4.1.1",
     "@types/node": "^26.6.6",
     "@types/semver": "^7.8.0",
     "@vitest/coverage-v8": "^5.1.0",
@@ -90,6 +91,7 @@
     "cli-truncate": "^6.2.0",
     "commander": "^15.1.0",
     "env-paths": "^4.0.0",
+    "ini": "^6.0.0",
     "nanospinner": "^1.2.2",
     "registry-auth-token": "^5.1.1",
     "semver": "^7.8.6",

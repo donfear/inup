@@ -197,7 +197,7 @@ export class HeadlessRunner {
       const more = names.length > 5 ? ` (+${names.length - 5} more)` : ''
       console.error(
         chalk.yellow(
-          `Warning: vulnerabilities could not be checked at ${registry} — ${message}. ${names.length} package(s) not audited: ${names.slice(0, 5).join(', ')}${more}`
+          `Warning: vulnerabilities could not be checked${registry ? ` at ${registry}` : ''} — ${message}. ${names.length} package(s) not audited: ${names.slice(0, 5).join(', ')}${more}`
         )
       )
     }
