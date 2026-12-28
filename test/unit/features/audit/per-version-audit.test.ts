@@ -7,6 +7,7 @@ vi.mock('../../../../src/features/audit/vulnerability-checker', () => ({
 }))
 
 import {
+  type AuditFailure,
   auditKey,
   fetchVulnerabilitiesPerVersion,
 } from '../../../../src/features/audit/per-version-audit'
@@ -116,6 +117,48 @@ describe('fetchVulnerabilitiesPerVersion', () => {
     ])
     // The round that partly succeeded keeps what it got.
     expect(Array.from(results.keys())).toEqual(['lodash@^3.10.1'])
+  })
+
+  it('reports a registry once per reason, however many rounds it failed in', async () => {
+    const specs = Array.from({ length: 40 }, (_, index) => `^1.0.${index}`)
+    mocks.fetchVulnerabilities.mockImplementation(
+      async (
+        packages: Map<string, string>,
+        { onFailure }: { onFailure: (failure: unknown) => void }
+      ) => {
+        // The first round answers last: the order of the names must not depend on that.
+        if (packages.has('react')) await new Promise((resolve) => setTimeout(resolve, 5))
+        const message = packages.get('lodash') === '^1.0.39' ? 'no answer within 10 s' : 'HTTP 500'
+        onFailure({ registry: 'https://npm.acme.example', packages: [...packages.keys()], message })
+        return new Map()
+      }
+    )
+    const failures: AuditFailure[] = []
+
+    await fetchVulnerabilitiesPerVersion(
+      [
+        { name: 'react', version: '^19.0.0' },
+        ...specs.map((version) => ({ name: 'lodash', version })),
+      ],
+      { onFailure: (failure) => failures.push(failure) }
+    )
+
+    expect(mocks.fetchVulnerabilities).toHaveBeenCalledTimes(40)
+    expect(failures).toEqual([
+      {
+        registry: 'https://npm.acme.example',
+        message: 'HTTP 500',
+        packages: [
+          { name: 'react', version: '^19.0.0' },
+          ...specs.slice(0, 39).map((version) => ({ name: 'lodash', version })),
+        ],
+      },
+      {
+        registry: 'https://npm.acme.example',
+        message: 'no answer within 10 s',
+        packages: [{ name: 'lodash', version: '^1.0.39' }],
+      },
+    ])
   })
 
   it('works without an onFailure callback when a registry fails', async () => {

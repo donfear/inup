@@ -9,11 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- A `package.json` that can't be read (a stray comma, a merge conflict marker) is named in a warning, with the reason. inup used to skip it without a word, so its dependencies looked up to date.
+- A `package.json` that can't be read (a stray comma, a merge conflict marker) is named in a warning, with the reason. inup used to skip it without a word, so its dependencies looked up to date. Of many such files, the warning names five and counts the rest.
 - A `package.json` holding `null` or a list no longer stops the whole run.
-- `exclude` patterns in the config file are matched from the config file's directory. When inup ran in a subdirectory of the repo, a pattern such as `^packages/legacy` matched nothing and the excluded packages were reported and upgraded.
-- One registry that can't answer the security-advisory request no longer wipes out the audit for every package. Before, a scoped registry that was down or had no advisory endpoint (common for private registries) made inup report no vulnerabilities at all, even for public packages. Now only that registry's packages go unchecked: the warning names the registry and its packages, the picker marks just those rows as failed, and `--json` flags each one with `auditFailed: true` and counts them in `summary.auditFailed`.
-- `--json` reports `summary.vulnerable` as `null`, not `0`, when none of the outdated packages could be audited, so a failed audit no longer reads as a clean one.
+- `exclude` patterns in the config file are matched from the config file's directory. When inup ran in a subdirectory of the repo, a pattern such as `^packages/legacy` matched nothing and the excluded packages were reported and upgraded. A directory you run inup in is still scanned, even if a pattern excludes it or everything in it (`^packages/legacy/.+`).
+- One registry that can't answer the security-advisory request no longer wipes out the audit for every package. Before, a scoped registry that was down or had no advisory endpoint (common for private registries) made inup report no vulnerabilities at all, even for public packages. Now only that registry's packages go unchecked: one warning names the registry and its packages, and `--json` flags each one with `auditFailed: true` and counts them in `summary.auditFailed`. The picker keeps the badges it has, says "Audit failed for 2 of 40", and asks the failed registry again when you press `s`.
+- `--json` reports `summary.vulnerable` as `null`, not `0`, when none of the outdated packages could be audited, so a failed audit no longer reads as a clean one. The GitHub Action leaves its `vulnerable` output empty then, and the pull request names the packages that were not checked.
+- A registry token with a line break or another character that can't be sent, as a badly pasted secret may have, was printed in full in the warning about the failed audit and in the `--debug` log. The warning now says what is wrong with the token without repeating it.
 
 ## [1.9.1] - 2026-11-14
 
