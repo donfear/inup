@@ -1416,6 +1416,26 @@ describe('npm-registry', () => {
         expect(result.get('demo-pkg')?.latestVersion).toBe('2.0.0')
       })
 
+      it('waits the two minutes a registry asks for, but does not wait for longer', async () => {
+        vi.mocked(sleep).mockClear()
+        const patient = useTransport(
+          outcome({ kind: 'congested', status: 429, retryAfter: '120' }),
+          outcome({ kind: 'success' })
+        )
+        const waited = await fetchPackageVersions(['demo-pkg'])
+        expect(patient.fetch).toHaveBeenCalledTimes(2)
+        expect(vi.mocked(sleep).mock.calls).toEqual([[120_000]])
+        expect(waited.get('demo-pkg')?.latestVersion).toBe('2.0.0')
+
+        // Asking again before the time is up is what the registry asked not to do.
+        vi.mocked(sleep).mockClear()
+        const busy = useTransport(outcome({ kind: 'congested', status: 429, retryAfter: '121' }))
+        const failed = await fetchPackageVersions(['busy-pkg'])
+        expect(busy.fetch).toHaveBeenCalledTimes(1)
+        expect(sleep).not.toHaveBeenCalled()
+        expect(failed.get('busy-pkg')).toEqual({ latestVersion: 'unknown', allVersions: [] })
+      })
+
       it('uses the default backoff when a congested response has no Retry-After', async () => {
         vi.mocked(sleep).mockClear()
         useTransport(

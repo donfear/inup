@@ -44,6 +44,9 @@ const SILENCE_TIMEOUT_MS = 30_000
 
 const MAX_REGISTRY_ATTEMPTS = 3
 const RETRY_BACKOFF_MS = [500, 1500, 3000]
+// The longest Retry-After worth waiting for. A registry that asks for more gets no second
+// request: it would refuse that too, and somebody is waiting for this run.
+const MAX_RETRY_AFTER_MS = 120_000
 
 async function getFreshPackageData(
   packageName: string,
@@ -380,6 +383,7 @@ async function fetchFromRegistryWithRetries(
       // sleeps are deliberately NOT timed into the controller's latency EWMA.
       const congestedWait =
         outcome.kind === 'congested' && outcome.retryAfterMs !== null ? outcome.retryAfterMs : null
+      if (congestedWait !== null && congestedWait > MAX_RETRY_AFTER_MS) break
       const backoff =
         congestedWait ?? RETRY_BACKOFF_MS[Math.min(attempt, RETRY_BACKOFF_MS.length - 1)]
       if (signal) await delay(backoff, undefined, { signal })
