@@ -67,7 +67,7 @@ async function get(
   const response = await httpRequest(url.origin, {
     path: `${url.pathname}${url.search}`,
     headers,
-    headersTimeoutMs: TIMEOUT_MS,
+    silenceTimeoutMs: TIMEOUT_MS,
   })
   const location = response.headers.location
   if (response.statusCode >= 300 && response.statusCode < 400 && location) {

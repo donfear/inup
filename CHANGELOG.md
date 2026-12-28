@@ -15,6 +15,19 @@ adheres to [Semantic Versioning](https://semver.org/).
 - One registry that can't answer the security-advisory request no longer wipes out the audit for every package. Before, a scoped registry that was down or had no advisory endpoint (common for private registries) made inup report no vulnerabilities at all, even for public packages. Now only that registry's packages go unchecked: one warning names the registry and its packages, and `--json` flags each one with `auditFailed: true` and counts them in `summary.auditFailed`. The picker keeps the badges it has, says "Audit failed for 2 of 40", and asks the failed registry again when you press `s`.
 - `--json` reports `summary.vulnerable` as `null`, not `0`, when none of the outdated packages could be audited, so a failed audit no longer reads as a clean one. The GitHub Action leaves its `vulnerable` output empty then, and the pull request names the packages that were not checked.
 - A registry token with a line break or another character that can't be sent, as a badly pasted secret may have, was printed in full in the warning about the failed audit and in the `--debug` log. The warning now says what is wrong with the token without repeating it.
+- The picker no longer crashes, losing your selection, when the details, help, theme or timings box is open in a terminal narrower than about 60 columns, or gets resized to that.
+- Boxes in the picker fit small windows: long lines wrap or are cut inside the border, and a box that is too tall scrolls. Before, the right border broke, the top of the screen scrolled away, and the end of the theme list couldn't be reached.
+- The picker draws each update at once. Closing the timings box (`!`) could leave a garbled header, boxes had patches in the wrong background color, and the last column of the list could go missing in xterm and Terminal.app.
+- Emoji in descriptions and release notes no longer push the border out or scroll the screen in terminals that show them wider, such as the one in VS Code.
+- In a narrow terminal the picker's status line gives up its key hint before the number of selected packages, failed lookups or the audit result.
+- Text from security advisories can't send escape codes to your terminal, and package text can't switch the direction in which a line is shown.
+- Upgrading a dependency changes only its version in `package.json`. inup used to write the whole file out again, which put `"workspaces": ["packages/*"]` on three lines, moved keys that look like numbers to the front, and turned `1.0` into `1`.
+- A dependency removed from `package.json` while inup runs is reported as skipped. inup used to add it back.
+- Upgrading a pnpm catalog entry changes only that version in `pnpm-workspace.yaml`. inup used to write the whole file out again, so one upgrade could re-indent every line, re-wrap long lists and turn CRLF line endings into LF.
+- Catalogs whose name YAML reads as a number (`catalogs: { 18: … }`, used as `catalog:18`) are upgraded. inup reported success for them but left the file unchanged.
+- A catalog entry removed from `pnpm-workspace.yaml` while inup runs is reported as skipped and no longer counted as upgraded.
+- A registry that stops in the middle of an answer no longer leaves inup loading forever. After 30 seconds without a byte the package is asked for again, and the security audit gives up after 10 seconds without an answer, or 30 when an answer has begun.
+- A registry that asks to be left alone for an hour no longer keeps inup waiting that long. It waits for up to two minutes; when the registry asks for more, the package is reported as failed at once.
 
 ## [1.9.1] - 2026-11-14
 

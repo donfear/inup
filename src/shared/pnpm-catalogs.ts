@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Node } from 'yaml'
 import { debugLog } from './debug-logger'
 import { findUp } from './fs/find-up'
 import { writeFileAtomic } from './fs/write-atomic'
@@ -104,42 +105,90 @@ export class PnpmCatalogs {
   }
 }
 
+/** One catalog entry's new range. */
+export interface CatalogUpdate {
+  catalog: string
+  name: string
+  range: string
+}
+
 /**
  * Write new ranges for catalog entries back into pnpm-workspace.yaml.
  *
- * Edits go through the yaml Document API so comments, key order, and the
- * formatting of untouched nodes survive the round-trip. Entries that no longer
- * exist in the file (edited since the scan) are skipped, never invented. The write
- * is atomic, so a failure part-way can't leave a truncated pnpm-workspace.yaml.
+ * Only the version text is replaced, at the offsets the parser reports: serializing the document
+ * again would re-indent, re-wrap and re-quote the whole file, burying a one-line upgrade in the
+ * diff. Entries that no longer exist in the file (edited since the scan) are never invented:
+ * they are returned, so the caller can't report them as upgraded. The write is atomic, so a
+ * failure part-way can't leave a truncated pnpm-workspace.yaml.
  */
 export function writeCatalogUpdates(
   workspaceFilePath: string,
-  updates: Array<{ catalog: string; name: string; range: string }>
-): void {
+  updates: CatalogUpdate[]
+): CatalogUpdate[] {
   const raw = readFileSync(workspaceFilePath, 'utf8')
-  const doc = loadYaml().parseDocument(raw)
+  const { contents, errors } = loadYaml().parseDocument(raw)
+  // In a broken file the offsets are guesses, and an edit could swallow the lines after it.
+  if (errors.length > 0) throw errors[0]
 
+  const skipped: CatalogUpdate[] = []
+  const edits: Array<{ start: number; end: number; text: string }> = []
   for (const update of updates) {
     // The default catalog may live under `catalog:` or `catalogs.default:`.
-    const candidatePaths =
+    const keyPaths =
       update.catalog === DEFAULT_CATALOG
         ? [
             ['catalog', update.name],
             ['catalogs', DEFAULT_CATALOG, update.name],
           ]
         : [['catalogs', update.catalog, update.name]]
-    const keyPath = candidatePaths.find((path) => doc.hasIn(path))
-    if (!keyPath) {
+    const node = keyPaths.map((path) => findNode(contents, path)).find((found) => found?.range)
+    // `react:` without a version has a node too, of no length.
+    if (!node?.range || node.range[0] === node.range[1]) {
       debugLog.warn(
         'PnpmCatalogs',
         `catalog entry ${update.catalog}:${update.name} no longer exists in ${workspaceFilePath} — skipping`
       )
+      skipped.push(update)
       continue
     }
-    doc.setIn(keyPath, update.range)
+    const [start, end] = node.range
+    edits.push({ start, end, text: rangeText(raw.slice(start, end), update.range) })
   }
 
-  writeFileAtomic(workspaceFilePath, doc.toString())
+  if (edits.length > 0) {
+    // Last first, so an edit never moves the offsets of the ones still to come.
+    edits.sort((a, b) => b.start - a.start)
+    const next = edits.reduce(
+      (text, edit) => text.slice(0, edit.start) + edit.text + text.slice(edit.end),
+      raw
+    )
+    writeFileAtomic(workspaceFilePath, next)
+  }
+  return skipped
+}
+
+/**
+ * The value node at a key path. Keys are compared as strings because that is how `load` (and
+ * pnpm) read them: the catalog in `catalogs: { 18: … }` is the number 18 in the document.
+ */
+function findNode(root: unknown, path: string[]): Node | undefined {
+  const { isMap, isScalar } = loadYaml()
+  let node = root
+  for (const key of path) {
+    if (!isMap(node)) return undefined
+    node = node.items.find((pair) => isScalar(pair.key) && String(pair.key.value) === key)?.value
+  }
+  return (node as Node | null | undefined) ?? undefined
+}
+
+/** `range` written the way `original` (the source text it replaces) was: same quotes, if any. */
+function rangeText(original: string, range: string): string {
+  if (original.startsWith("'")) return `'${range}'`
+  if (original.startsWith('"')) return `"${range}"`
+  // A block scalar's text includes the line break that ends it.
+  const lineBreak = /\r?\n$/.exec(original)?.[0] ?? ''
+  // Unquoted, `>=1.0.0` would open a block scalar instead of being a string.
+  return (/^[\^~=\d]/.test(range) ? range : `"${range}"`) + lineBreak
 }
 
 /** Nearest pnpm-workspace.yaml at or above `startDir`, or null. */

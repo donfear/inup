@@ -378,12 +378,12 @@ describe('buildReleaseNotesSections', () => {
     expect(text).toContain('Loading release notes for v2.0.0...')
   })
 
-  it('prompts to load when the version has not been fetched yet', () => {
+  it('says the same in the moment before the fetch starts, which it does by itself', () => {
     const state = makeSelectionState({ releaseNotesVersions: ['2.0.0'] })
 
     const text = plain(buildReleaseNotesSections(state, MODAL_WIDTH))
 
-    expect(text).toContain('Press ←/→ to load release notes for v2.0.0')
+    expect(text).toContain('Loading release notes for v2.0.0...')
   })
 
   it('reports when a fetched version has no notes', () => {

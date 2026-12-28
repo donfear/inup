@@ -19,6 +19,7 @@ import type {
 } from '../../../../src/shared/types'
 import { makeSelectionState } from '../../../fixtures/selection-state-factory'
 import { type FakeStdin, installFakeStdin } from '../../../helpers/fake-stdin'
+import { screenOf } from '../../../helpers/screen'
 import { captureStdout, type TerminalCapture } from '../../../helpers/terminal-capture'
 
 // The session reads and persists view filters and themes through the
@@ -907,6 +908,113 @@ describe('progressive rendering', () => {
 
     fake.stdin.emit('keypress', ' ', { name: 'space' })
     fake.stdin.emit('keypress', '', { name: 'return' })
+    await promise
+  })
+
+  it('sends each frame as one write the terminal shows at once', async () => {
+    const { promise } = startSession([makeSelectionState({ name: 'a' })])
+    const [, , first, ...rest] = stdout.writes // after claiming and clearing the screen
+    expect(rest).toEqual([])
+    const frame = (text: string) =>
+      text.startsWith('\x1b[?2026h\x1b[?7l') && text.endsWith('\x1b[?7h\x1b[?2026l')
+    expect(frame(first)).toBe(true)
+
+    for (const name of ['i', 'i', '!', '!', '?', '?', 't', 'escape', 'right']) {
+      stdout.clear()
+      fake.stdin.emit('keypress', name, { name })
+      await vi.waitFor(() => expect(stdout.writes.length).toBeGreaterThan(0))
+      expect(stdout.writes.filter((text) => !frame(text))).toEqual([])
+    }
+
+    // Nothing changed, nothing sent.
+    stdout.clear()
+    process.emit('SIGWINCH')
+    fake.stdin.emit('keypress', '', { name: 'home' })
+    expect(stdout.writes.length).toBeLessThanOrEqual(1)
+
+    fake.stdin.emit('keypress', '', { name: 'return' })
+    await promise
+  })
+
+  it('shows after every key exactly what a full redraw would show', async () => {
+    const [columns, rows] = [90, 24]
+    stdout.restore()
+    stdout = captureStdout({ columns, rows, isTTY: true })
+    const states = Array.from({ length: 30 }, (_, i) => makeSelectionState({ name: `pkg-${i}` }))
+    const { promise } = startSession(states)
+    let sent = stdout.output()
+    const arrows = ['down', 'down', 'up']
+    const keys = [
+      ...['down', 'right', 'i', ...arrows, 'tab', 'i'],
+      ...['!', ...arrows, '!', '?', ...arrows, '?', 't', ...arrows, 'escape', 'pagedown', 'end'],
+    ]
+    for (const name of keys) {
+      stdout.clear()
+      fake.stdin.emit('keypress', name, { name })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const shown = await screenOf(sent + stdout.output(), columns, rows)
+
+      stdout.clear()
+      process.emit('SIGWINCH')
+      // On a blank screen: a full redraw relies on nothing that was there before.
+      sent = stdout.output()
+      expect(shown, `after ${name}`).toEqual(await screenOf(sent, columns, rows))
+      expect(shown.scrolledLines, `after ${name}`).toBe(0)
+    }
+    fake.stdin.emit('keypress', '', { name: 'return' })
+    await promise
+  })
+
+  it('does not let a line that turns out wider than measured disturb the others', async () => {
+    const [columns, rows] = [60, 20]
+    stdout.restore()
+    stdout = captureStdout({ columns, rows, isTTY: true })
+    const description = '👩‍👩‍👧‍👦 '.repeat(40)
+    const { promise } = startSession([makeSelectionState({ name: 'emoji', description })])
+    fake.stdin.emit('keypress', 'i', { name: 'i' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const { text, scrolledLines } = await screenOf(stdout.output(), columns, rows)
+    expect(scrolledLines).toBe(0)
+    expect(text[0]).toBe('  inup')
+    expect(text.filter((line) => line.startsWith('│') !== line.endsWith('│'))).toEqual([])
+    fake.stdin.emit('keypress', 'i', { name: 'i' })
+    fake.stdin.emit('keypress', 'q', { name: 'q' })
+    await promise
+  })
+
+  it.each([
+    [40, 12],
+    [20, 8],
+    [4, 3],
+    [1, 1],
+  ])('draws every view inside a %ix%i terminal', async (columns, rows) => {
+    stdout.restore()
+    stdout = captureStdout({ columns, rows, isTTY: true })
+    const states = Array.from({ length: 30 }, (_, i) => makeSelectionState({ name: `pkg-${i}` }))
+    const { promise } = startSession(states)
+    let sent = stdout.output()
+    for (const name of [
+      'end',
+      'i',
+      'down',
+      'i',
+      '!',
+      'down',
+      '!',
+      '?',
+      'down',
+      '?',
+      't',
+      'escape',
+    ]) {
+      stdout.clear()
+      fake.stdin.emit('keypress', name, { name })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      sent += stdout.output()
+      expect((await screenOf(sent, columns, rows)).scrolledLines, `after ${name}`).toBe(0)
+    }
+    if (rows >= 8) expect((await screenOf(sent, columns, rows)).text.join('\n')).toContain('pkg-29')
+    fake.stdin.emit('keypress', 'q', { name: 'q' })
     await promise
   })
 
