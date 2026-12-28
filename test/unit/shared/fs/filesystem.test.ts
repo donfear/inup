@@ -65,13 +65,27 @@ describe('filesystem utils', () => {
       const path = join(testDir, 'package.json')
       writeFileSync(path, 'invalid json{')
 
-      expect(() => readPackageJson(path)).toThrow('Failed to read package.json')
+      expect(() => readPackageJson(path)).toThrow(`${path} could not be read: Unexpected token`)
+    })
+
+    it.each(['null', '[]', '"text"'])('should throw error for %s, which is no manifest', (text) => {
+      const path = join(testDir, 'package.json')
+      writeFileSync(path, text)
+
+      expect(() => readPackageJson(path)).toThrow(`${path} could not be read: expected a JSON obj`)
+    })
+
+    it('should quote a broken file on one line, and without its escape codes', () => {
+      const path = join(testDir, 'package.json')
+      writeFileSync(path, '{\n  "a": \u001b[2Joops\n}')
+
+      expect(() => readPackageJson(path)).toThrow(/^[ -~]+$/)
     })
 
     it('should throw error for non-existent file', () => {
       const path = join(testDir, 'non-existent.json')
 
-      expect(() => readPackageJson(path)).toThrow('Failed to read package.json')
+      expect(() => readPackageJson(path)).toThrow(`${path} could not be read: ENOENT`)
     })
   })
 

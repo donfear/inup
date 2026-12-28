@@ -1,3 +1,5 @@
+import { chmodSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type CliProject, createCliProject, type RegistryPackage } from '../helpers/cli-project'
 
@@ -58,6 +60,43 @@ describe('a scripted run of the built CLI', () => {
         const report = JSON.parse(stdout)
         expect(report.ignored).toEqual(['patched'])
         expect(report.outdated.map(({ name }: { name: string }) => name)).toEqual(['host', 'major'])
+      },
+      SLOW
+    )
+  })
+
+  describe('with a package.json that can’t be read', () => {
+    it.each([
+      ['a comma too many', '{\n  "name": "root",\n}\n', /JSON at position \d+/],
+      ['nothing in it', '', /Unexpected end of JSON input/],
+      ['null', 'null\n', /expected a JSON object/],
+      ['a list', '[]\n', /expected a JSON object/],
+    ])(
+      'stops with one line that names the one inup was started for: %s',
+      async (_, content, reason) => {
+        project.reset({ 'package.json': content })
+        for (const flag of ['--check', '--json', '--apply']) {
+          const { stdout, stderr, exitCode } = await project.inup([flag])
+          expect(exitCode).toBe(2)
+          expect(stdout).toBe('')
+          const [line, ...more] = stderr.trimEnd().split('\n')
+          expect(line).toMatch(/^Error: .*package\.json could not be read: /)
+          expect(line).toContain(join('project', 'package.json'))
+          expect(line).toMatch(reason)
+          expect(more).toEqual([])
+        }
+      },
+      SLOW
+    )
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'says so when it has no permission',
+      async () => {
+        start({})
+        chmodSync(join(project.root, 'package.json'), 0o000)
+        const { stderr, exitCode } = await project.inup(['--check'])
+        expect(exitCode).toBe(2)
+        expect(stderr).toMatch(/^Error: .*package\.json could not be read: EACCES.*\n$/)
       },
       SLOW
     )

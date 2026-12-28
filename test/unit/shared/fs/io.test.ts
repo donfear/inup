@@ -132,7 +132,7 @@ describe('reading a package.json with a UTF-8 byte order mark', () => {
   it('still rejects a manifest that is malformed after the mark', () => {
     const path = join(tempDir, 'package.json')
     writeFileSync(path, '\uFEFF{malformed')
-    expect(() => readPackageJson(path)).toThrow('Failed to read package.json')
+    expect(() => readPackageJson(path)).toThrow(`${path} could not be read: `)
   })
 })
 

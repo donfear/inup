@@ -1,4 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installFakeStdin } from '../helpers/fake-stdin'
+import { captureStdout } from '../helpers/terminal-capture'
 
 /**
  * Exit codes set outside `runCli`: commander's own usage errors and the process-level
@@ -86,6 +92,38 @@ describe('CLI exit codes', () => {
     expect(() => handlerFor(event)(error)).toThrow('process.exit(2)')
     expect(errorSpy).toHaveBeenCalled()
   })
+
+  it.each([
+    ['the picker', []],
+    ['a scripted run', ['--json']],
+  ])(
+    'names the package.json that stops %s, without a stack trace',
+    async (_, args) => {
+      const dir = mkdtempSync(join(tmpdir(), 'inup-broken-root-'))
+      writeFileSync(join(dir, 'package.json'), '{ "name": "root", }')
+      writeFileSync(join(dir, 'package-lock.json'), '{}')
+      vi.stubEnv('CI', '')
+      const stdin = installFakeStdin()
+      const stdout = captureStdout({ columns: 80, rows: 24, isTTY: true })
+      try {
+        await expect(program.parseAsync([...args, '--dir', dir], { from: 'user' })).rejects.toThrow(
+          'process.exit(2)'
+        )
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+        const [message, ...more] = errorSpy.mock.calls[0]
+        expect(stripVTControlCharacters(String(message))).toMatch(/^Error: [^\n]+$/)
+        expect(message).toContain(`${join(dir, 'package.json')} could not be read: `)
+        expect(more).toEqual([])
+        expect(stdout.output()).toBe('')
+      } finally {
+        stdout.restore()
+        stdin.restore()
+        vi.unstubAllEnvs()
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+    30_000
+  )
 
   it.each([
     ['SIGINT', 130],
