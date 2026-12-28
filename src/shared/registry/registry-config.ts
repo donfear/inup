@@ -5,6 +5,7 @@ import type { PackageManager } from '../types'
 import { readNpmConfig } from './npm-config'
 import {
   basicAuth,
+  ENVIRONMENT,
   type NpmConfigSources,
   type NpmrcOrder,
   type NpmrcSource,
@@ -263,14 +264,23 @@ function credentialsFor(registry: URL, orders: NpmrcOrder[]): NpmrcOverride {
     }
   }
 
-  // An unscoped `_auth` belongs to the default registry as the file that has it knows it, not to
-  // one that a more specific file chose. registry-auth-token would offer it to every registry it has
-  // nothing better for, which hands the credential to whoever runs them.
+  // An unscoped `_auth` belongs to the default registry as the file that has it knows it: the one
+  // that it names itself, or a weaker file of the same user. The `_auth` of the user never goes to a
+  // registry that only the project or a variable names. registry-auth-token would offer it to every
+  // registry it has nothing better for, which hands the credential to whoever runs them.
   const sources = orders[0].groups.flat()
-  const owner = sources.findIndex((source) => source.settings.has('_auth'))
-  if (owner >= 0) {
-    const auth = sources[owner].settings.get('_auth')
-    const ownRegistry = registryIn([sources.slice(owner)], undefined)
+  const place = sources.findIndex((source) => source.settings.has('_auth'))
+  if (place >= 0) {
+    const { name, owner, settings } = sources[place]
+    const auth = settings.get('_auth')
+    const known = sources
+      .slice(place)
+      .filter(
+        (source) =>
+          source.name === name ||
+          (owner === 'project' ? source.name !== ENVIRONMENT : source.owner === 'user')
+      )
+    const ownRegistry = registryIn([known], undefined)
     if (auth && !auth.missing && ownRegistry.url?.href === registry.href) npmrc._auth = auth.value
   }
   return npmrc

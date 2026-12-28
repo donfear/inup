@@ -13,6 +13,7 @@ import {
   homeFolders,
   type NpmrcSource,
   nodePrefix,
+  once,
   readSource,
 } from './npmrc'
 
@@ -158,15 +159,23 @@ export function readYarn1Config(dir: string): Yarn1Sources {
   const [own, ...above] = foldersFrom(dir).map((folder) => join(folder, '.yarnrc'))
   const users = homeFolders().map((home) => join(home, '.yarnrc'))
   const machine = join(process.env.PREFIX || nodePrefix(), 'etc', 'yarnrc')
-  const files = [...new Set([own, ...users, machine, ...above])].map(readYarnrc)
+  const read = once(
+    (file): NpmrcSource => ({
+      ...readYarnrc(file),
+      owner: file === machine || users.includes(file) ? 'user' : 'project',
+    })
+  )
+  const inOrder = (files: string[]) => [...new Set(files)].map(read)
 
   const naming = (name: string, value?: string): NpmrcSource => ({
     name,
     settings: new Map(value ? [['registry', { value }]] : []),
   })
   return {
-    flags: files.map(({ name, settings }) => naming(name, settings.get('--registry')?.value)),
+    flags: inOrder([own, ...users, machine, ...above]).map(({ name, settings }) =>
+      naming(name, settings.get('--registry')?.value)
+    ),
     variable: naming(ENVIRONMENT, environmentSettings('yarn_').registry),
-    files,
+    files: inOrder([own, ...users, machine, ...above]),
   }
 }

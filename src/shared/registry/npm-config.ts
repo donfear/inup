@@ -79,9 +79,12 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
   }
 
   const root = (packageManager === 'pnpm' ? pnpm?.lists && pnpm.root : listing.root) || dir
-  const npmrcIn = once((place) => readNpmrc(join(place, '.npmrc')))
+  const npmrc = once(readNpmrc)
+  const npmrcIn = once(
+    (place): NpmrcSource => ({ ...npmrc(join(place, '.npmrc')), owner: 'project' })
+  )
   const own = npmrcIn(dir)
-  const machine = readMachineFiles(env, npmrcIn(root), dir, packageManager)
+  const machine = readMachineFiles(npmrc, env, npmrcIn(root), dir, packageManager)
 
   const ways: Record<PackageManager, () => Way[]> = {
     npm: () => [{ since: '0.0.0', groups: (top) => [[env, npmrcIn(top), ...machine]] }],

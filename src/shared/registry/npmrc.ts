@@ -23,6 +23,11 @@ export interface NpmrcSource {
   /** By their names in an `.npmrc`, whatever the file calls them. */
   settings: Map<string, ExpandedText>
   credentials?: Credential[]
+  /**
+   * Who wrote it: the user (or whoever set up the machine), or the project. It is open where the
+   * project says which file is the one of the user.
+   */
+  owner?: 'user' | 'project'
   /** Scopes that don't use the default registry of these files, even if none is named for them. */
   scopes?: Set<string>
   /** Why it can't be read. Nobody knows then what it says. */
@@ -191,41 +196,53 @@ function readBuiltinNpmrc(besideNode: string): NpmrcSource {
   return readNpmrc(onPath && existsSync(onPath) ? onPath : join(besideNode, 'npm', 'npmrc'))
 }
 
+/** Where a file or a folder is, and whether it is the user who says so. */
+type Place = { path: string } & Pick<NpmrcSource, 'owner'>
+
 /**
  * The files of the user and of the machine: `~/.npmrc`, `<prefix>/etc/npmrc` and the npmrc that
  * comes with npm. Any of these may move the ones after it, and in npm the project may, too.
  */
 export function readMachineFiles(
+  read: (file: string) => NpmrcSource,
   env: NpmrcSource,
   project: NpmrcSource,
   dir: string,
   packageManager: PackageManager
 ): NpmrcSource[] {
   const home = process.env.HOME || homedir()
-  const pathIn = (key: string, sources: NpmrcSource[]) => {
+  const placeIn = (key: string, sources: NpmrcSource[]): Place | undefined => {
     const source = sources.find((candidate) => candidate.settings.get(key)?.value)
     const path = source?.settings.get(key)?.value
     if (!path) return undefined
-    if (/^~[/\\]/.test(path)) return join(home, path.slice(2))
+    const owner = source === env || source?.owner === 'user' ? 'user' : undefined
+    if (/^~[/\\]/.test(path)) return { path: join(home, path.slice(2)), owner }
     // A variable means the folder where inup was started, a file the project it is read for.
-    return resolve(source === env ? process.cwd() : dir, path)
+    return { path: resolve(source === env ? process.cwd() : dir, path), owner }
   }
+  const readPlace = ({ path, owner }: Place): NpmrcSource => ({ ...read(path), owner })
 
-  const builtin = readBuiltinNpmrc(join(nodePrefix(), isWindows() ? '' : 'lib', 'node_modules'))
+  const besideNode = join(nodePrefix(), isWindows() ? '' : 'lib', 'node_modules')
+  const builtin: NpmrcSource = { ...readBuiltinNpmrc(besideNode), owner: 'user' }
 
   // Only npm lets a project name these files, too: the user's one before the user can, the global one
   // after that.
   const own = packageManager === 'npm' ? [project] : []
-  const user = readNpmrc(pathIn('userconfig', [env, ...own, builtin]) ?? join(home, '.npmrc'))
+  const user = readPlace(
+    placeIn('userconfig', [env, ...own, builtin]) ?? { path: join(home, '.npmrc'), owner: 'user' }
+  )
 
   const chosen = [env, user, builtin]
   // `pnpm run` of pnpm 10 passes on a file of its own as the global one, and npm's under this name.
   const named =
-    pathIn('npm-globalconfig', [env]) ?? pathIn('globalconfig', [env, user, ...own, builtin])
-  const fallback = process.env.PREFIX || nodePrefix()
-  const prefixes = [pathIn('prefix', chosen) ?? fallback]
+    placeIn('npm-globalconfig', [env]) ?? placeIn('globalconfig', [env, user, ...own, builtin])
+  const fallback: Place = { path: process.env.PREFIX || nodePrefix(), owner: 'user' }
+  const prefixes = [placeIn('prefix', chosen) ?? fallback]
   // Some versions of pnpm and Yarn 1 look only there, whatever the prefix of npm is.
   if (packageManager !== 'npm') prefixes.push(fallback)
-  const globals = named ? [named] : prefixes.map((prefix) => join(prefix, 'etc', 'npmrc'))
-  return [user, ...[...new Set(globals)].map(readNpmrc), builtin]
+  const globals = named
+    ? [named]
+    : prefixes.map(({ path, owner }) => ({ path: join(path, 'etc', 'npmrc'), owner }))
+  const byPath = new Map(globals.map((place) => [place.path, place]))
+  return [user, ...[...byPath.values()].map(readPlace), builtin]
 }

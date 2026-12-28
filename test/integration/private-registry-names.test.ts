@@ -270,6 +270,29 @@ describe('credentials', () => {
       others: 'Bearer s3cret-2',
     },
     {
+      name: 'Bun: so does NPM_CONFIG_TOKEN',
+      files: bun(`registry = "${THEIRS}"\nscopes.acme = "${OURS}"`),
+      env: { NPM_CONFIG_TOKEN: 's3cret-2' },
+      others: 'Bearer s3cret-2',
+    },
+    {
+      name: 'pnpm: a token in a variable that names its address',
+      files: {
+        packageManager: 'pnpm@12.31.0',
+        'app/.npmrc': `registry=${THEIRS}\n@acme:registry=${OURS}`,
+      },
+      env: { 'npm_config_//npm.company.example/ours/:_authToken': 's3cret-1' },
+      scope: 'Bearer s3cret-1',
+    },
+    {
+      name: 'Yarn 1: a login in the address, with a sign that an address cannot have',
+      files: {
+        packageManager: 'yarn@1.22.22',
+        'app/.yarnrc': `registry "${THEIRS.replace('//', '//user:s3cret%40@')}"\n"@acme:registry" "${OURS}"\n`,
+      },
+      others: `Basic ${Buffer.from('user:s3cret@').toString('base64')}`,
+    },
+    {
       name: 'npm: a login in the address of a registry',
       files: {
         'app/.npmrc': `registry=${THEIRS}\n@acme:registry=${OURS.replace('//', '//user:s3cret@')}`,
@@ -284,6 +307,152 @@ describe('credentials', () => {
       'npm.company.example/theirs': [others],
     })
     expect([...stdout, ...stderr].join('\n')).not.toMatch(SECRETS)
+  })
+
+  describe('an _auth without an address', () => {
+    const AUTH = `_auth=${LOGIN.slice('Basic '.length)}\n`
+
+    it.each<{ name: string; packageManager: string; files: Row['files']; env?: Row['env'] }>([
+      {
+        name: 'a bunfig.toml, with Bun before 1.4',
+        packageManager: 'bun@1.3.14',
+        files: { 'app/bunfig.toml': `[install]\nregistry = "${THEIRS}"\n` },
+      },
+      {
+        name: 'a .yarnrc',
+        packageManager: 'yarn@1.22.22',
+        files: { 'app/.yarnrc': `registry "${THEIRS}"\n` },
+      },
+      {
+        name: 'the .npmrc of a folder above, with Yarn 1',
+        packageManager: 'yarn@1.22.22',
+        files: { '.npmrc': `registry=${THEIRS}` },
+      },
+      {
+        name: 'npm_config_registry, with pnpm 11 and newer',
+        packageManager: 'pnpm@12.31.0',
+        files: {},
+        env: { npm_config_registry: THEIRS },
+      },
+      {
+        name: 'a file that the project names as the global npmrc',
+        packageManager: 'npm@12.2.3',
+        files: { 'app/.npmrc': 'globalconfig=./rc', 'app/rc': `registry=${THEIRS}` },
+      },
+    ])('of the user does not go to a registry from $name', async (row) => {
+      const { packageManager, files, env } = row
+      await run({
+        files: { 'app/package.json': { ...APP, packageManager }, 'home/.npmrc': AUTH, ...files },
+        env,
+      })
+
+      expect(credentials()).toEqual({ 'npm.company.example/theirs': [undefined] })
+      expect([...stdout, ...stderr].join('\n')).not.toMatch(SECRETS)
+    })
+
+    it.each<{ name: string; files: Row['files'] }>([
+      { name: 'the project', files: { 'app/.npmrc': `registry=${THEIRS}` } },
+      {
+        name: 'a file that the project names as the one of the user',
+        files: { 'app/.npmrc': 'userconfig=./rc', 'app/rc': `registry=${THEIRS}` },
+      },
+      {
+        name: 'a global npmrc whose folder such a file names',
+        files: {
+          'app/.npmrc': 'userconfig=./rc',
+          'app/rc': 'prefix=./machine',
+          'app/machine/etc/npmrc': `registry=${THEIRS}`,
+        },
+      },
+    ])('in a variable does not go to a registry from $name', async ({ files }) => {
+      await run({
+        files: { 'app/package.json': APP, ...files },
+        env: { npm_config__auth: LOGIN.slice('Basic '.length) },
+      })
+
+      expect(credentials()).toEqual({ 'npm.company.example/theirs': [undefined] })
+    })
+
+    it.each<{ name: string; packageManager: string; files: Row['files']; env?: Row['env'] }>([
+      {
+        name: 'the .yarnrc of the same user',
+        packageManager: 'yarn@1.22.22',
+        files: { 'home/.npmrc': AUTH, 'home/.yarnrc': `registry "${OURS}"\n` },
+      },
+      {
+        name: 'the global npmrc',
+        packageManager: 'npm@12.2.3',
+        files: {
+          'home/.npmrc': `${AUTH}globalconfig=~/global`,
+          'home/global': `registry=${OURS}`,
+        },
+      },
+      {
+        name: 'the .npmrc of the user, for one in a variable',
+        packageManager: 'pnpm@10.34.10',
+        files: { 'home/.npmrc': `registry=${OURS}` },
+        env: { npm_config__auth: LOGIN.slice('Basic '.length) },
+      },
+      {
+        name: 'another file of the project, for the one of a project',
+        packageManager: 'yarn@1.22.22',
+        files: { 'app/.npmrc': AUTH, 'app/.yarnrc': `registry "${OURS}"\n` },
+      },
+      {
+        name: 'the .npmrc of the user, for the one of a project',
+        packageManager: 'npm@12.2.3',
+        files: { 'app/.npmrc': AUTH, 'home/.npmrc': `registry=${OURS}` },
+      },
+    ])('goes to the registry from $name', async ({ packageManager, files, env }) => {
+      await run({ files: { 'app/package.json': { ...APP, packageManager }, ...files }, env })
+
+      expect(credentials()).toEqual({ 'npm.company.example/ours': [LOGIN] })
+    })
+  })
+
+  it('a token of Yarn that stands alone goes to the public registry, which is the default', async () => {
+    await run({
+      files: {
+        'app/package.json': { ...APP, packageManager: 'yarn@4.19.0' },
+        'app/.yarnrc.yml': 'npmAuthToken: s3cret',
+      },
+    })
+
+    const sent = registries.requests.map(({ host, headers }) => [host, headers.authorization])
+    expect(new Set(sent.map(String))).toEqual(new Set(['registry.npmjs.org,Bearer s3cret']))
+  })
+
+  /** Who gets which credentials when one registry serves the scope and the rest. */
+  const byPackage = () =>
+    Object.fromEntries(
+      registries.requests
+        .filter(({ method }) => method === 'GET')
+        .map(({ path, headers }) => [path.split('/').at(-1), headers.authorization])
+    )
+
+  it('a token for a scope comes before a general one that is nearer', async () => {
+    await run({
+      files: {
+        'app/package.json': { ...APP, packageManager: 'yarn@4.19.0' },
+        'app/.yarnrc.yml': JSON.stringify({ npmRegistryServer: OURS, npmAuthToken: 's3cret-2' }),
+        'home/.yarnrc.yml': JSON.stringify({
+          npmScopes: { acme: { npmRegistryServer: OURS, npmAuthToken: 's3cret-1' } },
+        }),
+      },
+    })
+
+    expect(byPackage()).toEqual({ secret: 'Bearer s3cret-1', tools: 'Bearer s3cret-2' })
+  })
+
+  it('a token of Bun for a scope without an address goes to the default registry of its file', async () => {
+    await run({
+      files: {
+        'app/package.json': { ...APP, packageManager: 'bun@1.5.0' },
+        'app/bunfig.toml': `[install]\nregistry = "${OURS}"\nscopes.acme = { token = "s3cret-1" }\n`,
+      },
+    })
+
+    expect(byPackage()).toEqual({ secret: 'Bearer s3cret-1', tools: undefined })
   })
 
   it('two tokens for one registry are not mixed, not in the security audit either', async () => {
