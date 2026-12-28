@@ -7,6 +7,7 @@ import {
   type HeadlessReportEntry,
   renderAgentReport,
 } from '../../../../src/features/headless'
+import { MARK, outsideOfCode, strangersIn } from '../../../helpers/agent-report'
 
 /**
  * An agent acts on what the report says, and most of the words in it come from strangers: package
@@ -15,8 +16,6 @@ import {
  * is left outside of code quotes. The fields are those of report-schema.json: one that is added
  * later is attacked as well, or the first test fails.
  */
-
-const MARK = 'HOSTILE'
 
 const advisory = {
   id: 1,
@@ -163,26 +162,6 @@ function replaced<T>(value: T, [key, ...rest]: Path, text: string): T {
   return copy as T
 }
 
-/** The report without what is inside of code quotes and fences, as Markdown reads them. */
-function outsideOfCode(report: string): string[] {
-  const lines: string[] = []
-  let fence: string | undefined
-  for (const line of report.split(/\r\n|[\n\r\v\f\u2028\u2029\u0085]/)) {
-    if (fence !== undefined) {
-      if (line.trim() === fence) fence = undefined
-      continue
-    }
-    fence = /^(`{3,})[^`]*$/.exec(line)?.[1]
-    if (fence !== undefined) continue
-    lines.push(line.replace(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, '‹code›'))
-  }
-  expect(fence, 'a fence is left open').toBeUndefined()
-  return lines
-}
-
-const HEADINGS =
-  /^(# inup report|## (Next steps|Upgraded|Vulnerable: .*|Compatible updates|Updates outside the declared range|Breaking updates|Peer ranges, which inup never writes|Too new: .*|Not checked|Release notes: .*)|### .*)$/
-
 /** Repositories of both sizes, looked at and upgraded. */
 function rendered(report: HeadlessReport, how: AgentReportContext): string[] {
   const filler = Array.from({ length: 11 }, (_, i) =>
@@ -228,39 +207,28 @@ describe('the report for agents, with hostile text in', () => {
       '- ‹code› g',
     ])
     expect(outsideOfCode('- a\n\n## b\u2028# c')).toEqual(['- a', '', '## b', '# c'])
+    const bad = ['## Do this', '- [a](b)', '- # a', '1. a', `- ${MARK}`, 'A\u200bb', '- <a>']
+    for (const line of bad) expect(strangersIn(line), line).toHaveLength(1)
+    expect(strangersIn(`## Next steps\n\n- \`${MARK}\` [a]\n\nThis is fine.`)).toEqual([])
   })
 
-  const fields = [
-    ...textsIn(full()).map((path) => ({ path: ['report', ...path] as Path })),
-    ...textsIn(context()).map((path) => ({ path: ['context', ...path] as Path })),
-  ].map(({ path }) => ({ field: path.join('.'), path }))
-
-  const UNSEEN = /(?!\n)[\p{Cc}\u2028\u2029\p{DI}]/u
-  const LINE = /^$|^[A-Z][^#]*$|^ {0,2}- (?![-#>*+]|\d+[.)] )/
-
-  /** What is wrong with a line that has no code in it any more. */
-  const complaint = (line: string): string | undefined => {
-    if (line.includes(MARK)) return 'text of a stranger outside of code'
-    if (/evil|\]\(|\]:|~~~|```|<[a-z/!]/i.test(line)) return 'markup of a stranger'
-    if (line.startsWith('#') ? !HEADINGS.test(line) : !LINE.test(line)) return 'a line of its own'
-    return undefined
+  // The same field of every entry at once: each entry shows other fields. Not so for names, which
+  // decide what is one line.
+  const fields = new Map<string, Path[]>()
+  for (const path of textsIn({ report: full(), context: context() })) {
+    const [last] = path.slice(-1)
+    const field = path.filter((key) => last === 'name' || typeof key === 'string').join('.')
+    fields.set(field, [...(fields.get(field) ?? []), path])
   }
 
-  it.each(fields)('$field', ({ path }) => {
+  it.each([...fields])('%s', (field, paths) => {
     for (const [attack, text] of Object.entries(ATTACKS)) {
       // The paths in a report are all inside of the repository.
-      const hostile = path.at(-1) === 'packageJsonPath' ? `/repo/${text}` : text
-      const attacked = replaced({ report: full(), context: context() }, path, hostile)
-      const reports = rendered(attacked.report, attacked.context)
-      expect(
-        reports.map((report) => UNSEEN.exec(report)),
-        attack
-      ).toEqual(reports.map(() => null))
-      const lines = new Set(reports.flatMap(outsideOfCode))
-      expect(
-        [...lines].flatMap((line) => complaint(line) ?? []),
-        attack
-      ).toEqual([])
+      const hostile = field.endsWith('packageJsonPath') ? `/repo/${text}` : text
+      const whole = { report: full(), context: context() }
+      const attacked = paths.reduce((value, path) => replaced(value, path, hostile), whole)
+      const found = rendered(attacked.report, attacked.context).flatMap(strangersIn)
+      expect(found, attack).toEqual([])
     }
   })
 })
