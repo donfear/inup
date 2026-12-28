@@ -4,7 +4,7 @@ import semver from 'semver'
 import { debugLog } from './debug-logger'
 import { findUp } from './fs/find-up'
 import { stripBom } from './fs/io'
-import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
+import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 
 /** package name → the version selectors its patches are pinned to (`16.3.5`, `^2.0.0`). */
 type PatchSelectors = Map<string, string[]>
@@ -86,8 +86,7 @@ function loadPatchSelectors(rootDir: string): PatchSelectors {
   if (existsSync(workspaceFile)) {
     collect(
       workspaceFile,
-      (raw) =>
-        (loadYaml().parse(raw) as { patchedDependencies?: unknown } | null)?.patchedDependencies
+      (raw) => (parseYaml(raw) as { patchedDependencies?: unknown } | null)?.patchedDependencies
     )
   }
   const manifestPath = join(rootDir, 'package.json')

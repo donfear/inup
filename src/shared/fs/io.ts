@@ -55,6 +55,12 @@ export function readOptionalFile<T>(
   }
 }
 
+/** A value from a config file where a table of settings belongs: anything else holds none. */
+export function asTable(value: unknown): Record<string, unknown> {
+  const isTable = typeof value === 'object' && value !== null && !Array.isArray(value)
+  return isTable ? (value as Record<string, unknown>) : {}
+}
+
 export function readPackageJson(path: string): PackageJson {
   try {
     const content = readFileSync(path, 'utf-8')

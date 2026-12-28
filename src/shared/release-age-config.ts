@@ -4,9 +4,12 @@ import { join } from 'node:path'
 import chalk from 'chalk'
 import semver from 'semver'
 import { isValidMinimumReleaseAge } from './config'
+import { expandVariables } from './expand-variables'
 import { findUp } from './fs/find-up'
+import { asTable } from './fs/io'
 import { PackageManagerDetector } from './package-manager'
-import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
+import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
+import { parseToml } from './toml'
 import type { InstallReleaseAge, PackageManager } from './types'
 import { findListingRoot, findPnpmWorkspace } from './workspace'
 
@@ -74,10 +77,11 @@ const READERS: Record<PackageManager, Reader> = {
     excludeKey: 'minimumReleaseAgeExclude',
     file: PNPM_WORKSPACE_FILE,
     parse: (content) => {
-      const { minimumReleaseAge: age, minimumReleaseAgeExclude } = parseYaml(content)
+      const { minimumReleaseAge: age, minimumReleaseAgeExclude } = asTable(parseYaml(content))
       return { age, exclude: strings(minimumReleaseAgeExclude) }
     },
-    toMinutes: (age) => (typeof age === 'number' ? age : numeric(expandEnv(age))),
+    toMinutes: (age) =>
+      typeof age === 'number' ? age : numeric(expandVariables(String(age)).value),
     expected: 'a number of minutes',
     takesVersions: true,
     nearestFileOnly: true,
@@ -88,17 +92,17 @@ const READERS: Record<PackageManager, Reader> = {
     file: '.yarnrc.yml',
     homeFile: '.yarnrc.yml',
     parse: (content) => {
-      const { npmMinimalAgeGate: age, npmPreapprovedPackages: list } = parseYaml(content)
+      const { npmMinimalAgeGate: age, npmPreapprovedPackages: list } = asTable(parseYaml(content))
       return {
         age,
-        exclude: strings(typeof list === 'string' ? [list] : list)?.map((entry) =>
-          expandEnv(entry)
+        exclude: strings(typeof list === 'string' ? [list] : list)?.map(
+          (entry) => expandVariables(entry).value
         ),
       }
     },
     // A bare number is minutes; otherwise "3d", "12h", …
     toMinutes: (age) => {
-      const match = /^(\d*\.?\d+)(ms|s|m|h|d|w)?$/.exec(expandEnv(age))
+      const match = /^(\d*\.?\d+)(ms|s|m|h|d|w)?$/.exec(expandVariables(String(age)).value)
       return match ? Number(match[1]) * YARN_UNITS[match[2] ?? 'm'] : Number.NaN
     },
     expected: 'minutes or a duration such as 3d',
@@ -112,7 +116,7 @@ const READERS: Record<PackageManager, Reader> = {
     file: '.npmrc',
     homeFile: '.npmrc',
     parse: parseNpmrc,
-    toMinutes: (age) => numeric(expandEnv(age, false)) * DAY,
+    toMinutes: (age) => numeric(expandVariables(String(age), false).value) * DAY,
     expected: 'a number of days',
     // `react@19.0.1` matches nothing in npm, not even react.
     exempts: (entry) => entry.lastIndexOf('@') <= 0 && staysInScope(entry),
@@ -277,31 +281,11 @@ function numeric(text: string): number {
 }
 
 /**
- * `${AGE}`, and with `fallbacks` (pnpm, Yarn) also `${AGE-7}` and `${AGE:-7}`. A variable that is
- * not set stays as written, which no setting accepts.
- */
-function expandEnv(value: unknown, fallbacks = true): string {
-  return String(value).replace(
-    /\$\{(\w+)(?:(:?-)([^}]*))?\}/g,
-    (whole, name: string, operator: string | undefined, fallback: string) => {
-      const found = process.env[name]
-      if (!operator) return found ?? whole
-      if (!fallbacks) return whole
-      return (operator === ':-' ? found || undefined : found) ?? fallback
-    }
-  )
-}
-
-/**
  * npm and Yarn globs stop at a slash, so `*-config` never matches `@scope/x-config`, nor `@my*`
  * `@myorg/x`; inup's (and pnpm's) do. False for those patterns.
  */
 function staysInScope(entry: string): boolean {
   return !/^([*?]|@[^/]*[*?][^/]*$)/.test(entry)
-}
-
-function parseYaml(content: string): Record<string, unknown> {
-  return (loadYaml().parse(content) as Record<string, unknown> | null) ?? {}
 }
 
 /** `key=value` lines. `key[]=value` adds to a list, and each value may be several, `a,b`. */
@@ -319,8 +303,8 @@ function parseNpmrc(content: string): RawSettings {
     const value = quoted ? quoted[2] : raw.replace(/[;#].*$/, '').trim()
     if (key === 'min-release-age') age = value
     else if (key === 'min-release-age-exclude') {
-      const names = expandEnv(value, false)
-        .split(',')
+      const names = expandVariables(value, false)
+        .value.split(',')
         .map((name) => name.trim())
       isList ||= brackets !== undefined
       exclude = [...((isList && exclude) || []), ...names.filter(Boolean)]
@@ -329,35 +313,10 @@ function parseNpmrc(content: string): RawSettings {
   return { age, exclude }
 }
 
-/**
- * The two `[install]` settings of a bunfig.toml. Not a TOML parser: it knows tables, comments,
- * strings, numbers and string arrays, which is all these two keys can be written with.
- */
+/** The two `[install]` settings of a bunfig.toml. */
 function parseBunfig(content: string): RawSettings {
-  // Drop comments, but not a `#` inside a string.
-  const text = content.replace(
-    /("(?:[^"\\\n]|\\.)*"|'[^'\n]*')|#.*/g,
-    (_match, string) => string ?? ''
-  )
-  // [top level, table name, body, table name, body, …]
-  const [top, ...tables] = text.split(/^[ \t]*\[([^[\]"']+)\][ \t]*\r?$/m)
-  let install = ''
-  for (let i = 0; i < tables.length; i += 2) {
-    if (tables[i].trim() === 'install') install = tables[i + 1]
-  }
-  const find = (key: string, value: string): string | undefined => {
-    const setting = (name: string) => new RegExp(`^[ \\t]*${name}[ \\t]*=[ \\t]*${value}`, 'm')
-    return (setting(key).exec(install) ?? setting(`install\\.${key}`).exec(top))?.[1]
-  }
-
-  const age = find('minimumReleaseAge', '(.*)')?.trim() ?? ''
-  const quoted = /^(["'])(.*)\1$/.exec(age)
-  const number = numeric(age.replaceAll('_', ''))
-  const names = find('minimumReleaseAgeExcludes', '\\[([^\\]]*)\\]') ?? ''
-  const exclude = [...names.matchAll(/"([^"]*)"|'([^']*)'/g)].map((match) => match[1] ?? match[2])
-  return {
-    age: quoted ? quoted[2] : Number.isNaN(number) ? age || undefined : number,
-    // Bun takes an empty list for none, and goes on to the one in the home directory.
-    exclude: exclude.length > 0 ? exclude : undefined,
-  }
+  const install = asTable(parseToml(content).install)
+  const exclude = strings(install.minimumReleaseAgeExcludes)
+  // Bun takes an empty list for none, and goes on to the one in the home directory.
+  return { age: install.minimumReleaseAge, exclude: exclude?.length ? exclude : undefined }
 }

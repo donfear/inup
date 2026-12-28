@@ -423,6 +423,21 @@ describe('readPackageManagerReleaseAge', () => {
     expect(String(warn.mock.calls[0][0])).toContain('could not read minimumReleaseAge')
   })
 
+  it.each([
+    ['pnpm', 'pnpm-workspace.yaml', 'minimumReleaseAge: 10\ntoken: "s3cret\n', 'line'],
+    ['yarn', '.yarnrc.yml', 'npmMinimalAgeGate: 3d\nnpmAuthToken: *s3cret\n', 'it'],
+    ['bun', 'bunfig.toml', '[install]\nminimumReleaseAge = 1\ntoken = "s3cret\n', 'line 3'],
+  ] as const)(
+    'does not quote a broken %s file, which may hold a token',
+    (pm, file, text, where) => {
+      write(`repo/${file}`, text)
+      expect(read(pm)).toBeNull()
+      const message = String(warn.mock.calls[0][0])
+      expect(message).toMatch(new RegExp(`: ${where}.* is not valid (YAML|TOML)`))
+      expect(message).not.toContain('s3cret')
+    }
+  )
+
   it('names what the file says, not what a variable holds: it may be a secret', () => {
     vi.stubEnv('TOKEN', 'hunter2')
     write('repo/.npmrc', `min-release-age=${ref('TOKEN')}\n`)

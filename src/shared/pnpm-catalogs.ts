@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Node } from 'yaml'
+import type { Node, YAMLParseError } from 'yaml'
 import { debugLog } from './debug-logger'
 import { findUp } from './fs/find-up'
 import { writeFileAtomic } from './fs/write-atomic'
@@ -13,6 +13,23 @@ export const PNPM_WORKSPACE_FILE = 'pnpm-workspace.yaml'
  */
 export function loadYaml(): typeof import('yaml') {
   return require('yaml')
+}
+
+/** Parses YAML. An error names the line and never quotes it: the file may hold a token. */
+export function parseYaml(
+  text: string,
+  options?: { schema: 'failsafe'; uniqueKeys: boolean }
+): unknown {
+  try {
+    return loadYaml().parse(text, { logLevel: 'error', ...options })
+  } catch (error) {
+    throw withoutQuote(error as YAMLParseError)
+  }
+}
+
+/** Only a few errors, such as the one about an unknown alias, don't know their line. */
+function withoutQuote({ linePos }: Partial<YAMLParseError>): SyntaxError {
+  return new SyntaxError(`${linePos ? `line ${linePos[0].line}` : 'it'} is not valid YAML`)
 }
 
 /** Name pnpm gives the top-level `catalog:` map (also addressable as `catalogs.default`). */
@@ -57,7 +74,7 @@ export class PnpmCatalogs {
     if (!path) return null
 
     try {
-      const raw = loadYaml().parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null
+      const raw = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown> | null
       if (!raw || typeof raw !== 'object') return null
 
       const catalogs = new Map<string, Map<string, string>>()
@@ -128,7 +145,7 @@ export function writeCatalogUpdates(
   const raw = readFileSync(workspaceFilePath, 'utf8')
   const { contents, errors } = loadYaml().parseDocument(raw)
   // In a broken file the offsets are guesses, and an edit could swallow the lines after it.
-  if (errors.length > 0) throw errors[0]
+  if (errors.length > 0) throw withoutQuote(errors[0])
 
   const skipped: CatalogUpdate[] = []
   const edits: Array<{ start: number; end: number; text: string }> = []

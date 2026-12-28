@@ -354,7 +354,7 @@ describe('pnpm-catalogs', () => {
 
       expect(() =>
         writeCatalogUpdates(path, [{ catalog: 'default', name: 'react', range: '^18.3.1' }])
-      ).toThrow('at line')
+      ).toThrow(/^line \d is not valid YAML$/)
       expect(readFileSync(path, 'utf8')).toBe(raw)
     })
 
