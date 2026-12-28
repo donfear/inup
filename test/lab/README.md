@@ -93,9 +93,9 @@ pnpm lab close
 
 It stays open between commands, and closes by itself after 15 minutes. `pnpm lab replay --preset
 mixed 'down space 80x24 i'` plays keys in one go, but only inside the list: it leaves out keys that
-would confirm or quit. `pnpm lab open --early --network slow` shows a picker that is still loading. `-- <flags>` passes flags to inup, and
-`--cli <cli.js>` tests another build. When several agents drive a picker, each adds
-`--session <name>` to all of its commands.
+would confirm or quit. `pnpm lab open --early --network slow` shows a picker that is still loading.
+`-- <flags>` passes flags to inup, and `--cli <cli.js>` tests another build. When several agents drive
+a picker, each adds `--session <name>` to all of its commands.
 
 ## Watching
 
@@ -149,8 +149,8 @@ For upgrades:
 - What a real package manager makes of the result, and anything on Windows. The package managers are
   stand-ins that write down how they were called.
 - The native core. It connects without Node, so the lab keeps it off.
-- With random keys, anything after the confirmation: they never confirm. The `pick-and-install` scenario and
-  `pnpm lab upgrades` do. And only the `hostile` preset has emoji in its boxes.
+- With random keys, anything after the confirmation: they never confirm. The `pick-and-install`
+  scenario and `pnpm lab upgrades` do. And only the `hostile` preset has emoji in its boxes.
 
 ## How it fits together
 
@@ -158,8 +158,8 @@ For upgrades:
 inup in it. `terminal.mts` runs it through `pty-host.py` and draws the output. `probe.cjs` is loaded
 into inup: it sends requests for public hosts to the lab, refuses other connections, records freezes,
 and reports when inup has nothing left to do, so no check depends on a pause being long enough.
-`presets.mts` and `registry.mts` make the world, `picker.mts` reads the screen, `checks.mts` and `model.mts` judge it, and
-`scenarios.mts` and `fuzz.mts` press the keys. `upgrades.mts` does the same for whole repositories.
+`presets.mts` and `registry.mts` make the world, `picker.mts` reads the screen, `checks.mts` and
+`model.mts` judge it, and `scenarios.mts` and `fuzz.mts` press the keys. `upgrades.mts` does the same for whole repositories.
 `hunt.mts` brings what they find to `issues.mts`, and `evidence.mts` puts the pictures for a pull
 request on a branch of their own. `test/unit/lab` shows each check a broken screen, to
 prove that it would notice.

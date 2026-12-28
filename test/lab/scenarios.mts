@@ -201,19 +201,8 @@ export const speedRun =
   (cli?: string) =>
     play({ ...options, cli }, async (app, watch) => {
       await app.loaded()
-      const keys = [
-        ...'jjjjjjjjjj',
-        'pagedown',
-        'pagedown',
-        'end',
-        'home',
-        'm',
-        'u',
-        '/',
-        ...'core',
-        'esc',
-      ]
-      for (const key of keys) {
+      const keys = 'j j j j j j j j j j pagedown pagedown end home m u / c o r e esc'
+      for (const key of keys.split(' ')) {
         const reaction = await app.terminal.press(key)
         if (reaction !== null) watch.keys.push(reaction)
       }
@@ -356,39 +345,12 @@ export const SCENARIOS: Scenario[] = [
       play({ preset: 'mixed', columns: 160, rows: 20, cli }, async (app, watch) => {
         await app.loaded()
         await watch.readList()
-        await watch.press('down', 'down', 'up', 'space', 'right', 'right', 'left', 'end', 'down')
-        await watch.press('up', 'pageup', 'pagedown', 'pagedown', 'g', 'G', 'k', 'j')
-        await watch.press(
-          'm',
-          'l',
-          'u',
-          'd',
-          'space',
-          'd',
-          'p',
-          'o',
-          'p',
-          'o',
-          'v',
-          'v',
-          'u',
-          'enter'
-        )
-        await watch.press(
-          '/',
-          '@',
-          'a',
-          'c',
-          'm',
-          'e',
-          '/',
-          'down',
-          'space',
-          'enter',
-          'down',
-          'esc'
-        )
-        await watch.press('/', 'z', 'z', 'z', 'backspace', 'backspace', 'esc', 'u')
+        const keys = [
+          'down down up space right right left end down up pageup pagedown pagedown g G k j',
+          'm l u d space d p o p o v v u enter / @ a c m e / down space enter down esc',
+          '/ z z z backspace backspace esc u',
+        ]
+        await watch.press(...keys.join(' ').split(' '))
         return watch.quit()
       }),
   },
