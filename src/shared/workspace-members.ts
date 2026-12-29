@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import semver from 'semver'
 import { findUp } from './fs/find-up'
+import type { FolderReader } from './fs/folders'
 import { manifestReader } from './fs/io'
 import { isWithin } from './fs/paths'
 import type { InstallPlaces } from './install-places'
@@ -76,12 +77,13 @@ export class WorkspaceMembers {
 
   /**
    * `cwd` is the folder that messages name the files from. Whoever reads the members' package.json
-   * files too passes the same `readManifest`.
+   * files too passes the same `readManifest`, and whoever walks their folders the same `readFolder`.
    */
   constructor(
     private readonly places: InstallPlaces,
     private readonly cwd: string,
-    private readonly readManifest = manifestReader()
+    private readonly readManifest = manifestReader(),
+    private readonly readFolder?: FolderReader
   ) {}
 
   /**
@@ -155,8 +157,12 @@ export class WorkspaceMembers {
 
   private async read(root: string): Promise<void> {
     const { name: packageManager } = this.places.packageManagerOf(root)
-    const folders = await findMembers(root, packageManager, this.places.read, (links) =>
-      this.places.knowLinksOf(root, links)
+    const folders = await findMembers(
+      root,
+      packageManager,
+      this.places.read,
+      (links) => this.places.knowLinksOf(root, links),
+      this.readFolder
     )
     if (folders.length === 0) return
     const manifests = await Promise.all(

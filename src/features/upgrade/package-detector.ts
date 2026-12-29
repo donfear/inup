@@ -18,6 +18,7 @@ import {
   manifestReader,
   readPackageJson,
 } from '../../shared/fs'
+import { type FolderReader, sharedFolderReader } from '../../shared/fs/folders'
 import type { Link } from '../../shared/fs/links'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
 import { InstallPlaces } from '../../shared/install-places'
@@ -374,7 +375,9 @@ export class PackageDetector {
     const seenIgnored = new Set<string>()
     // Both the members and the scan want every member's package.json.
     const readManifest = manifestReader()
-    const members = new WorkspaceMembers(this.installPlaces, this.cwd, readManifest)
+    // And both walk the folders, which in a big project costs more than all the rest.
+    const readFolder = sharedFolderReader()
+    const members = new WorkspaceMembers(this.installPlaces, this.cwd, readManifest, readFolder)
     // Read beside the scan: no name goes out before the members of the workspace are known.
     const membersHere = members.load(this.cwd, Boolean(this.packageJson?.workspaces))
     membersHere.catch(() => undefined)
@@ -529,7 +532,8 @@ export class PackageDetector {
     const allPackageJsonFiles = await this.findPackageJsonFilesWithTimeout(
       30000,
       onEvent,
-      onPackageJson
+      onPackageJson,
+      readFolder
     )
     debugLog.perf('PackageDetector', `file scan (${allPackageJsonFiles.length} files)`, tScan, {
       files: allPackageJsonFiles,
@@ -952,7 +956,8 @@ export class PackageDetector {
   private async findPackageJsonFilesWithTimeout(
     timeoutMs: number,
     onEvent: StreamOutdatedPackagesCallback,
-    onPackageJson: (packageJsonPath: string) => void
+    onPackageJson: (packageJsonPath: string) => void,
+    readFolder: FolderReader
   ): Promise<string[]> {
     const skippedPackageDirs = new Set<string>()
     const linksOutside: string[] = []
@@ -984,6 +989,7 @@ export class PackageDetector {
               onLinkOutside: (relativePath) => linksOutside.push(relativePath),
               onLink: (link) => links.push(link),
               onPackageJson,
+              readFolder,
             }
           ),
           new Promise<string[]>((_, reject) => {
