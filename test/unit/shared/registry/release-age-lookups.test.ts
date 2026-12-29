@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -42,6 +42,8 @@ interface Served {
   modified?: unknown
   /** The status of one of the two documents. */
   status?: { short?: number; full?: number }
+  /** The ETag of one of the two documents, where a test has a cache entry that names it. */
+  etag?: { short?: string; full?: string }
 }
 
 let served: Record<string, Served> = {}
@@ -53,8 +55,8 @@ let sent = 0
 async function registry(_origin: string, { path, headers }: { path: string; headers: any }) {
   const name = decodeURIComponent(path.slice(target.pathPrefix.length + 1))
   const kind = headers.accept === 'application/json' ? 'full' : 'short'
-  const { versions, modified, status } = served[name]
-  const etag = `"${kind} ${JSON.stringify(served[name])}"`
+  const { versions, modified, status, etag: given } = served[name]
+  const etag = given?.[kind] ?? `"${kind} ${JSON.stringify(served[name])}"`
   const code = status?.[kind] ?? (headers['if-none-match'] === etag ? 304 : 200)
   asked.push(`${kind} ${name} ${code}`)
   const document = {
@@ -101,6 +103,22 @@ const family = (names: string[], minutes: number): Record<string, Served> =>
   Object.fromEntries(
     names.map((name) => [name, { versions: { '1.0.0': 90 * DAY, '1.1.0': minutes } }])
   )
+
+/**
+ * What inup 1.9.2 left in its cache for `is-number`, byte for byte: the abbreviated document from a
+ * run without a cooldown, the full one from a run with it. The names are the SHA-1 of the address,
+ * with `#full` for the second.
+ */
+const OF_1_9_2 = {
+  short: {
+    file: 'e125cedc064021e1c4b68e4001de8b1a2bbc195b.json',
+    text: String.raw`{"etag":"W/\"47deffbfb71a701056c86b6f4e7acfd8\"","data":{"latestVersion":"7.0.0","allVersions":["7.0.0","6.0.0","5.0.0","4.0.0","3.0.0","2.1.0","2.0.2","2.0.1","2.0.0","1.1.2","1.1.1","1.1.0","1.0.0","0.1.1","0.1.0"],"prereleaseVersions":[],"latestTag":"7.0.0","engines":[{"text":">=0.12.0","runs":[[0,1]]},{"text":">=0.10.0","runs":[[1,15]]}]}}`,
+  },
+  full: {
+    file: '8a5eb248471a8b170082e4012af7876c577cb90e.json',
+    text: String.raw`{"etag":"W/\"5cefdbc91d0fe57d1c3110d2a0141612\"","data":{"latestVersion":"7.0.0","allVersions":["7.0.0","6.0.0","5.0.0","4.0.0","3.0.0","2.1.0","2.0.2","2.0.1","2.0.0","1.1.2","1.1.1","1.1.0","1.0.0","0.1.1","0.1.0"],"prereleaseVersions":[],"latestTag":"7.0.0","engines":[{"text":">=0.12.0","runs":[[0,1]]},{"text":">=0.10.0","runs":[[1,15]]}],"publishTimes":{"7.0.0":"2018-07-04T15:08:58.238Z","6.0.0":"2018-03-31T17:02:39.953Z","5.0.0":"2018-01-29T03:06:41.225Z","4.0.0":"2017-10-17T05:43:56.559Z","3.0.0":"2016-09-11T00:51:30.912Z","2.1.0":"2015-11-22T13:56:56.624Z","2.0.2":"2015-05-03T05:59:55.976Z","2.0.1":"2015-05-03T04:27:13.630Z","2.0.0":"2015-05-02T08:11:57.926Z","1.1.2":"2015-03-05T18:57:33.841Z","1.1.1":"2015-03-05T18:37:07.633Z","1.1.0":"2015-01-24T10:33:21.598Z","1.0.0":"2015-01-24T10:16:54.470Z","0.1.1":"2014-09-22T03:37:27.931Z","0.1.0":"2014-09-22T01:58:51.592Z"}}}`,
+  },
+}
 
 describe('registry lookups under a release-age cooldown', () => {
   let cacheRoot: string
@@ -269,6 +287,47 @@ describe('registry lookups under a release-age cooldown', () => {
     expect(asked).toEqual(['full busy 304'])
     expect(sent).toBe(0)
     vi.setSystemTime(NOW)
+  })
+
+  /** Puts the entry of 1.9.2 where that version wrote it, and serves the document it is the copy of. */
+  const leftBy192 = (kind: 'short' | 'full') => {
+    const { file, text } = OF_1_9_2[kind]
+    mkdirSync(join(cacheRoot, 'v3'), { recursive: true })
+    writeFileSync(join(cacheRoot, 'v3', file), text)
+    served = {
+      'is-number': {
+        versions: { '7.0.0': 3000 * DAY },
+        etag: { [kind]: JSON.parse(text).etag },
+      },
+    }
+  }
+
+  it('asks for the full document where 1.9.2 cached one with no time of the last change', async () => {
+    leftBy192('short')
+    const data = (await lookUp(policy())).get('is-number')
+    expect(asked).toEqual(['short is-number 304', 'full is-number 200'])
+    expect(data?.publishTimes).toHaveProperty('7.0.0')
+    await lookUp(policy())
+    expect(asked).toEqual(['full is-number 304'])
+  })
+
+  it('takes the full document that 1.9.2 cached', async () => {
+    leftBy192('full')
+    const data = (await lookUp(policy())).get('is-number')
+    expect(asked).toEqual(['full is-number 304'])
+    expect(data?.publishTimes?.['7.0.0']).toBe('2018-07-04T15:08:58.238Z')
+  })
+
+  it('writes entries that 1.9.2 reads: the same place, and only one field more', async () => {
+    served = { 'is-number': { versions: { '7.0.0': 3000 * DAY } } }
+    await lookUp(policy())
+    const written = JSON.parse(readFileSync(join(cacheRoot, 'v3', OF_1_9_2.short.file), 'utf8'))
+    const before = JSON.parse(OF_1_9_2.short.text)
+    expect(Object.keys(written)).toEqual(Object.keys(before))
+    const { modified, ...rest } = written.data
+    expect(modified).toBe(ago(3000 * DAY))
+    // The registry of these tests sends no dist-tags and no engines, which the real one did.
+    expect(Object.keys(before.data)).toEqual(expect.arrayContaining(Object.keys(rest)))
   })
 
   it('keeps the time of the last change across a 304', async () => {

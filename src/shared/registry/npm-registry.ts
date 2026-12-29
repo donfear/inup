@@ -92,8 +92,8 @@ const ENOUGH_TO_JUDGE = 8
 
 /** What a run with a release-age cooldown knows about its packages as a whole. */
 interface CooldownRun {
-  /** How many names of each scope it looks up. */
-  scopes: Map<string, number>
+  /** How many names of each scope it looks up. Names without one are not counted. */
+  scopes: Map<string | undefined, number>
   /** The packages it asked for the abbreviated document first. */
   askedFirst: number
   /** Those that needed the full document as well. */
@@ -110,7 +110,7 @@ const scopeOf = (packageName: string): string | undefined =>
  */
 function isOneOfAFamily({ scopes }: CooldownRun, packageName: string): boolean {
   const scope = scopeOf(packageName)
-  return scope !== undefined && scope !== '@types' && (scopes.get(scope) ?? 0) > 1
+  return scope !== '@types' && (scopes.get(scope) ?? 0) > 1
 }
 
 /**
