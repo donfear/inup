@@ -402,21 +402,36 @@ export function renderReleases(results) {
   const compared = results.filter((result) => result.releases)
   if (compared.length === 0) return null
   const header = compared.map(({ fixture }) => `[${fixture.repo}](${repoUrl(fixture)})`)
-  const rows = compared[0].releases.tools
+  // Every job compares on its own: one can lack what another has.
+  const named = compared.flatMap(({ releases }) => [...releases.tools, ...releases.skipped])
+  const build = { id: 'inup', name: 'inup' }
+  const rows = [...new Map([build, ...named].map((one) => [one.id, one])).values()].sort((a, b) =>
+    a.id.localeCompare(b.id, 'en', { numeric: true })
+  )
   const table = (title, cell) =>
     [
       `| ${title} | ${header.join(' | ')} |`,
       `| :-- | ${compared.map(() => '--:').join(' | ')} |`,
       ...rows.map((row) => {
-        const cells = compared.map(({ releases }) => cell(releases, row.id))
+        const cells = compared.map(({ releases }) => cell(releases, row.id) ?? '–')
         return `| ${row.id === 'inup' ? 'this build' : row.name} | ${cells.join(' | ')} |`
       }),
     ].join('\n')
   const seconds = (timings) => (releases, id) => {
-    const { [id]: own, inup: build } = timings(releases)
-    const text = formatSeconds(own.median)
-    return id === 'inup' ? text : `${text} (build ${difference(build.median, own.median)})`
+    const measured = timings(releases)
+    if (!measured?.[id]) return null
+    const text = formatSeconds(measured[id].median)
+    if (id === 'inup') return text
+    return `${text} (build ${difference(measured.inup.median, measured[id].median)})`
   }
+  const gaps = compared.flatMap(({ fixture, releases }) =>
+    rows
+      .filter((row) => row.id !== 'inup' && !releases.tools.some((tool) => tool.id === row.id))
+      .map((row) => {
+        const reason = releases.skipped.find((one) => one.id === row.id)?.reason ?? 'not compared'
+        return `- ${row.name} on ${fixture.repo}: \`${reason.replaceAll('`', "'")}\``
+      })
+  )
   return [
     '### This build against earlier releases',
     `Median of ${compared[0].runs} runs on the same machine, taken in turns, each release with its own native core. "build +20 %" says that this build takes 20 % longer than that release. Not published.`,
@@ -436,7 +451,8 @@ export function renderReleases(results) {
       'Picker, repeat run',
       seconds(({ picker }) => picker.warm)
     ),
-    table('Updates found', (releases, id) => releases.tools.find((tool) => tool.id === id).updates),
+    table('Updates found', (releases, id) => releases.tools.find((tool) => tool.id === id)?.updates),
+    ...(gaps.length > 0 ? ['Not timed:', gaps.join('\n')] : []),
   ].join('\n\n')
 }
 

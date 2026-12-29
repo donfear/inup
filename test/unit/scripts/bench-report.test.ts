@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   CHART_PATHS,
@@ -412,6 +416,7 @@ describe('renderReleases', () => {
       tool('inup', 'inup', 'inup --json --no-audit', 30),
       tool('inup@1.9.1', 'inup 1.9.1', 'inup --json --no-audit', 31),
     ],
+    skipped: [],
     results: {
       cold: { inup: timing(1.2), 'inup@1.9.1': timing(1) },
       warm: { inup: timing(0.45), 'inup@1.9.1': timing(0.5) },
@@ -438,6 +443,85 @@ describe('renderReleases', () => {
 
   it('says nothing without releases', () => {
     expect(renderReleases([express])).toBeNull()
+  })
+
+  // The jobs run on machines of their own: one can fail to install what another got.
+  it('shows a gap, and why, where a release was not timed in one job', () => {
+    const without = {
+      ...vue,
+      releases: {
+        ...releases,
+        tools: releases.tools.slice(0, 1),
+        skipped: [{ id: 'inup@1.9.1', name: 'inup 1.9.1', reason: 'Command failed: `npm`' }],
+        results: { cold: { inup: timing(1.2) }, warm: { inup: timing(0.45) } },
+        picker: { cold: { inup: timing(2) }, warm: { inup: timing(1) } },
+      },
+    }
+    const newer = {
+      ...express,
+      releases: {
+        ...releases,
+        tools: [...releases.tools, tool('inup@1.9.2', 'inup 1.9.2', 'inup --json', 32)],
+        results: {
+          cold: { ...releases.results.cold, 'inup@1.9.2': timing(1.2) },
+          warm: { ...releases.results.warm, 'inup@1.9.2': timing(0.45) },
+        },
+        picker: {
+          cold: { ...releases.picker.cold, 'inup@1.9.2': timing(2) },
+          warm: { ...releases.picker.warm, 'inup@1.9.2': timing(1) },
+        },
+      },
+    }
+    for (const results of [
+      [newer, without],
+      [without, newer],
+    ]) {
+      const summary = renderReleases(results)
+      const rows = summary.split('\n').filter((line: string) => line.startsWith('| inup 1.9.'))
+      // Five tables, two releases.
+      expect(rows).toHaveLength(10)
+      expect(rows.filter((row: string) => row.startsWith('| inup 1.9.1 |'))).toHaveLength(5)
+      for (const row of rows) expect(row).toContain(' – |')
+      expect(summary).toContain("- inup 1.9.1 on vuejs/core: `Command failed: 'npm'`")
+      expect(summary).toContain('- inup 1.9.2 on vuejs/core: `not compared`')
+    }
+  })
+
+  it('says why, where no release at all could be timed', () => {
+    const skipped = [{ id: 'inup@1.9.1', name: 'inup 1.9.1', reason: 'no such version' }]
+    const nothing = { tools: [], skipped, results: {}, picker: {} }
+    const summary = renderReleases([{ ...express, releases: nothing }])
+    expect(summary).toContain('| this build | – |')
+    expect(summary).toContain('| inup 1.9.1 | – |')
+    expect(summary).toContain('- inup 1.9.1 on expressjs/express: `no such version`')
+  })
+
+  it('is written beside the tables, for the job summary', () => {
+    // The real path: the script compares the path it was started with to the one it is loaded from.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'inup-bench-report-')))
+    try {
+      const put = (path: string, text: string) => {
+        mkdirSync(dirname(join(root, path)), { recursive: true })
+        writeFileSync(join(root, path), text)
+      }
+      for (const script of ['bench-report.mjs', 'bench-compare.mjs']) {
+        put(join('scripts', script), readFileSync(join('scripts', script), 'utf8'))
+      }
+      const markers = '<!-- BENCHMARK:START -->\n<!-- BENCHMARK:END -->\n'
+      put('README.md', markers)
+      put('docs/guide/benchmarks.md', markers)
+      put('bench-results/express.json', JSON.stringify(compared))
+      const run = spawnSync(
+        process.execPath,
+        [join(root, 'scripts', 'bench-report.mjs'), join(root, 'bench-results', 'express.json')],
+        { encoding: 'utf8' }
+      )
+      expect(run.status, run.stderr).toBe(0)
+      const releasesFile = join(root, 'bench-results', 'releases.md')
+      expect(readFileSync(releasesFile, 'utf8')).toBe(`${renderReleases([compared])}\n`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('leaves what is published as it is', () => {

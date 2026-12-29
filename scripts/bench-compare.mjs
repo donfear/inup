@@ -47,7 +47,7 @@ import { createRequire } from 'node:module'
 import { cpus, release, tmpdir, totalmem, type } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
+import { parseArgs, stripVTControlCharacters } from 'node:util'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -661,55 +661,97 @@ export function timeInTurns(tools, { cwd, runs, mode, out, measure = hyperfine }
   return Object.fromEntries(tools.map((tool) => [tool.id, summarize(times.get(tool.id))]))
 }
 
+const releaseRow = (version) => ({ id: `inup@${version}`, name: `inup ${version}` })
+
+/** Why something failed, on one line: what was run, and the last thing it said. */
+function reasonOf(error) {
+  const lines = stripVTControlCharacters(String(error.message))
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  return [...new Set([lines[0], lines.at(-1)])].join(': ').slice(0, 300)
+}
+
+/** A comparison that timed nothing: every release with the reason. */
+const notCompared = (against, error) => ({
+  tools: [],
+  skipped: against.map((version) => ({ ...releaseRow(version), reason: reasonOf(error) })),
+  results: {},
+  picker: {},
+})
+
 /**
  * This build and the releases in `against`, listing and picker, first and
  * repeated, in turns. Nothing of it goes where the other tools' timings go.
+ * A release that can't be installed or doesn't run is left out, with the reason.
  */
-export async function compareReleases(against, { described, dir, bins, runs, workdir }) {
+export async function compareReleases(
+  against,
+  { described, dir, bins, runs, workdir },
+  {
+    install = installRelease,
+    trial = smokeTest,
+    tryPicker = timePicker,
+    inTurns = timeInTurns,
+    pickers: inRounds = timePickers,
+  } = {}
+) {
   const inup = TOOLS.find((tool) => tool.id === 'inup')
-  const all = [
-    { id: 'inup', name: 'inup', ...bins.inup },
-    ...against.map((version) => {
-      log(`Installing inup ${version} and its native core`)
-      return { id: `inup@${version}`, name: `inup ${version}`, ...installRelease(version, workdir) }
-    }),
-  ]
   const args = inup.args(described)
-  const tools = all.map((one) => {
+  const pickerArgs = inup.picker.args(described)
+  const boxFor = (name, id) => {
+    const box = join(workdir, 'boxes', name, id)
+    rmSync(box, { recursive: true, force: true })
+    mkdirSync(join(box, 'tmp'), { recursive: true })
+    return box
+  }
+  const tried = (one) => {
     const argv = [...one.argv, ...args]
-    const box = join(workdir, 'boxes', 'against-smoke', one.id)
     log(`Checking ${one.name} works on ${described.repo}`)
-    const updates = smokeTest(inup, described, argv, dir, box)
+    const updates = trial(inup, described, argv, dir, boxFor('against-smoke', one.id))
     const display = ['inup', ...args].join(' ')
-    return { id: one.id, name: one.name, version: one.version, display, updates, argv }
-  })
+    const { id, name, version } = one
+    const picker = { id, name, argv: [...one.argv, ...pickerArgs] }
+    return { tool: { id, name, version, display, updates, argv }, picker }
+  }
+
+  const ready = [tried({ id: 'inup', name: 'inup', ...bins.inup })]
+  const skipped = []
+  for (const version of against) {
+    const row = releaseRow(version)
+    try {
+      log(`Installing inup ${version} and its native core`)
+      const one = tried({ ...row, ...install(version, workdir) })
+      await tryPicker(one.picker.argv, { cwd: dir, box: boxFor('against-picker', row.id) })
+      ready.push(one)
+    } catch (error) {
+      log(`Leaving out ${row.name}: ${reasonOf(error)}`)
+      skipped.push({ ...row, reason: reasonOf(error) })
+    }
+  }
+  if (ready.length === 1) return { tools: [], skipped, results: {}, picker: {} }
+  const tools = ready.map((one) => one.tool)
 
   const results = {}
   for (const mode of ['cold', 'warm']) {
     log(`Timing ${mode} runs against releases (${runs} each, in turns)`)
     const timed = tools.map((tool) => {
-      const box = join(workdir, 'boxes', `against-${mode}`, tool.id)
-      rmSync(box, { recursive: true, force: true })
-      mkdirSync(join(box, 'tmp'), { recursive: true })
+      const box = boxFor(`against-${mode}`, tool.id)
       return { ...tool, box, command: shellCommand(tool.argv, box) }
     })
     const out = join(workdir, `hyperfine-${described.id}-against-${mode}.json`)
-    results[mode] = timeInTurns(timed, { cwd: dir, runs, mode, out })
+    results[mode] = inTurns(timed, { cwd: dir, runs, mode, out })
   }
 
-  const pickers = all.map((one) => ({
-    id: one.id,
-    name: one.name,
-    argv: [...one.argv, ...inup.picker.args(described)],
-  }))
+  const pickers = ready.map((one) => one.picker)
   const picker = {}
   for (const mode of ['cold', 'warm']) {
     log(`Timing ${mode} picker runs against releases (${runs} each, in turns)`)
     const options = { cwd: dir, runs, mode, workdir: join(workdir, 'against') }
-    picker[mode] = await timePickers(pickers, options)
+    picker[mode] = await inRounds(pickers, options)
   }
 
-  return { tools: tools.map(({ argv, ...tool }) => tool), results, picker }
+  return { tools: tools.map(({ argv, ...tool }) => tool), skipped, results, picker }
 }
 
 const stats = ({ median, mean, stddev, min, max, times }) => ({
@@ -752,11 +794,12 @@ function hideFromGit(dir) {
 }
 
 /**
- * Time each picker `runs` times, in rounds: every tool once per round, so a
- * slow spell on the network lands on all of them alike. An untimed first run
- * proves each one opens and, for warm runs, fills its caches.
+ * Time each picker `runs` times, in rounds: every tool once per round, the order
+ * turning around each time, so a slow spell on the network lands on all of them
+ * alike. An untimed first run proves each one opens and, for warm runs, fills
+ * its caches.
  */
-async function timePickers(tools, { cwd, runs, mode, workdir }) {
+export async function timePickers(tools, { cwd, runs, mode, workdir, measure = timePicker }) {
   const boxes = tools.map((tool) => join(workdir, 'boxes', `picker-${mode}`, tool.id))
   const reset = (box) => {
     rmSync(box, { recursive: true, force: true })
@@ -764,7 +807,7 @@ async function timePickers(tools, { cwd, runs, mode, workdir }) {
   }
   const time = async (i) => {
     if (mode === 'cold') reset(boxes[i])
-    const seconds = await timePicker(tools[i].argv, { cwd, box: boxes[i] })
+    const seconds = await measure(tools[i].argv, { cwd, box: boxes[i] })
     console.error(`  ${tools[i].name}: ${seconds.toFixed(2)} s`)
     return seconds
   }
@@ -772,12 +815,14 @@ async function timePickers(tools, { cwd, runs, mode, workdir }) {
   for (const i of tools.keys()) await time(i)
   const times = tools.map(() => [])
   for (let round = 0; round < runs; round++) {
-    for (const i of tools.keys()) times[i].push(await time(i))
+    const order = round % 2 ? [...tools.keys()].reverse() : tools.keys()
+    for (const i of order) times[i].push(await time(i))
   }
   return Object.fromEntries(tools.map((tool, i) => [tool.id, summarize(times[i])]))
 }
 
-export async function benchmark({ fixtureId, runs, out, workdir, against = [] }) {
+/** Sets the fixture up and times every tool on it: the report, and what a comparison needs. */
+async function measureTools({ fixtureId, runs, workdir }) {
   const fixture = FIXTURES.find((candidate) => candidate.id === fixtureId)
   if (!fixture) {
     const ids = FIXTURES.map((candidate) => candidate.id).join(', ')
@@ -871,11 +916,6 @@ export async function benchmark({ fixtureId, runs, out, workdir, against = [] })
     picker[mode] = await timePickers(pickers, { cwd: dir, runs, mode, workdir })
   }
 
-  const releases =
-    against.length > 0
-      ? await compareReleases(against, { described, dir, bins, runs, workdir })
-      : undefined
-
   const report = {
     schema: 1,
     date: new Date().toISOString(),
@@ -900,7 +940,21 @@ export async function benchmark({ fixtureId, runs, out, workdir, against = [] })
     skipped,
     results,
     picker,
-    releases,
+  }
+  return { report, context: { described, dir, bins, runs, workdir } }
+}
+
+export async function benchmark(
+  { fixtureId, runs, out, workdir, against = [] },
+  { measure = measureTools, compare = compareReleases } = {}
+) {
+  const { report, context } = await measure({ fixtureId, runs, workdir })
+  if (against.length > 0) {
+    // Whatever goes wrong here, the timings of the other tools are kept.
+    report.releases = await compare(against, context).catch((error) => {
+      log(`Could not compare with earlier releases: ${error.message}`)
+      return notCompared(against, error)
+    })
   }
   mkdirSync(dirname(out), { recursive: true })
   writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`)
@@ -908,8 +962,10 @@ export async function benchmark({ fixtureId, runs, out, workdir, against = [] })
   return report
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/** What the command line asks for. */
+export function readArgs(args) {
   const { values } = parseArgs({
+    args,
     options: {
       fixture: { type: 'string' },
       runs: { type: 'string', default: '10' },
@@ -918,20 +974,24 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       against: { type: 'string', default: '' },
     },
   })
-  const runs = Number(values.runs)
-  if (!values.fixture || !Number.isInteger(runs) || runs < 2) {
+  return {
+    fixtureId: values.fixture,
+    runs: Number(values.runs),
+    out: resolve(values.out ?? join('bench-results', `${values.fixture}.json`)),
+    workdir: resolve(values.workdir),
+    against: parseAgainst(values.against),
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const options = readArgs(process.argv.slice(2))
+  if (!options.fixtureId || !Number.isInteger(options.runs) || options.runs < 2) {
     console.error(
       `Usage: node scripts/bench-compare.mjs --fixture <${FIXTURES.map((f) => f.id).join('|')}> [--runs <n ≥ 2>] [--out <file>] [--workdir <dir>] [--against <version,…>]`
     )
     process.exit(1)
   }
-  benchmark({
-    fixtureId: values.fixture,
-    runs,
-    out: resolve(values.out ?? join('bench-results', `${values.fixture}.json`)),
-    workdir: resolve(values.workdir),
-    against: parseAgainst(values.against),
-  }).catch((error) => {
+  benchmark(options).catch((error) => {
     console.error(error.message)
     process.exit(1)
   })
