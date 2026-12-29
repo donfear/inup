@@ -15,6 +15,17 @@ vi.mock('yaml', async (importOriginal) => {
   return importOriginal()
 })
 
+// Counts the steps up from a folder to the ones above it.
+const steps = vi.hoisted(() => ({ count: 0 }))
+vi.mock('node:path', async (importOriginal) => {
+  const path = await importOriginal<typeof import('node:path')>()
+  const dirname = (folder: string) => {
+    steps.count++
+    return path.dirname(folder)
+  }
+  return { ...path, dirname }
+})
+
 // The two halves as callers combine them: read the pins, then test a target against them.
 class Patches {
   private readonly patches = new PnpmPatches(
@@ -148,6 +159,17 @@ describe('PnpmPatches', () => {
     none.scanned(root, {})
     expect(none.pinsFor(root, 'next')).toBeUndefined()
     expect(none.pinsFor(root, 'react')).toEqual(['19.0.0'])
+  })
+
+  it('looks through the folders above a package.json once, not once for each dependency', () => {
+    workspace('packages: [apps/*]\npatchedDependencies:\n  next@16.3.5: patches/next.patch\n')
+    const patches = new Patches()
+    const app = join(root, 'apps', 'web')
+    expect(patches.findBlockingPatch(app, 'react', '19.0.0')).toBeNull()
+
+    steps.count = 0
+    for (let i = 0; i < 100; i++) patches.findBlockingPatch(app, `package-${i}`, '1.0.0')
+    expect(steps.count).toBe(0)
   })
 
   it('reads each directory once', () => {
