@@ -767,6 +767,23 @@ describe('registry lookups under a release-age cooldown', () => {
       expect(vi.mocked(sleep).mock.calls).toEqual([[2000]])
     })
 
+    it('waits half a second where the registry names no time', async () => {
+      served = { busy: busy() }
+      core(async () => ({ kind: 'congested', status: 503 }))
+      const data = (await lookUp(policy())).get('busy')
+      expect(vi.mocked(sleep).mock.calls).toEqual([[500]])
+      expect(data?.publishTimes).toEqual(BUSY_TIMES)
+    })
+
+    it('takes an end that has no ETag, and caches nothing of it', async () => {
+      served = { busy: busy() }
+      const { etag: _none, ...untagged } = end('busy')
+      core(async () => untagged)
+      const data = (await lookUp(policy())).get('busy')
+      expect(data?.publishTimes).toEqual(BUSY_TIMES)
+      expect(existsSync(cacheEntry('busy', true))).toBe(false)
+    })
+
     it('cancels its range request with the run', async () => {
       served = { busy: busy() }
       const controller = new AbortController()
