@@ -132,50 +132,43 @@ export class FilterManager {
     return label
   }
 
-  getFilteredStates(
-    allStates: PackageSelectionState[],
-    options: VulnerabilityDisplayOptions = {}
-  ): PackageSelectionState[] {
-    let filtered = allStates
-
-    // Apply text filter
-    if (this.state.filterQuery) {
-      const query = this.state.filterQuery.toLowerCase()
-      filtered = filtered.filter((state) => state.name.toLowerCase().includes(query))
-    }
-
-    // Apply dependency type filter
-    filtered = filtered.filter((state) => {
-      switch (state.type) {
+  /**
+   * Whether a row passes the filters. The test keeps to the filters as they are now, also after
+   * somebody changes them.
+   */
+  matcher(options: VulnerabilityDisplayOptions = {}): (state: PackageSelectionState) => boolean {
+    const { showOnlyVulnerable, showCooldownHeld, ...filters } = this.state
+    const query = filters.filterQuery.toLowerCase()
+    const showsType = (type: PackageSelectionState['type']): boolean => {
+      switch (type) {
         case 'dependencies':
-          return this.state.showDependencies
+          return filters.showDependencies
         case 'devDependencies':
-          return this.state.showDevDependencies
+          return filters.showDevDependencies
         case 'peerDependencies':
-          return this.state.showPeerDependencies
+          return filters.showPeerDependencies
         case 'optionalDependencies':
-          return this.state.showOptionalDependencies
+          return filters.showOptionalDependencies
         default:
           return true
       }
-    })
-
-    // Hide rows that exist only to report a hold, unless they were asked for. The list
-    // means "things you can upgrade"; a row with nothing to select dilutes that. One with a
-    // known vulnerability stays: only the cooldown keeps it from being on the list already.
-    const { showCooldownHeld } = this.state
-    filtered = filtered.filter(
-      (state) =>
-        !state.heldOnly ||
-        (showCooldownHeld && state.heldByCooldown) ||
-        showsVulnerability(state, options)
-    )
-
-    // Apply vulnerability filter
-    if (this.state.showOnlyVulnerable) {
-      filtered = filtered.filter((state) => showsVulnerability(state, options))
     }
 
-    return filtered
+    return (state) => {
+      if (!state.name.toLowerCase().includes(query) || !showsType(state.type)) return false
+      // Hide rows that exist only to report a hold, unless they were asked for. The list
+      // means "things you can upgrade"; a row with nothing to select dilutes that. One with a
+      // known vulnerability stays: only the cooldown keeps it from being on the list already.
+      const listed = !state.heldOnly || (showCooldownHeld && Boolean(state.heldByCooldown))
+      if (listed && !showOnlyVulnerable) return true
+      return showsVulnerability(state, options)
+    }
+  }
+
+  getFilteredStates(
+    allStates: PackageSelectionState[],
+    options?: VulnerabilityDisplayOptions
+  ): PackageSelectionState[] {
+    return allStates.filter(this.matcher(options))
   }
 }

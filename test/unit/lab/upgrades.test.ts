@@ -104,11 +104,10 @@ describe('changesOf', () => {
       )
     expect(one('peerDependencies')).toEqual([])
     expect(one('peerDependencies', 'dependencies', 'dependencies')).toEqual([
-      ...[{ file: 'pnpm-workspace.yaml', type: 'catalog', name: 'pkg' }].map((change) => ({
-        ...change,
-        from: '^1.2.3',
-        to: '^1.9.0',
-      })),
+      {
+        ...{ file: 'pnpm-workspace.yaml', type: 'catalog', catalog: 'default', name: 'pkg' },
+        ...{ from: '^1.2.3', to: '^1.9.0' },
+      },
     ])
   })
 })
