@@ -1,8 +1,27 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findLinks, pathsThrough } from '../../../../src/shared/fs/links'
+
+// A disk answers in any order it likes: ext4 by a hash of the names.
+const disk = vi.hoisted(() => ({ isBackwards: false }))
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>()
+  const readdirSync = (...args: Parameters<typeof fs.readdirSync>) => {
+    const entries = fs.readdirSync(...args) as unknown[]
+    return disk.isBackwards ? entries.reverse() : entries
+  }
+  return { ...fs, readdirSync }
+})
 
 let root = ''
 const shown = (path: string) => path.slice(root.length + 1).replaceAll('\\', '/')
@@ -36,6 +55,18 @@ describe('findLinks', () => {
       ['b/deep/er', 'src/b'],
       ['src/a/inner', 'src/c'],
     ])
+  })
+
+  it('puts them in the order of their paths, whatever order the disk answers in', () => {
+    for (const path of ['b', 'c/x', 'a', 'c/a']) link(path, `src/${path}`)
+    disk.isBackwards = true
+    try {
+      // Without this the test would pass by luck.
+      expect(readdirSync(root).indexOf('b')).toBeGreaterThan(-1)
+      expect(findLinks(root).map(({ path }) => shown(path))).toEqual(['a', 'b', 'c/a', 'c/x'])
+    } finally {
+      disk.isBackwards = false
+    }
   })
 
   it('stays out of folders on request', () => {

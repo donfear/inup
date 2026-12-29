@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -243,6 +251,17 @@ describe('PackageManagerDetector', () => {
         expect(PackageManagerDetector.detect(member).name).toBe('pnpm')
         // Whose folder it is was not the question here.
         expect(PackageManagerDetector.detectQuietly(member)).toBe('npm')
+      })
+
+      it('finds the workspace of a member when it is started through a link to it', () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        writeFileSync(join(testDir, 'yarn.lock'), '')
+        const member = makeMember(testDir)
+        writeFileSync(join(member, 'package-lock.json'), '{}')
+        const shortcut = join(testDir, 'shortcut')
+        symlinkSync(member, shortcut, 'junction')
+
+        expect(PackageManagerDetector.detect(shortcut).name).toBe('yarn')
       })
 
       it('takes pnpm-workspace.yaml for pnpm where there is no lockfile, and says nothing', () => {
