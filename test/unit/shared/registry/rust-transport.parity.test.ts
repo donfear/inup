@@ -125,6 +125,27 @@ describe.skipIf(!built && !required)('native transport parity', () => {
     }
   )
 
+  it('asks for the full document and keeps its publish times', async () => {
+    const full = {
+      ...packument,
+      time: { created: 'c', '1.0.0': '2020-01-01T00:00:00.000Z', '1.2.0': 'b' },
+    }
+    const parsed = parseVersions(JSON.stringify(full))
+    routes.set('/full', (res) =>
+      res
+        .writeHead(200, { etag: 'W/"full"', 'content-encoding': 'br' })
+        .end(brotliCompressSync(Buffer.from(JSON.stringify(full))))
+    )
+    const cacheFile = join(tmp, 'full.json')
+
+    const outcome = await fetchPath('/full', { cacheFile, fullMetadata: true })
+
+    expect(parsed.publishTimes).toBeDefined()
+    expect(JSON.parse(outcome.dataJson ?? 'null')).toEqual(JSON.parse(JSON.stringify(parsed)))
+    expect(readFileSync(cacheFile, 'utf8')).toBe(JSON.stringify({ etag: 'W/"full"', data: parsed }))
+    expect(seen.get('/full')?.accept).toBe('application/json')
+  })
+
   it('revalidates with the stored ETag and reuses the cached data on 304', async () => {
     const cacheFile = join(tmp, 'revalidate.json')
     writeFileSync(cacheFile, JSON.stringify({ etag: 'W/"v7"', data: expected }))

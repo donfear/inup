@@ -47,6 +47,8 @@ pub struct FetchRequest {
   pub authorization: Option<String>,
   /// ETag cache entry to revalidate against and to write on a 200; null = no cache.
   pub cache_file: Option<String>,
+  /// Ask for the full document, which has the publish times, instead of the abbreviated one.
+  pub full_metadata: Option<bool>,
   /// Id for `cancelFetch`.
   pub request_id: Option<u32>,
   /// Overrides the 30 s allowed until the headers arrive, then between body chunks (tests).
@@ -220,7 +222,14 @@ async fn run(request: FetchRequest, started: Instant) -> FetchOutcome {
 
   let mut http = client
     .get(&request.url)
-    .header("accept", "application/vnd.npm.install-v1+json")
+    .header(
+      "accept",
+      if request.full_metadata == Some(true) {
+        "application/json"
+      } else {
+        "application/vnd.npm.install-v1+json"
+      },
+    )
     .header("accept-encoding", "gzip, deflate, br");
   if let Some(auth) = &request.authorization {
     http = http.header("authorization", auth);
@@ -405,6 +414,7 @@ mod tests {
       url,
       authorization: Some("Bearer made-up".into()),
       cache_file: None,
+      full_metadata: None,
       request_id: None,
       headers_timeout_ms: Some(5_000),
     };

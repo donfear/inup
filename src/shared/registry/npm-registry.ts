@@ -254,19 +254,14 @@ async function decompressBody(raw: Buffer, encoding: string | undefined): Promis
  * Turn a 200 body into version data and persist its ETag entry for the next
  * run's conditional request. Uses the Rust core when one is loaded; if it
  * fails, the TypeScript path handles the body.
- *
- * The Rust decoder reads only the fields of the abbreviated document and drops
- * `time`, so a full-packument body is always decoded in TypeScript — otherwise
- * the publish times the release-age policy needs would vanish silently.
  */
 async function decodePackument(
   raw: Buffer,
   encoding: string | undefined,
   cacheKey: string,
-  etag: string | undefined,
-  fullMetadata: boolean
+  etag: string | undefined
 ): Promise<PackageVersionData> {
-  const rustDecode = fullMetadata ? null : packumentDecoder()
+  const rustDecode = packumentDecoder()
   if (rustDecode) {
     let cache: PackumentDecodeRequest['cache'] = null
     if (etag) {
@@ -320,13 +315,15 @@ async function attemptNative(
   transport: NativeTransport,
   target: RegistryTarget,
   path: string,
+  fullMetadata: boolean,
   signal?: AbortSignal
 ): Promise<RegistryAttemptOutcome | null> {
   const result = await transport.fetch(
     {
       url: `${target.origin}${path}`,
       authorization: target.authHeader,
-      cacheFile: etagFileFor(`${target.origin}${path}`),
+      cacheFile: etagFileFor(cacheKeyOf(target.origin, path, fullMetadata)),
+      fullMetadata,
     },
     signal
   )
@@ -374,12 +371,9 @@ async function attemptRegistryFetch(
   onChunk?: OnChunk,
   signal?: AbortSignal
 ): Promise<RegistryAttemptOutcome> {
-  // The native transport asks for — and its decoder keeps — only the abbreviated
-  // document, which carries no `time`. A run that needs publish times takes the
-  // JS path instead of silently losing the field the policy depends on.
-  const transport = fullMetadata ? null : nativeTransportFor(target.origin)
+  const transport = nativeTransportFor(target.origin)
   if (transport) {
-    const outcome = await attemptNative(transport, target, path, signal)
+    const outcome = await attemptNative(transport, target, path, fullMetadata, signal)
     if (outcome) return outcome
   }
   return attemptWithNodeHttp(target, path, fullMetadata, onChunk, signal)
@@ -452,7 +446,7 @@ async function attemptWithNodeHttp(
       .toLowerCase()
     const etagHeader = headers.etag
     const etag = (Array.isArray(etagHeader) ? etagHeader[0] : etagHeader)?.toString()
-    const data = await decodePackument(raw, encoding, cacheKey, etag, fullMetadata)
+    const data = await decodePackument(raw, encoding, cacheKey, etag)
 
     return {
       kind: 'success',

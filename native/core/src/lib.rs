@@ -37,6 +37,19 @@ pub struct Parsed {
   pub engines: Option<Vec<Note>>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub modified: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub publish_times: Option<PublishTimes>,
+}
+
+/// `publishTimes` of ParsedVersions: version and time, in the order of `all_versions` with
+/// `prerelease_versions` after it, which is the order of the keys of the object TypeScript builds.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PublishTimes(pub Vec<(String, String)>);
+
+impl Serialize for PublishTimes {
+  fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(self.0.iter().map(|(version, time)| (version, time)))
+  }
 }
 
 /// Mirrors `VersionNote` in src/shared/versions.ts: places in `all_versions`
@@ -132,6 +145,7 @@ mod tests {
         runs: vec![[0, 1]],
       }]),
       modified: None,
+      publish_times: None,
     }
   }
 
@@ -175,6 +189,10 @@ mod tests {
   fn cache_entry_matches_json_stringify() {
     let mut data = expected();
     data.modified = Some("2026-01-02".into());
+    data.publish_times = Some(PublishTimes(vec![
+      ("2.0.0".into(), "b".into()),
+      ("1.0.0".into(), "a".into()),
+    ]));
     data.deprecations = Some(vec![Note {
       text: "use \"b\"\n\u{1}\u{2028}/\u{7f}\u{e9}".into(),
       runs: vec![[1, 2]],
@@ -185,7 +203,8 @@ mod tests {
       r#"{"etag":"W/\"1\"","data":{"latestVersion":"2.0.0","allVersions":["2.0.0","1.0.0"],"#,
       r#""prereleaseVersions":[],"latestTag":"1.0.0","deprecations":[{"text":"use \"b\"\n"#,
       "\\u0001\u{2028}/\u{7f}\u{e9}",
-      r#"","runs":[[1,2]]}],"engines":[{"text":">=20","runs":[[0,1]]}],"modified":"2026-01-02"}}"#,
+      r#"","runs":[[1,2]]}],"engines":[{"text":">=20","runs":[[0,1]]}],"modified":"2026-01-02","#,
+      r#""publishTimes":{"2.0.0":"b","1.0.0":"a"}}}"#,
     ]
     .concat();
     assert_eq!(cache_entry_json("W/\"1\"", &data), want);

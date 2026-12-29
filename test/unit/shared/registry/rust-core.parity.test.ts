@@ -139,9 +139,69 @@ const packuments: Record<string, unknown> = {
   changedObject: { modified: { at: 'x' }, versions: {} },
   // The full document has it under `time`, not here.
   changedInTime: { time: { modified: '2026-01-02T03:04:05.000Z' }, versions: { '1.0.0': {} } },
+  // What the full document has on top: publish times, of which only those of listed versions count.
+  published: {
+    time: {
+      created: '2020-01-01T00:00:00.000Z',
+      modified: '2024-01-01T00:00:00.000Z',
+      '1.0.0': '2020-01-01T00:00:00.000Z',
+      '2.0.0': '2021-01-01T00:00:00.000Z',
+      '2.1.0-rc.1': '2022-01-01T00:00:00.000Z',
+      // Unpublished: there is a time and no version.
+      '1.5.0': '2020-06-01T00:00:00.000Z',
+      unpublished: { time: 'x', versions: ['1.5.0'] },
+    },
+    'dist-tags': { latest: '2.0.0' },
+    versions: { '1.0.0': {}, '2.1.0-rc.1': {}, '2.0.0': {}, 'not-a-version': {} },
+  },
+  publishedInPart: { time: { '1.0.0': 'é \u2028 "x"' }, versions: { '1.0.0': {}, '2.0.0': {} } },
+  timesThatAreNoText: {
+    time: { '1.0.0': 1, '1.1.0': null, '1.2.0': {}, '1.3.0': ['x'], '1.4.0': true, '1.5.0': '' },
+    versions: Object.fromEntries(
+      ['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0'].map((version) => [version, {}])
+    ),
+  },
+  noTimeOfAListedVersion: { time: { created: 'x', '9.0.0': 'y' }, versions: { '1.0.0': {} } },
+  emptyTime: { time: {}, versions: { '1.0.0': {} } },
+  nullTime: { time: null, versions: { '1.0.0': {} } },
+  numberTime: { time: 7, versions: { '1.0.0': {} } },
+  textTime: { time: '1.0.0', versions: { '1.0.0': {} } },
+  trueTime: { time: true, versions: { '1.0.0': {} } },
+  arrayTime: { time: ['2020-01-01'], versions: { '1.0.0': {} } },
+  timeAndNoVersions: { time: { '1.0.0': 'x' } },
   noVersions: { name: 'x' },
   nullVersions: { versions: null },
   arrayVersions: { versions: [1, 2] },
+}
+
+// What no object literal can say: a key twice, and half a surrogate pair.
+const texts: Record<string, string> = {
+  timeTwice: '{"time":{"1.0.0":"a"},"versions":{"1.0.0":{}},"time":{"1.0.0":"b"}}',
+  timeTwiceTheLastNoObject: '{"time":{"1.0.0":"a"},"versions":{"1.0.0":{}},"time":null}',
+  versionTimedTwice:
+    '{"time":{"1.0.0":"a","2.0.0":"b","1.0.0":"c"},"versions":{"1.0.0":{},"2.0.0":{}}}',
+  versionTimedTwiceTheLastNoText: '{"time":{"1.0.0":"a","1.0.0":1},"versions":{"1.0.0":{}}}',
+  escapedVersionInTime: '{"time":{"\\u0031.0.0":"a"},"versions":{"1.0.0":{}}}',
+  halfAPairAsAKeyInTime: '{"time":{"\\ud800":"x","1.0.0":"a"},"versions":{"1.0.0":{}}}',
+}
+
+// Random documents around the publish times: any version may lack one, have something else
+// there, or have it for a version that is gone.
+const random = (() => {
+  let state = 20261229
+  return (n: number) => {
+    state = (state * 48271) % 0x7fffffff
+    return state % n
+  }
+})()
+const someVersion = () => `1.${random(3)}.${random(2)}${['', '', '', '-rc.1', '+b'][random(5)]}`
+const someValue = () =>
+  ['"2020-01-01T00:00:00.000Z"', '"x"', '""', 'null', '3', '{}', '[]', 'false'][random(8)]
+for (let i = 0; i < 200; i++) {
+  const versions = Array.from({ length: random(8) }, () => `"${someVersion()}":{}`)
+  const times = Array.from({ length: random(10) }, () => `"${someVersion()}":${someValue()}`)
+  const time = random(8) ? `{${times.join()}}` : someValue()
+  texts[`random${i}`] = `{"time":${time},"versions":{${versions.join()}}}`
 }
 
 const encodings: Record<string, (body: Buffer) => Buffer> = {
@@ -236,6 +296,33 @@ describe.skipIf(!built && !required)('native core parity', () => {
       }
     })
   }
+
+  it('matches parseVersions and writeEtag for text that repeats keys or breaks a pair', async () => {
+    const decode = decoder()
+    let timed = 0
+    for (const [name, text] of Object.entries(texts)) {
+      const expected = parseVersions(text)
+      const file = join(tmp, `${name}.json`)
+      const result = await decode({
+        raw: Buffer.from(text),
+        encoding: '',
+        cache: { file, etag: 'e' },
+      })
+      expect(result, text).toEqual(expected)
+      expect(readFileSync(file, 'utf8'), text).toBe(JSON.stringify({ etag: 'e', data: expected }))
+      if (expected.publishTimes) timed++
+    }
+    expect(timed).toBeGreaterThan(30)
+  })
+
+  it('keeps the other publish times when one is half a surrogate pair', async () => {
+    const text = '{"time":{"1.0.0":"\\ud800","2.0.0":"b"},"versions":{"1.0.0":{},"2.0.0":{}}}'
+    const result = await decoder()({ raw: Buffer.from(text), encoding: '', cache: null })
+    // Neither is a date to anything that reads it: the one that is stays as it was.
+    expect(result.publishTimes?.['2.0.0']).toBe('b')
+    expect(Object.keys(result.publishTimes ?? {})).toEqual(['2.0.0', '1.0.0'])
+    expect(Date.parse(result.publishTimes?.['1.0.0'] ?? '')).toBeNaN()
+  })
 
   it('rejects bodies the TypeScript decoder would reject', async () => {
     await expect(

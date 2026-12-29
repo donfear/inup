@@ -26,6 +26,7 @@ const packument = {
   name: 'smoke',
   'dist-tags': { latest: '1.2.0' },
   modified: '2026-01-02T03:04:05.000Z',
+  time: { created: '2020-01-01', '1.2.0': '2021-02-03T04:05:06.000Z' },
   versions: {
     '1.0.0': {},
     '1.10.0': { deprecated: 'use 2.x', engines: { node: '>=18' } },
@@ -42,6 +43,7 @@ const expected = {
   deprecations: [{ text: 'use 2.x', runs: [[0, 1]] }],
   engines: [{ text: '>=18', runs: [[0, 1]] }],
   modified: '2026-01-02T03:04:05.000Z',
+  publishTimes: { '1.2.0': '2021-02-03T04:05:06.000Z' },
 }
 
 function listen(handler) {
@@ -67,7 +69,7 @@ async function main() {
   for (const [label, [encoding, raw]] of Object.entries(bodies)) {
     const cacheFile = path.join(tmp, `${label}.json`)
     const result = await addon.decodePackument(raw, encoding, cacheFile, 'W/"smoke"')
-    assert.deepEqual({ ...result }, expected, `decode ${label}`)
+    assert.deepEqual(JSON.parse(result), expected, `decode ${label}`)
     assert.equal(
       fs.readFileSync(cacheFile, 'utf8'),
       JSON.stringify({ etag: 'W/"smoke"', data: expected }),

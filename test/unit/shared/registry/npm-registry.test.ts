@@ -46,6 +46,7 @@ import { join } from 'node:path'
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
 import { debugLog } from '../../../../src/shared/debug-logger'
 import {
+  etagFileFor,
   readEtag,
   setEtagCacheEnabled,
   setEtagCacheRoot,
@@ -96,6 +97,8 @@ const makeErrBody = (statusCode: number): MockResponse => ({
 
 /** A window so long that every package is asked for in full, as for the publish times. */
 const FULL_DOCUMENTS = { minutes: 30 * 24 * 60, isExempt: () => false }
+
+import { parseVersions } from '../../../../src/shared/versions'
 
 describe('npm-registry', () => {
   const requestMock = vi.fn<(opts: { path: string }) => Promise<MockResponse>>()
@@ -1300,43 +1303,54 @@ describe('npm-registry', () => {
         expect(readEtag('https://registry.npmjs.org/demo-pkg#full')?.etag).toBe('W/"full"')
       })
 
-      it('bypasses the native transport, which can only ask for the abbreviated document', async () => {
-        // The addon hardcodes the install-v1 accept header and its parser drops `time`.
-        // Using it for a cooldown run would lose the field the policy depends on.
-        const fetch = vi.fn(async () => {
-          throw new Error('the native transport must not be used for a full packument')
-        })
-        nativeTransportMock.mockReturnValue({ fetch, takeReceivedBytes: vi.fn(() => 0) })
-        requestMock.mockImplementation(async () => ({
-          statusCode: 200,
-          body: JSON.stringify(fullBody),
+      it('asks the native transport for the full document, under its own cache entry', async () => {
+        const fetch = vi.fn(async (_request: unknown) => ({
+          kind: 'success',
+          dataJson: JSON.stringify(parseVersions(JSON.stringify(fullBody))),
+          revalidated: false,
+          bytes: 10,
+          latencyMs: 1,
+          status: 200,
         }))
+        nativeTransportMock.mockReturnValue({ fetch, takeReceivedBytes: vi.fn(() => 0) })
 
         const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
+        clearPackageCache()
+        await fetchPackageVersions(['demo-pkg'])
 
-        expect(fetch).not.toHaveBeenCalled()
+        const [full, short] = fetch.mock.calls.map(
+          ([request]) => request as { fullMetadata?: boolean; cacheFile: string }
+        )
+        expect(full.fullMetadata).toBe(true)
+        expect(short.fullMetadata).toBe(false)
+        expect(full.cacheFile).not.toBe(short.cacheFile)
+        expect(full.cacheFile).toBe(etagFileFor('https://registry.npmjs.org/demo-pkg#full'))
         expect(result.get('demo-pkg')?.publishTimes).toBeDefined()
         nativeTransportMock.mockReset()
         nativeTransportMock.mockReturnValue(null)
       })
 
-      it('bypasses the Rust decoder, whose parsed shape has no publish times', async () => {
-        const decode = vi.fn(async () => ({
-          latestVersion: '1.1.0',
-          allVersions: ['1.1.0', '1.0.0'],
-          prereleaseVersions: [],
-        }))
+      it('gives the Rust decoder a full document too', async () => {
+        const data = parseVersions(JSON.stringify(fullBody))
+        const decode = vi.fn(async () => data)
         packumentDecoderMock.mockReturnValue(decode)
         requestMock.mockImplementation(async () => ({
           statusCode: 200,
           body: JSON.stringify(fullBody),
-          headers: { 'content-encoding': 'identity' },
+          headers: { 'content-encoding': 'identity', etag: 'W/"full"' },
         }))
 
         const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
 
-        expect(decode).not.toHaveBeenCalled()
-        expect(result.get('demo-pkg')?.publishTimes).toBeDefined()
+        expect(decode).toHaveBeenCalledWith(
+          expect.objectContaining({
+            cache: {
+              file: etagFileFor('https://registry.npmjs.org/demo-pkg#full'),
+              etag: 'W/"full"',
+            },
+          })
+        )
+        expect(result.get('demo-pkg')?.publishTimes).toEqual(data.publishTimes)
         packumentDecoderMock.mockReset()
         packumentDecoderMock.mockReturnValue(null)
       })

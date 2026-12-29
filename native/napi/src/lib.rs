@@ -14,46 +14,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
-/// `ParsedVersions` as a plain JS object; `None` arrives as null.
-#[napi(object)]
-pub struct ParsedVersions {
-  pub latest_version: String,
-  pub all_versions: Vec<String>,
-  pub prerelease_versions: Vec<String>,
-  pub latest_tag: Option<String>,
-  pub deprecations: Option<Vec<VersionNote>>,
-  pub engines: Option<Vec<VersionNote>>,
-  pub modified: Option<String>,
-}
-
-#[napi(object)]
-pub struct VersionNote {
-  pub text: String,
-  pub runs: Vec<Vec<u32>>,
-}
-
-impl From<inup_core::Parsed> for ParsedVersions {
-  fn from(p: inup_core::Parsed) -> Self {
-    ParsedVersions {
-      latest_version: p.latest_version,
-      all_versions: p.all_versions,
-      prerelease_versions: p.prerelease_versions,
-      latest_tag: p.latest_tag,
-      deprecations: p.deprecations.map(version_notes),
-      engines: p.engines.map(version_notes),
-      modified: p.modified,
-    }
-  }
-}
-
-fn version_notes(notes: Vec<inup_core::Note>) -> Vec<VersionNote> {
-  let into_js = |inup_core::Note { text, runs }| VersionNote {
-    text,
-    runs: runs.into_iter().map(Vec::from).collect(),
-  };
-  notes.into_iter().map(into_js).collect()
-}
-
 /// Contract version; the loader only uses an addon reporting what it expects.
 #[napi]
 pub fn abi_version() -> u32 {
@@ -87,7 +47,8 @@ impl DecodeTask {
 
 impl Task for DecodeTask {
   type Output = inup_core::Parsed;
-  type JsValue = ParsedVersions;
+  /// `ParsedVersions` as JSON text, as `fetchPackument` hands it over.
+  type JsValue = String;
 
   fn compute(&mut self) -> Result<Self::Output> {
     // `#[napi(catch_unwind)]` only guards synchronous exports; this runs on the
@@ -101,7 +62,7 @@ impl Task for DecodeTask {
   }
 
   fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
-    Ok(output.into())
+    Ok(inup_core::parsed_json(&output))
   }
 }
 

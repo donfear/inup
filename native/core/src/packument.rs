@@ -1,6 +1,6 @@
-//! Streaming packument parse: only the `versions` keys, their `deprecated` /
-//! `engines`, the `latest` tag and `modified` are materialized; everything else
-//! is skipped.
+//! Streaming packument parse, abbreviated or full document: only the `versions` keys, their
+//! `deprecated` / `engines`, the `latest` tag, `modified` and the publish times of those versions
+//! are materialized; everything else is skipped.
 //! One pass over the text: it has megabytes, and hardly any of it is kept.
 
 use std::borrow::Cow;
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::semver::{is_strict_triple, Version};
-use crate::{Error, Note, Parsed};
+use crate::{Error, Note, Parsed, PublishTimes};
 
 /// `versions` in document order: (version key, what is kept of its manifest).
 type Entries<'a> = Vec<(Cow<'a, str>, Manifest<'a>)>;
@@ -23,6 +23,7 @@ struct Packument<'a> {
   versions: Entries<'a>,
   dist_tags: Option<&'a RawValue>,
   modified: Option<&'a RawValue>,
+  time: Option<&'a RawValue>,
 }
 
 /// Port of `parseVersions(raw)` from src/shared/versions.ts.
@@ -73,7 +74,61 @@ pub fn parse_versions(bytes: &[u8]) -> Result<Parsed, Error> {
     modified: packument
       .modified
       .and_then(|raw| serde_json::from_str(raw.get()).ok()),
+    publish_times: packument
+      .time
+      .and_then(|raw| publish_times(raw, stable.iter().chain(&prerelease))),
   })
+}
+
+/// The entries of `time` for the listed versions, those that are strings. None when there is none:
+/// to the release-age cooldown an empty map and no publish times are the same.
+fn publish_times<'t, 'v: 't>(
+  time: &RawValue,
+  versions: impl Iterator<Item = &'t (Version<'v>, &'v str, Manifest<'v>)>,
+) -> Option<PublishTimes> {
+  if !time.get().starts_with('{') {
+    return None;
+  }
+  // A repeated key: the last one wins, as in JSON.parse.
+  let times: HashMap<Text<'_>, &RawValue> = serde_json::from_str(time.get()).ok()?;
+  let collected: Vec<(String, String)> = versions
+    .filter_map(|(_, key, _)| {
+      let raw = times.get(&Text(Cow::Borrowed(key.as_bytes())))?.get();
+      if !raw.starts_with('"') {
+        return None;
+      }
+      let text = Text::deserialize(&mut serde_json::Deserializer::from_str(raw)).ok()?;
+      Some((
+        (*key).to_owned(),
+        String::from_utf8_lossy(&text.0).into_owned(),
+      ))
+    })
+    .collect();
+  (!collected.is_empty()).then_some(PublishTimes(collected))
+}
+
+/// A JSON string as bytes, which also takes an escape that is half a surrogate pair: JSON.parse
+/// does, and one in `time` must not cost a package its other publish times.
+#[derive(PartialEq, Eq, Hash)]
+struct Text<'a>(Cow<'a, [u8]>);
+
+impl<'de> Deserialize<'de> for Text<'de> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    struct TextVisitor;
+    impl<'de> Visitor<'de> for TextVisitor {
+      type Value = Text<'de>;
+      fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a string")
+      }
+      fn visit_borrowed_bytes<E>(self, v: &'de [u8]) -> Result<Self::Value, E> {
+        Ok(Text(Cow::Borrowed(v)))
+      }
+      fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E> {
+        Ok(Text(Cow::Owned(v.to_vec())))
+      }
+    }
+    deserializer.deserialize_bytes(TextVisitor)
+  }
 }
 
 /// `dist-tags.latest`, when it names a published version.
@@ -217,7 +272,7 @@ impl<'de> de::Deserialize<'de> for Key<'de> {
   }
 }
 
-/// The root document: keep `versions`, `dist-tags` and `modified`, skip every other field.
+/// The root document: keep `versions`, `dist-tags`, `modified` and `time`, skip every other field.
 struct PackumentVisitor;
 
 impl<'de> Visitor<'de> for PackumentVisitor {
@@ -233,6 +288,7 @@ impl<'de> Visitor<'de> for PackumentVisitor {
         "versions" => packument.versions = map.next_value_seed(VersionEntries)?,
         "dist-tags" => packument.dist_tags = Some(map.next_value()?),
         "modified" => packument.modified = Some(map.next_value()?),
+        "time" => packument.time = Some(map.next_value()?),
         _ => {
           map.next_value::<IgnoredAny>()?;
         }
@@ -479,6 +535,44 @@ mod tests {
       assert_eq!(changed(other), None, "{other}");
     }
     assert_eq!(parse(r#"{"versions":{}}"#).modified, None);
+  }
+
+  #[test]
+  fn has_the_publish_times_of_the_listed_versions_that_are_text() {
+    let times = |time: &str| {
+      parse(&format!(
+        r#"{{"time":{time},"versions":{{"1.0.0":{{}},"2.0.0":{{}},"3.0.0-rc.1":{{}},"nope":{{}}}}}}"#
+      ))
+      .publish_times
+      .map(|times| times.0)
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(
+      times(r#"{"created":"c","3.0.0-rc.1":"r","1.0.0":"x","nope":"n","1.0.0":"a","2.0.0":"b"}"#),
+      Some(vec![
+        pair("2.0.0", "b"),
+        pair("1.0.0", "a"),
+        pair("3.0.0-rc.1", "r")
+      ])
+    );
+    // A later value that is no text takes the version out, and half a surrogate pair stays in.
+    assert_eq!(
+      times(r#"{"1.0.0":"a","1.0.0":1,"2.0.0":"\ud800","3.0.0-rc.1":null,"\ud800":"x"}"#)
+        .map(|times| times.len()),
+      Some(1)
+    );
+    for none in [
+      "null",
+      "1",
+      "true",
+      r#""1.0.0""#,
+      r#"["a"]"#,
+      "{}",
+      r#"{"created":"c"}"#,
+      r#"{"1.0.0":{}}"#,
+    ] {
+      assert_eq!(times(none), None, "{none}");
+    }
   }
 
   #[test]
