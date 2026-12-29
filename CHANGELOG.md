@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-29
+
 ### Security
 
 - A dependency on a package of your own workspace, by version (`"@acme/ui": "^1.0.0"`), is no longer replaced by whatever the registry has under that name. inup looked it up like any other, so `--apply` and the picker could write a stranger's newer version over your own package. Now, when your package manager links it, inup leaves it alone and sends the name nowhere. When the range doesn't fit your version, or pnpm isn't told to link, it comes from the registry and a warning says so. The name of a package with `"private": true` is not sent for a version that the package has. pnpm can still install a newer version from the registry for such a range unless `preferWorkspacePackages` is on; `workspace:^` rules it out. ([guide](docs/guide/faq.md#what-about-dependencies-between-the-packages-of-my-workspace))
@@ -686,7 +688,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - Initial release, as `pnpm-upgrade-interactive`: find every `package.json` in a pnpm workspace, ask `pnpm view` for newer versions, pick what to upgrade from an interactive list, and have `pnpm install` run for you afterwards. Built for monorepos, where the alternative is opening a dozen files by hand.
 
-[Unreleased]: https://github.com/donfear/inup/compare/v1.9.1...HEAD
+[Unreleased]: https://github.com/donfear/inup/compare/v1.9.2...HEAD
+[1.9.2]: https://github.com/donfear/inup/compare/v1.9.1...v1.9.2
 [1.9.1]: https://github.com/donfear/inup/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/donfear/inup/compare/v1.8.8...v1.9.0
 [1.8.8]: https://github.com/donfear/inup/compare/v1.8.7...v1.8.8
