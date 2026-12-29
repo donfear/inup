@@ -819,6 +819,8 @@ const ROWS: Row[] = [
       'lockb/tools/x/package.json': { name: 'x' },
       // Linked by the name of its folder, as npm and Bun do it for a package without one.
       'lockb/tools/bare/package.json': {},
+      // Somebody is in the middle of editing it: nothing is known, and nothing fails.
+      'lockb/tools/torn/package.json': '{',
       'broken/package-lock.json': '{',
       'none/tools/x/package.json': { name: 'x' },
     },
@@ -833,6 +835,7 @@ const ROWS: Row[] = [
       'lockb/templates/a': UNKNOWN,
       'lockb/tools/x': `${BUN} in lockb`,
       'lockb/tools/bare': `${BUN} in lockb`,
+      'lockb/tools/torn': UNKNOWN,
       'broken/templates/a': UNKNOWN,
       // Without any lockfile, what the package manager linked is all there is.
       'none/tools/x': `${NPM} in none`,

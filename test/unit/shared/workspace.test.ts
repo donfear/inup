@@ -40,6 +40,7 @@ describe('workspace', () => {
   const ALL = ['npm', 'bun', 'pnpm', 'yarn 1', 'yarn 4']
   const GLOBS: [globs: string[], dir: string, yes: string[]][] = [
     [['packages/*'], 'packages/app', ALL],
+    [[], 'packages/app', []],
     [['packages/*'], 'examples/app', []],
     [['packages/*'], 'packages/app/fixtures/x', []],
     [['packages/app'], 'packages/app', ALL],
@@ -86,8 +87,11 @@ describe('workspace', () => {
 
     const lockfiles = { 'yarn 1': '# yarn lockfile v1\n', 'yarn 4': '__metadata:\n  version: 9\n' }
     for (const [version, lockfile] of Object.entries(lockfiles)) {
-      write('w/yarn.lock', lockfile)
-      expect(listing(join('w', dir), 'yarn').root).toBe(yes.includes(version) ? 'w' : undefined)
+      for (const form of ['w', 'object']) {
+        write(`${form}/yarn.lock`, lockfile)
+        const expected = yes.includes(version) ? form : undefined
+        expect(listing(join(form, dir), 'yarn').root).toBe(expected)
+      }
     }
 
     write('pnpm/pnpm-workspace.yaml', JSON.stringify({ packages: globs }))

@@ -245,11 +245,10 @@ export class InstallPlaces {
    * a project that Yarn 1 excludes, it is installed in its own folder too when it has a lockfile.
    */
   private lockedIn(folder: string, paths: ProjectPath[]): WorkspaceOf[] {
-    const real = this.real(folder)
     const around = paths.flatMap(({ path }) => findWorkspacesAround(path, this.read))
     const roots = new Set(around.map(({ root }) => root))
     return [...roots].flatMap((root) => {
-      const member = this.real(root) === real ? undefined : this.lockedPath(root, folder, paths)
+      const member = this.lockedPath(root, folder, paths)
       return member ? [{ root: this.outermost(root), excludes: true, member }] : []
     })
   }
