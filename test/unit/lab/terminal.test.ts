@@ -53,6 +53,13 @@ describe.skipIf(why)(`LabTerminal${why && `, skipped: ${why}`}`, () => {
     expect(checks(checkExit(app, 1))).toEqual(['exit'])
   })
 
+  it('reports the instructions the program ran, where the system can tell', async () => {
+    const app = await run('for (let i = 0, sum = 0; i < 2e7; i++) sum += i; process.exit(0)')
+    const { instructions } = await app.ended()
+    if (process.platform === 'darwin') expect(instructions).toBeGreaterThan(2e7)
+    else expect(instructions).toBeNull()
+  })
+
   it('answers null for a key that changes nothing', async () => {
     const app = await run('')
     expect(await app.press('x')).toBeNull()

@@ -92,6 +92,54 @@ describe('presets', () => {
   })
 })
 
+describe('speed presets', () => {
+  const folders = (paths: string[]) =>
+    new Set(paths.map((path) => path.slice(0, path.lastIndexOf('/'))))
+
+  it.each(['folders', 'star', 'patch'])(
+    '%s has 40,000 folders of output that git ignores',
+    (name) => {
+      const { files, output = [], git } = buildPreset(name)
+      const ignored = files['.gitignore'].trim().split('\n')
+      expect(git).toBe(true)
+      expect(folders(output).size).toBeGreaterThanOrEqual(40_000)
+      expect(output.every((path) => ignored.some((line) => path.startsWith(line)))).toBe(true)
+      // None that inup would leave out by its name.
+      const skipped =
+        /(^|\/)(node_modules|dist|build|coverage|out|lib|es|esm|cjs|\.[^/]*|__[^/]*)\//
+      expect(output.filter((path) => skipped.test(path))).toEqual([])
+    }
+  )
+
+  it('has one workspace that lists everything, and one with a patch for one version', () => {
+    expect(buildPreset('star').files['pnpm-workspace.yaml']).toContain("- '**'")
+    const { files, rows } = buildPreset('patch')
+    const [, name, version] = /^ {2}'(.+)@([\d.]+)': /m.exec(files['pnpm-workspace.yaml']) ?? []
+    expect(files[`patches/${name.replace('/', '__')}@${version}.patch`]).toBeDefined()
+    // Up to date, so that the rows stay as they are.
+    expect(rows.map((row) => row.name)).not.toContain(name)
+  })
+
+  it.each(['history', 'pnpm11', 'release-age'])('%s has packages with long histories', (name) => {
+    const versions = buildPreset(name).packages.map(({ releases }) => releases.length)
+    expect(Math.max(...versions)).toBeGreaterThan(1000)
+    expect(versions.reduce((sum, one) => sum + one)).toBeGreaterThan(10_000)
+  })
+
+  it('holds young versions back where the project asks for that, and not by the default', () => {
+    const [byDefault, asked] = ['pnpm11', 'release-age'].map(buildPreset)
+    for (const project of [byDefault, asked]) {
+      expect(project.files['package.json']).toContain('pnpm@11')
+      const ages = project.packages.flatMap(({ releases }) => releases.map((one) => one.ageDays))
+      expect(ages.filter((age) => age !== undefined && age < 1).length).toBeGreaterThan(10)
+    }
+    expect(byDefault.files['pnpm-workspace.yaml']).not.toContain('minimumReleaseAge')
+    expect(byDefault.rows.some((row) => row.held)).toBe(false)
+    expect(asked.files['pnpm-workspace.yaml']).toContain('minimumReleaseAge: 1440')
+    expect(asked.rows.some((row) => row.held)).toBe(true)
+  })
+})
+
 describe('marks', () => {
   it('names the severity as it is, and what there is to say about the newest version', () => {
     const marks = (preset: string) =>

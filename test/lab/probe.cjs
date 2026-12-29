@@ -7,7 +7,8 @@
 //   Any other connection is refused and written down, and the native core, which connects without
 //   Node, stays off: a checkout has one after `pnpm native:build`.
 // - The event loop is watched. While it is blocked nothing is drawn and no key is handled, so a
-//   block is what a user feels as a freeze. The spans are written out when the process exits.
+//   block is what a user feels as a freeze. The spans are written out when the process exits,
+//   with the processor time and the memory that it took.
 // - On SIGUSR2 it prints a mark that no terminal shows, as soon as every key and timer that was
 //   waiting has been handled. The lab then knows that a key did nothing, instead of guessing it
 //   from a screen that stays the same for a while, which a busy machine makes wrong.
@@ -75,7 +76,10 @@ if (process.argv[1] === INUP_LAB_CLI && require('node:worker_threads').isMainThr
   }
 
   process.on('exit', () => {
-    const report = { startedAt: performance.timeOrigin, blocked }
+    const { user, system } = process.cpuUsage()
+    const cpuMs = Math.round((user + system) / 1000)
+    const memoryMb = Math.round(process.resourceUsage().maxRSS / 1024)
+    const report = { startedAt: performance.timeOrigin, blocked, cpuMs, memoryMb }
     require('node:fs').writeFileSync(INUP_LAB_PROBE, JSON.stringify(report))
   })
 }

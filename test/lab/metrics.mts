@@ -23,6 +23,8 @@ export interface Metrics {
   longestBlock: number | null
   cpu: number | null
   memoryMb: number | null
+  /** Instructions the processor ran, in millions: the same on a busy computer. See work.mts. */
+  work: number | null
 }
 
 export const METRIC_UNITS: Record<keyof Metrics, string> = {
@@ -38,6 +40,7 @@ export const METRIC_UNITS: Record<keyof Metrics, string> = {
   longestBlock: 'ms',
   cpu: 'ms',
   memoryMb: 'MB',
+  work: 'M',
 }
 
 export function median(values: number[]): number | null {
@@ -91,5 +94,6 @@ export function measure(
     longestBlock: exit === null ? null : Math.max(0, ...felt.map((block) => block.ms)),
     cpu: exit?.cpuMs ?? null,
     memoryMb: exit?.maxRssMb ?? null,
+    work: exit?.instructions ? Math.round(exit.instructions / 1e6) : null,
   }
 }

@@ -9,11 +9,11 @@ import { parseKeys, playSession, RESIZE, randomSession, type Session, shrink } f
 import { Catch, checkIssues, compareBuilds, describeFailure, tryUpgrade } from './hunt.mts'
 import { type Issue, IssueStore } from './issues.mts'
 import { KNOWN, type Known, knownFailure } from './known.mts'
-import { METRIC_UNITS, type Metrics, median } from './metrics.mts'
 import { PRESETS } from './presets.mts'
 import { NETWORKS, type Network } from './registry.mts'
-import { type Result, SCENARIOS, type Scenario, SPEED_RUNS, speedRun } from './scenarios.mts'
+import { type Result, SCENARIOS, type Scenario } from './scenarios.mts'
 import { ask, open, type Reply, SERVES, serve } from './session.mts'
+import { speed } from './speed.mts'
 import { noTerminal } from './terminal.mts'
 import { mainFinding, runUpgrade, type UpgradeCase } from './upgrades.mts'
 import { watch } from './watch.mts'
@@ -30,7 +30,9 @@ Build first: pnpm build
   pnpm lab upgrades             upgrade random repositories and compare every file (--seeds, --from);
                                 exits 1 on what test/lab/known.mts does not list
   pnpm lab upgrade <issue>      run the repository that was saved with an issue
-  pnpm lab speed                time the picker            --runs <n>      per preset (5)
+  pnpm lab speed [preset...]    time the picker and --json, --check, --agent, each with nothing
+                                cached and again, and count the processor's instructions
+      --runs <n>                per preset (5)
       --against <cli.js>        and compare with another build, taking turns
 
   pnpm lab next                 what to do now, for an agent that works by itself
@@ -401,33 +403,6 @@ async function replay(keys: string[]): Promise<number> {
   return report([played])
 }
 
-/** Takes turns between the builds, so that a busy moment hits both. */
-async function speed(): Promise<number> {
-  const builds = flags.against ? [cli, resolve(flags.against)] : [cli]
-  const runs = count('runs')
-  for (const [name, options] of Object.entries(SPEED_RUNS)) {
-    const samples = builds.map((): Metrics[] => [])
-    for (let run = 0; run < runs; run++) {
-      for (const [index, build] of builds.entries()) {
-        const { metrics, findings } = await speedRun(options)(build)
-        if (!metrics) throw new Error(findings[0]?.detail ?? 'no measurements')
-        samples[index].push(metrics)
-      }
-    }
-    console.log(`\n${name} (median of ${runs})${flags.against ? '  this build | the other' : ''}`)
-    for (const [metric, unit] of Object.entries(METRIC_UNITS)) {
-      const middle = samples.map((measured) =>
-        median(measured.map((one) => one[metric as keyof Metrics]).filter((one) => one !== null))
-      )
-      const spread = samples[0].map((one) => one[metric as keyof Metrics] ?? 0)
-      const range = `${Math.min(...spread)}-${Math.max(...spread)}`
-      const shown = middle.map((one) => `${one ?? '-'} ${unit}`.padStart(12)).join(' |')
-      console.log(`  ${metric.padEnd(14)}${shown}   (${range})`)
-    }
-  }
-  return 0
-}
-
 function list(): void {
   console.log('Scenarios')
   for (const { name, about } of SCENARIOS) console.log(`  ${name.padEnd(20)}${about}`)
@@ -480,7 +455,8 @@ async function main(): Promise<number> {
     case 'replay':
       return replay(rest)
     case 'speed':
-      return speed()
+      await speed(rest, flags.against ? [cli, resolve(flags.against)] : [cli], count('runs'))
+      return 0
     case 'watch':
       await watch(Number(flags.pace))
       return -1

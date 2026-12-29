@@ -29,6 +29,10 @@ export interface Project {
   rows: ExpectedRow[]
   /** No `.npmrc` names the registry, so inup asks npm's, which the lab stands in for. */
   publicRegistry?: true
+  /** Empty files that a build left behind. */
+  output?: string[]
+  /** A git repository with everything committed that it doesn't ignore. */
+  git?: boolean
 }
 
 /** Repeatable random numbers (mulberry32). */
@@ -298,21 +302,52 @@ const TYPES: DependencyType[] = [
   'optionalDependencies',
 ]
 
+/** How many versions packages in wide use have: most some dozens, a few thousands. */
+const HISTORIES = [20, 40, 80, 150, 300, 1500]
+
+/** Releases of earlier majors and nightly builds, none of which is ever offered. */
+function pastOf(installed: string, count: number): Release[] {
+  const major = semver.major(installed)
+  return Array.from({ length: count }, (_, i) => ({
+    version:
+      major > 0 && i % 2 ? `${i % major}.${Math.floor(i / 40)}.${i % 40}` : `${installed}-dev.${i}`,
+  }))
+}
+
+interface Shape {
+  packages?: number
+  workspaces?: number
+  /** As many versions as real packages have, instead of a handful. */
+  history?: boolean
+  /** A third of the packages has a newest version that is not a day old. */
+  young?: boolean
+  packageManager?: string
+  /** Days that the project holds young versions back for. */
+  cooldownDays?: number
+}
+
 /** A repository of made-up packages. The same numbers give the same repository. */
 export function randomProject(
   seed: number,
-  { packages = 60, workspaces = 0 }: { packages?: number; workspaces?: number } = {}
+  { packages = 60, workspaces = 0, ...shape }: Shape = {}
 ): Project {
   const random = new Random(seed)
+  // Apart, so that a project stays the same one with and without them.
+  const more = new Random(seed + 1)
   const project = new ProjectBuilder()
+  project.cooldownDays = shape.cooldownDays ?? 0
   const files = ['package.json']
-  project.manifest('package.json', { name: 'lab', private: true, packageManager: 'pnpm@10.0.0' })
+  const { packageManager = 'pnpm@10.0.0' } = shape
+  project.manifest('package.json', { name: 'lab', private: true, packageManager })
   for (let index = 0; index < workspaces; index++) {
     files.push(`packages/app-${index}/package.json`)
     project.manifest(files[index + 1])
   }
   for (let index = 0; index < packages; index++) {
     const { pkg, installed } = inventPackage(random, index)
+    const newest = pkg.releases.toSorted((a, b) => semver.rcompare(a.version, b.version))[0]
+    if (shape.young && newest.version !== installed && more.chance(0.35)) newest.ageDays = 0.5
+    if (shape.history) pkg.releases.unshift(...pastOf(installed, more.pick(HISTORIES)))
     project.add(pkg)
     if (workspaces > 0 && random.chance(0.12)) {
       const catalog = random.chance(0.6) ? 'default' : 'legacy'
@@ -468,6 +503,59 @@ function current(): Project {
   return project.build()
 }
 
+const OUTPUT = ['target', 'generated', 'tmp', 'public/static']
+
+/**
+ * The monorepo with 40,000 folders of build output beside it, which git ignores. None has a name
+ * that inup leaves out by itself, such as dist.
+ */
+function withOutput(): Project {
+  const project = randomProject(2, { packages: 180, workspaces: 14 })
+  const ignored = ['node_modules', ...OUTPUT].map((folder) => `${folder}/\n`).join('')
+  project.files['.gitignore'] = ignored
+  project.output = Array.from(
+    { length: 40_000 },
+    (_, i) => `${OUTPUT[i % OUTPUT.length]}/${Math.floor(i / 800)}/${i}/out.o`
+  )
+  project.git = true
+  return project
+}
+
+/** A workspace that takes every folder for a place where a member may be. */
+function listsEverything(): Project {
+  const project = withOutput()
+  project.files['pnpm-workspace.yaml'] = project.files['pnpm-workspace.yaml'].replace(
+    '- packages/*',
+    "- '**'"
+  )
+  return project
+}
+
+/** A patch for the version in use, of a package that has no other: pnpm installs that one patched. */
+function patched(): Project {
+  const project = withOutput()
+  const listed = new Set(project.rows.map((row) => row.name))
+  const { name, releases } = project.packages.find(
+    (pkg) => !listed.has(pkg.name) && project.files['package.json'].includes(`"${pkg.name}"`)
+  ) as LabPackage
+  const file = `patches/${name.replace('/', '__')}@${releases[0].version}.patch`
+  project.files[file] = `diff --git a/index.js b/index.js\n`
+  project.files['pnpm-workspace.yaml'] +=
+    `patchedDependencies:\n  '${name}@${releases[0].version}': ${file}\n`
+  return project
+}
+
+/** pnpm 11 holds a version that is not a day old back by itself. `asked` writes that down. */
+function pnpm11(asked: boolean): Project {
+  const project = randomProject(4, {
+    ...{ packages: 60, workspaces: 8, history: true, young: true },
+    packageManager: 'pnpm@11.9.0',
+    cooldownDays: asked ? 1 : 0,
+  })
+  if (asked) project.files['pnpm-workspace.yaml'] += 'minimumReleaseAge: 1440\n'
+  return project
+}
+
 export const PRESETS: Record<string, { about: string; build: () => Project }> = {
   mixed: { about: 'one of every badge, operator and dependency type (npm, 19 deps)', build: mixed },
   hostile: { about: 'escape codes, wide text, endless notes, failing lookups', build: hostile },
@@ -482,6 +570,24 @@ export const PRESETS: Record<string, { about: string; build: () => Project }> = 
     about: 'pnpm workspace: 121 projects, 1200 packages, catalogs',
     build: () => randomProject(3, { packages: 1200, workspaces: 120 }),
   },
+  history: {
+    about: '60 packages with as many versions as real ones have, 20,000 in all',
+    build: () => randomProject(1, { history: true }),
+  },
+  pnpm11: {
+    about: 'pnpm 11, young versions, long histories, its cooldown by default',
+    build: () => pnpm11(false),
+  },
+  'release-age': {
+    about: 'the same with the cooldown written in pnpm-workspace.yaml',
+    build: () => pnpm11(true),
+  },
+  folders: {
+    about: 'monorepo with 40,000 folders of build output that git ignores',
+    build: withOutput,
+  },
+  star: { about: "the same, and the workspace lists '**'", build: listsEverything },
+  patch: { about: 'the same, and a patch for one version of one package', build: patched },
 }
 
 /** A preset by name, or `random:<seed>` for a made-up workspace. */

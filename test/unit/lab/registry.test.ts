@@ -43,6 +43,16 @@ describe('the lab registry', () => {
     expect(registry?.pending()).toBe(0)
   })
 
+  it('leaves out the times and the descriptions for who asks for the short form, as npm does', async () => {
+    const get = await start()
+    const accept = 'application/vnd.npm.install-v1+json'
+    const short = await (await get('@acme%2ftool', { headers: { accept } })).json()
+    expect(Object.keys(short)).toEqual(['name', 'dist-tags', 'versions'])
+    expect(Object.keys(short.versions['1.0.0'])).toEqual(['name', 'version', 'dist'])
+    const full = await (await get('@acme%2ftool')).text()
+    expect(full.length).toBeGreaterThan(JSON.stringify(short).length * 1.5)
+  })
+
   it('has the tags and the peer ranges it is given', async () => {
     const peerDependencies = { host: '^1.0.0' }
     registry = await startRegistry([

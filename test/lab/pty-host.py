@@ -6,10 +6,11 @@ stdin   keystrokes for the command; closing it kills the command
 stdout  records of what happened when: a type, milliseconds since launch, a length, that many bytes
         "D": something was drawn    "K": a key reached the command
 fd 3    control lines: "resize 80x24" or "signal WINCH"
-fd 4    one JSON line once the command has exited: how it ended, what it cost,
-        and whether it gave the terminal back the way it got it
+fd 4    one JSON line once the command has exited: how it ended, what it cost (on macOS also
+        how many instructions it ran), and whether it gave the terminal back the way it got it
 """
 
+import ctypes
 import fcntl
 import json
 import os
@@ -39,6 +40,20 @@ def set_size(fd, size):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
 
+def instructions(pid):
+    """How many instructions the processor ran for `pid`, once it has ended. None but on macOS."""
+    if sys.platform != "darwin":
+        return None
+    libc = ctypes.CDLL(None)
+    siginfo = ctypes.create_string_buffer(256)
+    # waitid(P_PID, …, WEXITED | WNOWAIT): wait, but leave it there to be asked about.
+    if libc.waitid(1, pid, siginfo, 0x04 | 0x20):
+        return None
+    usage = (ctypes.c_uint64 * 64)()
+    # RUSAGE_INFO_V4, where ri_instructions is the 32nd number of 8 bytes.
+    return None if libc.proc_pid_rusage(pid, 4, usage) else usage[31]
+
+
 def shell(fd, report):
     """Run the command the way a shell does, and tell `report` how it left the terminal.
 
@@ -56,6 +71,7 @@ def shell(fd, report):
         os.closerange(3, 256)
         os.execvp(sys.argv[2], sys.argv[2:])
     os.write(report, b"%d\n" % pid)
+    retired = instructions(pid)
     _, status, usage = os.wait4(pid, 0)
     code = os.waitstatus_to_exitcode(status)
     result = {
@@ -64,6 +80,7 @@ def shell(fd, report):
         "cpuMs": round((usage.ru_utime + usage.ru_stime) * 1000),
         # Kilobytes on Linux, bytes on macOS.
         "maxRssMb": round(usage.ru_maxrss / (1024 if sys.platform != "darwin" else 1024 * 1024)),
+        "instructions": retired,
         "terminalRestored": before == settings(0),
     }
     termios.tcdrain(1)
