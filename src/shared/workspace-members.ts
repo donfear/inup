@@ -127,17 +127,23 @@ export class WorkspaceMembers {
     const where = `\`${name}\` ${spec} in ${shown(this.cwd, path)}`
     // As the package managers match it: a prerelease only where the range names one.
     const fits = (member: Member) => semver.satisfies(member.version ?? '', spec)
-    const own = this.rootsOf(folder).flatMap((root) => {
+    const named = this.rootsOf(folder).flatMap((root) => {
       const workspace = this.workspaces.get(root)
       const member = workspace?.members.get(name)
-      if (!workspace || !member || member.folder === folder) return []
+      if (!workspace || !member) return []
       return [{ ...workspace, member, fits: fits(member) }]
     })
 
-    if (own.some(({ fits, links }) => fits && links === true)) {
+    // npm, Yarn and Bun give a package itself for its own name. pnpm asks the registry for it.
+    const linked = named.some(
+      ({ fits, links, member, packageManager }) =>
+        fits && links === true && (member.folder !== folder || packageManager !== 'pnpm')
+    )
+    if (linked) {
       this.linked.add(name)
       return 'linked'
     }
+    const own = named.filter(({ member }) => member.folder !== folder)
 
     const described = (member: Member) =>
       `${shown(this.cwd, member.folder)} ${member.version ? `is ${member.version}` : 'has no version'}`

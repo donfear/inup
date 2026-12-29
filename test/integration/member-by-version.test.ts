@@ -130,6 +130,20 @@ describe('a dependency on a member of the workspace, by version', () => {
   )
 
   it(
+    'is left as it is where npm gives a package itself for its own name',
+    async () => {
+      const own = `{"name":"ui","version":"1.0.0","devDependencies":{"ui":"^1.0.0"}}`
+      cli.write('packages/ui/package.json', own)
+
+      await cli.inup(['--apply'])
+
+      expect(cli.read('packages/ui/package.json')).toBe(own)
+      expectOnlyChalkWritten()
+    },
+    SLOW
+  )
+
+  it(
     'is looked up where the package declares its own name, without a word about it',
     async () => {
       cli.write('packages/app/package.json', { name: 'app' })

@@ -253,6 +253,17 @@ export const ROWS: Record<string, Row[]> = {
       ...PRIVATE,
       ...TWO,
     }),
+    linkedMember(
+      'npm gives a member itself for its own name',
+      'npm@11.6.2',
+      {},
+      {
+        files: {
+          'work/packages/app/package.json': { ...APP, name: SECRET, version: '1.0.0' },
+          'work/packages/secret/package.json': { name: 'other', version: '1.0.0' },
+        },
+      }
+    ),
     lookedUp(
       'a private member that declares its own name, as in apps/storybook',
       'npm@11.6.2',

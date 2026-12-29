@@ -98,10 +98,7 @@ const isLocal = (one: UpgradeCase, manifest: Manifest, { name, spec }: Declarati
   one.manager !== 'pnpm' &&
   one.manifests.some(
     (other) =>
-      other !== manifest &&
-      isMember(other) &&
-      other.is?.name === name &&
-      semver.satisfies(other.is.version, spec)
+      isMember(other) && other.is?.name === name && semver.satisfies(other.is.version, spec)
   )
 const pathOf = ({ dir }: Manifest) => posix.join(dir, 'package.json')
 const catalogOf = (spec: string) => (spec === 'catalog:' ? 'default' : spec.slice(8))

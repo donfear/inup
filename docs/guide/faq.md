@@ -44,7 +44,7 @@ Take `"@acme/ui": "^1.0.0"` in one package of a workspace, where `@acme/ui` is a
 - **The range fits, but pnpm isn't told to link:** the dependency comes from the registry too, with the same warning. If your package has `"private": true`, though, its name is not sent: it is listed as not checked, with the reason, and `--check` exits `2`. The same goes for a folder of the repository that isn't a member of the workspace.
 - **pnpm, and nothing says which version:** when the range fits, and there is no `packageManager` in package.json and no `pnpm-lock.yaml`, pnpm versions differ in what they link. inup doesn't send the name, and says so.
 
-A package that depends on its own name, such as `apps/storybook` that declares `storybook`, means the one on the registry, and is checked as usual. An alias (`npm:`), `workspace:`, `link:` and `file:` are left as written, whatever their name is.
+A package can depend on its own name, such as `apps/storybook` that declares `storybook`. When its own version fits the range, npm, Yarn and Bun give it itself, so inup leaves it alone. Otherwise, and with pnpm, it means the one on the registry and is checked as usual. An alias (`npm:`), `workspace:`, `link:` and `file:` are left as written, whatever their name is.
 
 ## How does inup know which package manager to use?
 

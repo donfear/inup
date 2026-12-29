@@ -177,18 +177,41 @@ describe('WorkspaceMembers', () => {
   })
 
   // `storybook` in `apps/storybook`, or an example folder called `jest`.
-  it.each(['0.0.0', '1.0.0'])(
-    'looks up what a private member at %s declares under its own name, and says nothing',
-    async (version) => {
+  describe('a package that declares its own name', () => {
+    const own = async (version: string, packageManager = NPM) => {
       manifest('packages/ui', { name: 'ui', version, private: true })
-
-      const { result, withheld, fetched } = await use('packages/ui', 'ui', '^1.0.0')
-
-      expect(result).toBe('registry')
-      expect(withheld).toEqual([])
-      expect(fetched).toEqual([])
+      const { result, withheld, fetched } = await use('packages/ui', 'ui', '^1.0.0', packageManager)
+      expect([withheld, fetched]).toEqual([[], []])
+      return result
     }
-  )
+
+    it('is given itself by npm when its version fits', async () => {
+      expect(await own('1.0.0')).toBe('linked')
+    })
+
+    it('means the one on the registry when its version does not fit', async () => {
+      expect(await own('0.0.0')).toBe('registry')
+    })
+
+    it('means the one on the registry with a Yarn that links nothing', async () => {
+      rmSync(join(root, 'package-lock.json'))
+      write('yarn.lock', '')
+      write('.yarnrc.yml', 'enableTransparentWorkspaces: false')
+
+      expect(await own('1.0.0', PackageManagerDetector.getInfo('yarn'))).toBe('registry')
+    })
+
+    it.each(['true', 'false'])(
+      'means the one on the registry with pnpm, linkWorkspacePackages %s',
+      async (linking) => {
+        rmSync(join(root, 'package-lock.json'))
+        manifest('.', { name: 'root', private: true, packageManager: 'pnpm@12.31.0' })
+        write('pnpm-workspace.yaml', `packages: [packages/*]\nlinkWorkspacePackages: ${linking}\n`)
+
+        expect(await own('1.0.0', PackageManagerDetector.getInfo('pnpm'))).toBe('registry')
+      }
+    )
+  })
 
   it('keeps it for all that lies in the folder of the workspace, but not for what lies outside', async () => {
     manifest('packages/ui', { name: 'ui', version: '1.0.0', private: true })
@@ -210,12 +233,6 @@ describe('WorkspaceMembers', () => {
 
     expect(result).toBe('registry')
     expect(fetched).toEqual([])
-  })
-
-  it('does not take a package for a dependency of its own', async () => {
-    manifest('packages/ui', { name: 'ui', version: '1.0.0' })
-
-    expect((await use('packages/ui', 'ui', '^1.0.0')).result).toBe('registry')
   })
 
   it('takes the first by its place of two members with one name', async () => {
