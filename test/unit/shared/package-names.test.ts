@@ -114,24 +114,66 @@ describe('comparePackageNames, against the English rules of ICU', () => {
     }
   })
 
-  it.each(['caf\u00e9', 'a b', 'a+b', 'a\u200bb', 'a\n', '\u212a', '\u017f'])(
-    'leaves a name like %j to ICU, on either side',
-    (other) => {
-      const asked = vi.spyOn(String.prototype, 'localeCompare')
-      try {
-        for (const [a, b] of [
-          [other, 'cafz'],
-          ['cafz', other],
-        ]) {
-          expect(Math.sign(comparePackageNames(a, b))).toBe(Math.sign(byIcu(a, b)))
+  it('gives the answer of ICU where the other character comes after the names differ', () => {
+    // Marks that join the letter before them, what ICU passes over, and more.
+    const others = [
+      ...['\u00e9', '\u0301', '\u0338', '\u00b7', '\u0387', '\u00ad', '\u200b', '\u034f'],
+      ...['\u0000', ' ', '+', '\u212a', '\u4e00', '\ud800', '\u{1f600}', '\uffff'],
+    ]
+    for (const other of others) {
+      for (const character of CHARACTERS) {
+        const odd = `p${character}${other}`
+        for (const name of ['p', 'pa', 'pA', 'pm', 'pZ', 'p_', 'p9', `p${character}`, 'pzz']) {
+          for (const [a, b] of [
+            [odd, name],
+            [name, odd],
+          ]) {
+            expect(Math.sign(comparePackageNames(a, b)), JSON.stringify([a, b])).toBe(
+              Math.sign(byIcu(a, b))
+            )
+          }
         }
-        // Once by the function and once by the reference, for each of the two.
-        expect(asked).toHaveBeenCalledTimes(4)
-      } finally {
-        asked.mockRestore()
       }
     }
-  )
+  })
+
+  it('reads no further than where the names differ', () => {
+    const asked = vi.spyOn(String.prototype, 'localeCompare')
+    try {
+      expect(comparePackageNames('ab\u00e9', 'zz')).toBeLessThan(0)
+      expect(comparePackageNames('zz', 'ab\u00e9')).toBeGreaterThan(0)
+      expect(comparePackageNames('ab', 'abz\u00e9')).toBeLessThan(0)
+      expect(comparePackageNames('abz+', 'ab')).toBeGreaterThan(0)
+      expect(asked).not.toHaveBeenCalled()
+    } finally {
+      asked.mockRestore()
+    }
+  })
+
+  it.each([
+    ['caf\u00e9', 'cafz'],
+    ['a b', 'a-b'],
+    ['a+b', 'a+c'],
+    ['a\u200bb', 'ab'],
+    ['ab\u00e9', 'ab'],
+    ['a\n', 'a'],
+    ['\u212a', 'k'],
+    ['\u017f', 's'],
+  ])('leaves %j and %j to ICU, in either order', (odd, name) => {
+    const asked = vi.spyOn(String.prototype, 'localeCompare')
+    try {
+      for (const [a, b] of [
+        [odd, name],
+        [name, odd],
+      ]) {
+        expect(Math.sign(comparePackageNames(a, b))).toBe(Math.sign(byIcu(a, b)))
+      }
+      // Once by the function and once by the reference, for each of the two.
+      expect(asked).toHaveBeenCalledTimes(4)
+    } finally {
+      asked.mockRestore()
+    }
+  })
 })
 
 describe('isPackageName', () => {

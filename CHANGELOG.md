@@ -9,7 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Scripted runs (`--json`, `--agent`, `--check`, `--apply`) finish a few milliseconds sooner: putting the package names in order no longer starts Node.js's language support. The order is the same, on every machine.
+- Scripted runs (`--json`, `--agent`, `--check`, `--apply`) finish a few milliseconds sooner: putting the package names in order no longer starts Node.js's language support. The order has not changed.
 
 ### Fixed
 
