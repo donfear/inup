@@ -471,7 +471,7 @@ export class PackageDetector {
       }
 
       // The package manager takes a linked member from its folder: there is nothing to look up.
-      const use = members.use(dep.packageJsonPath, dep.name, dep.version)
+      const use = members.use(dep.packageJsonPath, dep.name, dep.version, dep.type)
       if (use === 'linked') return
 
       const group = dependenciesByName.get(dep.name)

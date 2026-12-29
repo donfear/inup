@@ -4,6 +4,7 @@ import semver from 'semver'
 import { parseManifest } from './fs/io'
 import { isWithin } from './fs/paths'
 import type { InstallPlaces } from './install-places'
+import type { DependencyType } from './types'
 import { findMembers, findWorkspaces } from './workspace'
 import { linksByVersion } from './workspace-linking'
 
@@ -121,8 +122,8 @@ export class WorkspaceMembers {
     this.workspaces.set(root, { packageManager, members, links })
   }
 
-  /** What the dependency on `name` at `spec`, written in the file at `path`, is. */
-  use(path: string, name: string, spec: string): MemberUse {
+  /** What the dependency on `name` at `spec`, written under `type` in the file at `path`, is. */
+  use(path: string, name: string, spec: string, type?: DependencyType): MemberUse {
     const folder = dirname(path)
     const where = `\`${name}\` ${spec} in ${shown(this.cwd, path)}`
     // As the package managers match it: a prerelease only where the range names one.
@@ -166,7 +167,10 @@ export class WorkspaceMembers {
       this.withheld.add(`${where}: ${described(secret)} and private, and is not linked here`)
       return 'withheld'
     }
-    if (own.length > 0) this.fetched.add(`${where} (${described(own[0].member)})`)
+    // A peer range installs nothing, so no other code comes in with it.
+    if (own.length > 0 && type !== 'peerDependencies') {
+      this.fetched.add(`${where} (${described(own[0].member)})`)
+    }
     return 'registry'
   }
 

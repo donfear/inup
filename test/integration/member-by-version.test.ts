@@ -116,6 +116,24 @@ describe('a dependency on a member of the workspace, by version', () => {
   )
 
   it(
+    'says nothing of a peer range that the member does not fit, but looks it up',
+    async () => {
+      cli.write('packages/ui/package.json', { name: 'ui', version: '2.0.0' })
+      cli.write('packages/app/package.json', {
+        name: 'app',
+        peerDependencies: { ui: '^1.0.0' },
+      })
+
+      const { stdout, stderr } = await cli.inup(['--json'])
+
+      const { outdated } = JSON.parse(stdout)
+      expect(outdated.map((entry: { name: string }) => entry.name)).toEqual(['ui'])
+      expect(stderr).not.toContain('`ui`')
+    },
+    SLOW
+  )
+
+  it(
     'looks a private member up for a version that it does not have, and says so',
     async () => {
       cli.write('packages/ui/package.json', { name: 'ui', version: '0.0.0', private: true })

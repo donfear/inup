@@ -213,6 +213,22 @@ describe('WorkspaceMembers', () => {
     )
   })
 
+  // A peer range installs nothing: there is no other code to warn of.
+  it('says nothing of a peer range that the member does not fit, and still of a dependency', async () => {
+    manifest('packages/ui', { name: 'ui', version: '2.0.0' })
+    const members = new WorkspaceMembers(new InstallPlaces(NPM, { cwd: root }), root)
+    await members.load(join(root, 'packages/app'))
+    const path = join(root, 'packages/app/package.json')
+
+    expect(members.use(path, 'ui', '^0.1.0', 'peerDependencies')).toBe('registry')
+    expect(members.fromRegistry).toEqual([])
+
+    expect(members.use(path, 'ui', '^1.0.0', 'devDependencies')).toBe('registry')
+    expect(members.fromRegistry).toEqual([
+      '`ui` ^1.0.0 in packages/app/package.json (packages/ui is 2.0.0)',
+    ])
+  })
+
   it('keeps it for all that lies in the folder of the workspace, but not for what lies outside', async () => {
     manifest('packages/ui', { name: 'ui', version: '1.0.0', private: true })
     manifest('examples/one', {})
