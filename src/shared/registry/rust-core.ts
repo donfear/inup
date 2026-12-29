@@ -54,7 +54,7 @@ export interface HostInfo {
   isMusl: boolean
 }
 
-/** Result shape of the addon; Rust `None` arrives as null. */
+/** The version data the addon hands over as JSON text; what Rust has none of is left out. */
 export interface RawParsed {
   latestVersion: string
   allVersions: string[]
@@ -63,6 +63,7 @@ export interface RawParsed {
   deprecations?: VersionNote[] | null
   engines?: VersionNote[] | null
   modified?: string | null
+  publishTimes?: Record<string, string> | null
 }
 
 /** One native registry attempt, as `fetchPackument` reports it. */
@@ -86,6 +87,8 @@ export interface NativeFetchRequest {
   authorization?: string
   /** ETag cache entry to revalidate against and write; null skips the cache. */
   cacheFile: string | null
+  /** Ask for the full document, which has the publish times. */
+  fullMetadata?: boolean
   /** Overrides the 30 s headers timeout (tests). */
   headersTimeoutMs?: number
 }
@@ -104,17 +107,21 @@ interface NativeModule {
     requestId: number
     authorization?: string
     cacheFile?: string
+    fullMetadata?: boolean
     headersTimeoutMs?: number
   }): Promise<NativeFetchOutcome>
   cancelFetch?(requestId: number): void
   takeReceivedBytes?(): number
-  /** Runs on the libuv thread pool; writes the cache entry when given a file. */
+  /**
+   * Runs on the libuv thread pool; writes the cache entry when given a file. Resolves to
+   * `ParsedVersions` as JSON text.
+   */
   decodePackument(
     raw: Buffer,
     encoding: string,
     cacheFile: string | null,
     etag: string | null
-  ): Promise<RawParsed>
+  ): Promise<string>
 }
 
 const ABIS: Partial<Record<NodeJS.Platform, Partial<Record<string, string>>>> = {
@@ -362,12 +369,13 @@ function transportOf(mod: NativeModule): NativeTransport | null {
       nextRequestId = followingRequestId(nextRequestId)
       // napi maps absent object fields to Rust `None`, but rejects explicit
       // nulls: send only the fields that have a value.
-      const { url, authorization, cacheFile, headersTimeoutMs } = request
+      const { url, authorization, cacheFile, fullMetadata, headersTimeoutMs } = request
       const pending = fetchPackument.call(mod, {
         url,
         requestId,
         ...(authorization ? { authorization } : {}),
         ...(cacheFile ? { cacheFile } : {}),
+        ...(fullMetadata ? { fullMetadata } : {}),
         ...(headersTimeoutMs ? { headersTimeoutMs } : {}),
       })
       if (!signal) return pending
@@ -386,7 +394,9 @@ function transportOf(mod: NativeModule): NativeTransport | null {
 function nativeDecoder(mod: NativeModule): PackumentDecoder {
   return async ({ raw, encoding, cache }) =>
     toParsedVersions(
-      await mod.decodePackument(raw, encoding, cache?.file ?? null, cache?.etag ?? null)
+      JSON.parse(
+        await mod.decodePackument(raw, encoding, cache?.file ?? null, cache?.etag ?? null)
+      ) as RawParsed
     )
 }
 
@@ -400,5 +410,6 @@ export function toParsedVersions(parsed: RawParsed): ParsedVersions {
     deprecations: parsed.deprecations ?? undefined,
     engines: parsed.engines ?? undefined,
     modified: parsed.modified ?? undefined,
+    publishTimes: parsed.publishTimes ?? undefined,
   }
 }

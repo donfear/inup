@@ -39,7 +39,9 @@ const MAC: HostInfo = { platform: 'darwin', arch: 'arm64', isMusl: false }
 
 const fakeAddon = (overrides: Record<string, unknown> = {}) => ({
   abiVersion: () => CORE_ABI_VERSION,
-  decodePackument: vi.fn(async () => ({ ...parsed, latestTag: '1.0.0', deprecations: null })),
+  decodePackument: vi.fn(async () =>
+    JSON.stringify({ ...parsed, latestTag: '1.0.0', deprecations: null })
+  ),
   ...overrides,
 })
 
@@ -381,13 +383,8 @@ describe('native decoder', () => {
   it('passes the cache target through and maps Rust None (null) to undefined', async () => {
     const engines = [{ text: '>=20', runs: [[0, 1]] }]
     const modified = '2026-01-02T03:04:05.000Z'
-    const decode = vi.fn(async () => ({
-      ...parsed,
-      latestTag: null,
-      deprecations: null,
-      engines,
-      modified,
-    }))
+    const publishTimes = { '1.0.0': modified }
+    const decode = vi.fn(async () => JSON.stringify({ ...parsed, engines, modified, publishTimes }))
     const decoder = decoderWith(decode)
 
     const result = await decoder(request({ file: '/cache/entry.json', etag: 'W/"1"' }))
@@ -398,6 +395,7 @@ describe('native decoder', () => {
       deprecations: undefined,
       engines,
       modified,
+      publishTimes,
     })
     expect(Object.keys(result)).toEqual([
       'latestVersion',
@@ -407,6 +405,7 @@ describe('native decoder', () => {
       'deprecations',
       'engines',
       'modified',
+      'publishTimes',
     ])
 
     await decoder(request())
@@ -415,13 +414,15 @@ describe('native decoder', () => {
 
   it('keeps the latest tag and the notes that are there', async () => {
     const deprecations = [{ text: 'use 3.x', runs: [[0, 1]] }]
-    const decoder = decoderWith(async () => ({
-      ...parsed,
-      latestTag: '1.0.0',
-      deprecations,
-      engines: null,
-      modified: null,
-    }))
+    const decoder = decoderWith(async () =>
+      JSON.stringify({
+        ...parsed,
+        latestTag: '1.0.0',
+        deprecations,
+        engines: null,
+        modified: null,
+      })
+    )
     expect(await decoder(request())).toEqual({
       ...parsed,
       latestTag: '1.0.0',
@@ -499,6 +500,7 @@ describe('native transport', () => {
       url: 'https://registry.npmjs.org/b',
       authorization: 'Bearer t',
       cacheFile: '/cache/b.json',
+      fullMetadata: true,
       headersTimeoutMs: 100,
     })
     expect(addon.fetchPackument.mock.calls[2][0]).toEqual({
@@ -506,6 +508,7 @@ describe('native transport', () => {
       requestId: ids[1] + 1,
       authorization: 'Bearer t',
       cacheFile: '/cache/b.json',
+      fullMetadata: true,
       headersTimeoutMs: 100,
     })
     expect(transport.takeReceivedBytes()).toBe(512)
