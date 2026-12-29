@@ -589,20 +589,6 @@ describe('filesystem utils', () => {
         }
       })
 
-      it('names the folders that it leaves unread, but for hidden and excluded ones', async () => {
-        const unread = ['dist', 'packages/a/lib', '__mocks__']
-        for (const path of [...unread, 'build', '.cache', 'node_modules', 'packages/b/src']) {
-          mkdirSync(join(repo, path), { recursive: true })
-        }
-        symlinkSync(join(repo, 'packages'), join(repo, 'out'), 'junction')
-        const real = realpathSync.native(repo)
-        const found: string[] = []
-        await findAllPackageJsonFilesAsync(repo, ['^build$'], 10, undefined, {
-          onUnreadDir: (path) => found.push(relative(real, path).replaceAll('\\', '/')),
-        })
-        expect(found.sort()).toEqual(unread.sort())
-      })
-
       it('needs nobody to name them to', async () => {
         symlinkSync(outside, join(repo, 'linked'), 'junction')
         expect(await findAllPackageJsonFilesAsync(repo)).toHaveLength(2)

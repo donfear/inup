@@ -23,6 +23,17 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...actual, homedir: vi.fn(actual.homedir) }
 })
 
+/** How many folders were being read at the same time. */
+const reading = vi.hoisted(() => ({ now: 0, most: 0 }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  const readdir = async (...args: Parameters<typeof actual.readdir>) => {
+    reading.most = Math.max(reading.most, ++reading.now)
+    return actual.readdir(...args).finally(() => reading.now--)
+  }
+  return { ...actual, readdir }
+})
+
 // As it is, but counted.
 vi.mock('../../../src/shared/workspace', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../src/shared/workspace')>()
@@ -82,6 +93,39 @@ describe('findMembers', () => {
     expect(await members()).toEqual(['.tools/b'])
   })
 
+  it('reads a few folders at a time, however many there are', async () => {
+    manifest('.', { workspaces: ['**'] })
+    manifest('target/7/app', {})
+    for (let i = 0; i < 60; i++) mkdirSync(join(root, `target/${i}/deps`), { recursive: true })
+    reading.most = 0
+
+    // Without a package.json they are no members. Trying to read each one takes as long again.
+    expect(await members()).toEqual(['target/7/app'])
+    // All at once, the picker reacts to no key until the last one is read.
+    expect(reading.most).toBeGreaterThan(1)
+    expect(reading.most).toBeLessThanOrEqual(8)
+  })
+
+  it('tells of the links in the folders it reads, but not of those behind a link', async () => {
+    manifest('.', { workspaces: ['packages/*', 'lib/**'] })
+    manifest('elsewhere/a', {})
+    link('elsewhere/a', 'packages/a')
+    link('elsewhere/a', 'lib/deep/again')
+    link('packages', 'packages/up')
+    link('elsewhere', 'elsewhere/a/behind')
+    link('elsewhere/a', 'other/a')
+    const told: string[] = []
+    const shown = (path: string) => relative(root, path).split(sep).join('/')
+    await findMembers(root, 'npm', undefined, (links) => {
+      for (const { path, target } of links) told.push(`${shown(path)} to ${shown(target)}`)
+    })
+    expect(told.sort()).toEqual([
+      'lib/deep/again to elsewhere/a',
+      'packages/a to elsewhere/a',
+      'packages/up to packages',
+    ])
+  })
+
   it('follows a link to a member once, and never up', async () => {
     write('pnpm-workspace.yaml', 'packages: ["packages/**"]')
     manifest('elsewhere/a', {})
@@ -104,8 +148,8 @@ describe('findMembers', () => {
       manifest('packages/closed/b', {})
       chmodSync(join(root, 'packages/closed'), 0o000)
       try {
-        // Its own name matches, but nothing below it can be seen.
-        expect(await members()).toEqual(['packages', 'packages/a', 'packages/closed'])
+        // Its own name matches, but nothing in it can be seen.
+        expect(await members()).toEqual(['packages/a', 'packages/closed'])
       } finally {
         chmodSync(join(root, 'packages/closed'), 0o755)
       }
@@ -117,7 +161,7 @@ describe('findMembers', () => {
     manifest('packages/a', {})
     manifest('packages/a/node_modules/dep', {})
 
-    expect(await members()).toEqual(['packages', 'packages/a'])
+    expect(await members()).toEqual(['packages/a'])
   })
 
   it.each([

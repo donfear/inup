@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -152,20 +152,27 @@ describe('PackageDetector over unusual manifests', () => {
       expect(reads.filter((file) => /packages.[ab].package\.json$/.test(file))).toEqual([])
     })
 
-    it('are found without holding up the picker, however many folders there are', async () => {
+    it.each([
+      ['a workspace', 'packages/*', '.'],
+      ['a workspace that looks everywhere', '**', '.'],
+      ['a member of a workspace that looks everywhere', '**', 'packages/a'],
+    ])('are found without holding up the picker in %s', async (_, glob, start) => {
       writeManifest('.', {})
       writeFileSync(
         join(repo, 'pnpm-workspace.yaml'),
-        'packages: [packages/*]\npatchedDependencies:\n  left@1.0.0: left.patch\n'
+        `packages: ['${glob}']\npatchedDependencies:\n  left@1.0.0: left.patch\n`
       )
       writeManifest('packages/a', { dependencies: { left: '^1.0.0' } })
-      writeManifest('elsewhere/b', { dependencies: { left: '^1.0.0' } })
       for (const path of ['target/debug/deps', 'dist/assets', 'packages/a/build/server']) {
         mkdirSync(join(repo, path), { recursive: true })
       }
       listed.length = 0
 
-      expect(await pins()).toEqual({ 'packages/a': ['1.0.0'], 'elsewhere/b': undefined })
+      const detector = new PackageDetector({ cwd: join(realpathSync.native(repo), start) })
+      const packages = await detector.streamOutdatedPackages(() => {})
+      expect(packages.map(({ name, patchPins }) => [name, patchPins])).toEqual([
+        ['left', ['1.0.0']],
+      ])
       expect(listed).toEqual([])
     })
 

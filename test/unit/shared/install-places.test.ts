@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -11,9 +12,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { findAllPackageJsonFilesAsync } from '../../../src/shared/fs'
-import { InstallPlaces, type ScannedLinks } from '../../../src/shared/install-places'
+import type { Link } from '../../../src/shared/fs/links'
+import { InstallPlaces } from '../../../src/shared/install-places'
 import { PackageManagerDetector } from '../../../src/shared/package-manager'
 import type { PackageManager } from '../../../src/shared/types'
+import { WorkspaceMembers } from '../../../src/shared/workspace-members'
 
 const NPM = 'npm install'
 const PNPM = 'pnpm install --no-frozen-lockfile'
@@ -930,13 +933,20 @@ describe('InstallPlaces', () => {
   }
   const places = (run: PackageManager = 'npm', { start = '.', forAll = false } = {}) =>
     new InstallPlaces(PackageManagerDetector.getInfo(run), { cwd: join(root, start), forAll })
-  const linksScannedIn = async (folder: string) => {
-    const scanned: ScannedLinks = { links: [], unread: [] }
-    await findAllPackageJsonFilesAsync(folder, [], 10, undefined, {
-      onLink: (link) => scanned.links.push(link),
-      onUnreadDir: (path) => scanned.unread.push(path),
+  /** Tells `asked` what a run knows before it asks: from the scan, and from reading the members. */
+  const scan = async (asked: InstallPlaces, start = '.') => {
+    const links: Link[] = []
+    const files = await findAllPackageJsonFilesAsync(join(root, start), [], 10, undefined, {
+      onLink: (link) => links.push(link),
     })
-    return scanned
+    asked.knowLinks(links)
+    const members = new WorkspaceMembers(asked, join(root, start))
+    for (const file of files) {
+      // One that can't be read has no list either.
+      const declares = /"workspaces":/.test(readFileSync(file, 'utf8'))
+      await members.load(dirname(file), declares)
+    }
+    return asked
   }
   const shown = (folder: string) => folder.slice(root.length + 1).replaceAll('\\', '/') || '.'
 
@@ -975,12 +985,10 @@ describe('InstallPlaces', () => {
     expect(answersOf(places(run, { forAll, start }))).toEqual(installs)
 
     // A run has scanned the folder before it asks, and doesn't search it for links again.
-    const scanned = places(run, { forAll, start })
-    scanned.knowLinks(await linksScannedIn(join(root, start ?? '.')))
-    expect(answersOf(scanned)).toEqual(installs)
+    expect(answersOf(await scan(places(run, { forAll, start }), start))).toEqual(installs)
   })
 
-  it('takes the word of the scan for which links there are', async () => {
+  it('takes the word of the scan for which links there are', () => {
     write('pnpm-workspace.yaml', yaml('packages/*'))
     write('pnpm-lock.yaml')
     write('sources/a/package.json')
@@ -988,23 +996,40 @@ describe('InstallPlaces', () => {
     const project = join(root, 'sources', 'a')
     expect(places().of(project)[0].dir).toBe(root)
 
-    const told = places()
-    told.knowLinks(await linksScannedIn(root))
-    expect(told.of(project)[0].dir).toBe(root)
     // Looking for them again takes seconds in a repository with a lot of build output.
     const toldOfNone = places()
-    toldOfNone.knowLinks({ links: [], unread: [] })
+    toldOfNone.knowLinks([])
     expect(toldOfNone.of(project)[0].dir).toBe(project)
   })
 
-  it('searches what the scan left unread where a workspace looks for members', () => {
-    write('pnpm-workspace.yaml', yaml('lib/*'))
-    write('pnpm-lock.yaml')
-    write('src/a/package.json')
-    link('src/a', 'lib/a')
-    const told = places()
-    told.knowLinks({ links: [], unread: [join(root, 'dist'), join(root, 'lib')] })
-    expect(told.of(join(root, 'src', 'a'))[0].dir).toBe(root)
+  it('takes the word of whoever read the members of a workspace for the links in there', async () => {
+    write('repo/package.json', members('packages/**'))
+    write('repo/package-lock.json')
+    write('repo/packages/app/package.json')
+    write('repo/packages/app/sources/a/package.json')
+    link('repo/packages/app/sources/a', 'repo/packages/linked')
+    const start = 'repo/packages/app'
+    const project = join(root, start, 'sources', 'a')
+    const linked = { path: join(root, 'repo', 'packages', 'linked'), target: project }
+    const asked = places('npm', { start })
+    const told: Link[][] = []
+    const known = asked.knowLinksOf.bind(asked)
+    asked.knowLinksOf = (folder, links) => {
+      told.push(links)
+      known(folder, links)
+    }
+
+    await scan(asked, start)
+    expect(told).toEqual([[linked]])
+    rmSync(linked.path)
+    expect(asked.of(project)[0].dir).toBe(join(root, 'repo'))
+
+    // By another path than the real one, nothing can be compared with it.
+    link('repo', 'shortcut')
+    const elsewhere = places('npm', { start })
+    elsewhere.knowLinks([])
+    elsewhere.knowLinksOf(join(root, 'shortcut'), [linked])
+    expect(elsewhere.reachOf(linked.path).directory).toBe(linked.path)
   })
 
   it('has the reason when a project is installed nowhere, not when it is only in some places', () => {

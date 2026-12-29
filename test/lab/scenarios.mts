@@ -520,7 +520,8 @@ export const SCENARIOS: Scenario[] = [
       const patches = `patchedDependencies:\n  "${name}@${version}": patches/one.patch\n`
       const output = Array.from({ length: 20_000 }, (_, i) => [`target/${i % 100}/${i}/out`, ''])
       const more = {
-        'pnpm-workspace.yaml': files['pnpm-workspace.yaml'] + patches,
+        // `**`: the members can be anywhere.
+        'pnpm-workspace.yaml': files['pnpm-workspace.yaml'].replace('packages/*', '"**"') + patches,
         ...Object.fromEntries(output),
       }
       return play({ preset: 'monorepo', network: 'slow', files: more, cli }, async (app, watch) => {

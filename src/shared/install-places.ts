@@ -48,16 +48,6 @@ interface WorkspaceOf extends FoundWorkspace {
   member: string
 }
 
-/** What a scan of a folder tells about the links in it. */
-export interface ScannedLinks {
-  links: Link[]
-  /** The folders whose name kept the scan from reading them, such as `lib`. */
-  unread: string[]
-}
-
-const looksForMembersIn = ({ root, globs }: { root: string; globs: string[] }, folder: string) =>
-  canHoldMembers(relative(root, folder).split(sep).join('/'), globs)
-
 export interface InstallPlacesOptions {
   /** The folder inup is started in, or the one that `--dir` names. */
   cwd?: string
@@ -85,7 +75,8 @@ export class InstallPlaces {
   private readonly lockfiles = new Map<string, LockedFolders | null>()
   private readonly lockedRealFolders = new Map<string, Map<string, string>>()
   private links?: Link[]
-  private scanned?: ScannedLinks
+  private linksOfScan?: Link[]
+  private readonly linksOfWorkspaces = new Map<string, Link[]>()
 
   private readonly startedIn: string
   private readonly forAll: boolean
@@ -100,15 +91,20 @@ export class InstallPlaces {
   }
 
   /**
-   * What the scan saw of the links in the folder inup is started in, to be told before the first
-   * question, which reads all of that folder otherwise. In a repository with a lot of build output
+   * The links that the scan came across in the folder inup is started in. To be told before the first
+   * question, which reads all of that folder otherwise: in a repository with a lot of build output
    * that takes seconds, in which the picker doesn't react.
    *
-   * Links in folders that are hidden or excluded are not among them. Where one of those makes a
-   * project a member, the lockfile still says so.
+   * The scan leaves some folders out. Where a link in one of those makes a project a member, reading
+   * the members or the lockfile tells of it.
    */
-  knowLinks(scanned: ScannedLinks): void {
-    this.scanned = scanned
+  knowLinks(links: Link[]): void {
+    this.linksOfScan = links
+  }
+
+  /** In the same way, the links in the folders where the workspace in `root` looks for members. */
+  knowLinksOf(root: string, links: Link[]): void {
+    if (realFolder(root) === root) this.linksOfWorkspaces.set(root, links)
   }
 
   /**
@@ -347,27 +343,23 @@ export class InstallPlaces {
    * workspaces around it those where they look for members.
    */
   private findLinks(): Link[] {
-    this.links ??= [
-      ...(this.scanned ? this.linksOfScan(this.scanned) : findLinks(this.startedIn)),
-      ...findWorkspacesAround(this.startedIn, this.read).flatMap((workspace) =>
-        findLinks(
-          workspace.root,
-          (folder) => folder !== this.startedIn && looksForMembersIn(workspace, folder)
-        )
-      ),
-    ]
+    if (!this.links) {
+      const others = findWorkspacesAround(this.startedIn, this.read).filter(
+        ({ root }) => !this.linksOfWorkspaces.has(root)
+      )
+      const links = [
+        ...(this.linksOfScan ?? findLinks(this.startedIn)),
+        ...[...this.linksOfWorkspaces.values()].flat(),
+        ...others.flatMap(({ root, globs }) =>
+          findLinks(root, (folder) => {
+            const path = relative(root, folder).split(sep).join('/')
+            return folder !== this.startedIn && canHoldMembers(path, globs)
+          })
+        ),
+      ]
+      this.links = sortedLinks([...new Map(links.map((link) => [link.path, link])).values()])
+    }
     return this.links
-  }
-
-  /** With those in the folders that the scan left unread, where a workspace looks for members. */
-  private linksOfScan({ links, unread }: ScannedLinks): Link[] {
-    const others = unread.flatMap((top) => {
-      const workspaces = findWorkspacesAround(top, this.read)
-      const enters = (folder: string) =>
-        workspaces.some((workspace) => looksForMembersIn(workspace, folder))
-      return enters(top) ? findLinks(top, enters) : []
-    })
-    return sortedLinks([...links, ...others])
   }
 
   /**

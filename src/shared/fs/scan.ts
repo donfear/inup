@@ -49,11 +49,6 @@ export interface PackageJsonScanOptions {
    * excluded. Not with one named node_modules or .git.
    */
   onLink?: (link: Link) => void
-  /**
-   * Called with the real path of every folder that is not read because of its name, such as `lib`.
-   * Not with hidden ones, node_modules, or one that is excluded.
-   */
-  onUnreadDir?: (path: string) => void
   /** Called with each package.json path the moment it is found, before the scan has finished. */
   onPackageJson?: (packageJsonPath: string) => void
 }
@@ -218,7 +213,9 @@ export async function findAllPackageJsonFilesAsync(
     onProgress(relativePath, packageJsonFiles.length)
   }
 
-  const pending: Array<{ dir: string; depth: number }> = []
+  // Not taken off the front: `shift` moves all that is left, which takes seconds for 40,000 folders.
+  const folders: Array<{ dir: string; depth: number }> = []
+  let nextFolder = 0
   const links: Array<{ path: string; depth: number; isDirectory: boolean }> = []
   let activeTasks = 0
   let failedError: unknown = null
@@ -232,13 +229,13 @@ export async function findAllPackageJsonFilesAsync(
 
   function finishIfIdle(): void {
     // No link waits here: with nothing else to do, pump() has just begun with the next one.
-    if (pending.length === 0 && activeTasks === 0) {
+    if (nextFolder === folders.length && activeTasks === 0) {
       resolveDone?.()
     }
   }
 
   function schedule(dir: string, depth: number): void {
-    pending.push({ dir, depth })
+    folders.push({ dir, depth })
     pump()
   }
 
@@ -317,9 +314,6 @@ export async function findAllPackageJsonFilesAsync(
       const isDirectory = target.isDirectory()
       if (isDirectory) {
         if (!shouldTraverse(file, fullPath, relativePath, scanSet, options.onSkippedPackageDir)) {
-          if (entry.isDirectory() && !file.startsWith('.') && !isPassedOver(file)) {
-            options.onUnreadDir?.(join(realPath, file))
-          }
           continue
         }
       } else if (file !== 'package.json' || !target.isFile()) {
@@ -337,8 +331,10 @@ export async function findAllPackageJsonFilesAsync(
    * path when that is scanned, too, and which one it gets never depends on the disk's timing.
    */
   function nextTask(): Promise<void> | undefined {
-    const next = pending.shift()
-    if (next) return processDirectory(next.dir, next.depth)
+    if (nextFolder < folders.length) {
+      const { dir, depth } = folders[nextFolder++]
+      return processDirectory(dir, depth)
+    }
     if (activeTasks > 0) return undefined
     const link = links.sort((a, b) => a.path.localeCompare(b.path, 'en')).shift()
     return link && followLink(link.path, link.depth, link.isDirectory)
