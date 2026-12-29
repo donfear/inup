@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import * as semver from 'semver'
 import { findUp } from './fs/find-up'
 import { readOptionalText, readPackageJson } from './fs/io'
 import { memberLink } from './fs/links'
+import { realFolder } from './fs/paths'
 import type { InstallPlaces } from './install-places'
 import { YarnLock } from './yarn-lock'
 
@@ -86,8 +87,8 @@ export class InstalledVersions {
 function isLinkedIn(root: string, directory: string): boolean {
   try {
     const { name } = readPackageJson(join(directory, 'package.json'))
-    const link = memberLink(root, directory, name)
-    return realpathSync(link) === realpathSync(directory)
+    // A link that isn't there stays as it is written, which is not where the member is.
+    return realFolder(memberLink(root, directory, name)) === realFolder(directory)
   } catch {
     return false
   }

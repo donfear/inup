@@ -48,11 +48,11 @@ export class PickerModel {
   }
 
   /** The rows Enter would upgrade, and to what. */
-  selection(): { row: PickerRow; to: string }[] {
+  selection(): { row: PickerRow; column: 'range' | 'latest'; to: string }[] {
     return this.rows.flatMap((row) => {
-      const choice = this.choice.get(row)
-      const to = choice === 'range' ? row.range : choice === 'latest' ? row.latest : null
-      return to === null ? [] : [{ row, to }]
+      const column = this.choice.get(row) ?? 'current'
+      const to = column === 'current' ? null : row[column]
+      return column === 'current' || to === null ? [] : [{ row, column, to }]
     })
   }
 

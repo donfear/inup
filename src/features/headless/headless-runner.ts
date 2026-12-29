@@ -3,6 +3,7 @@ import chalk from 'chalk'
 import { packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
 import { InstalledVersions } from '../../shared/installed-versions'
+import { compareManifestPaths } from '../../shared/manifest-order'
 import { PackageManagerDetector } from '../../shared/package-manager'
 import { findBlockingPatch } from '../../shared/pnpm-patches'
 import { ConsoleUtils } from '../../shared/terminal'
@@ -301,7 +302,7 @@ export class HeadlessRunner {
     const written = outdated.filter(({ type, applied }) =>
       agent ? type !== 'peerDependencies' : applied !== undefined
     )
-    const paths = [...new Set(written.map((pkg) => pkg.packageJsonPath))].sort()
+    const paths = [...new Set(written.map((pkg) => pkg.packageJsonPath))].sort(compareManifestPaths)
     return paths.flatMap((packageJsonPath) => {
       const reason = this.detector.installPlaces.whyNotInstalled(dirname(packageJsonPath))
       return reason ? [{ packageJsonPath, reason }] : []

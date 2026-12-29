@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -86,6 +86,17 @@ describe('InstalledVersions', () => {
       installed.find(name, '1.0.0', [join(root, 'packages/a/package.json')])
     expect([inA('zod'), inA('next')]).toEqual(['4.18.1', '5.0.0'])
   })
+
+  // Windows keeps a link as it was written: in another case, or with the short name of a folder.
+  it.skipIf(!existsSync(tmpdir().toUpperCase()))(
+    'takes a link for the member it leads to, however the link spells its path',
+    () => {
+      install('node_modules/zod', { version: '4.18.1' })
+      install('packages/a', { name: 'a' })
+      symlinkSync(join(root, 'PACKAGES', 'A'), join(root, 'node_modules', 'a'), 'junction')
+      expect(find('zod', 'packages/a/package.json', '4.17.15')).toBe('4.18.1')
+    }
+  )
 
   describe("with Yarn Plug'n'Play", () => {
     const lockfile = (left: string) =>

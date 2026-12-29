@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import chalk from 'chalk'
 import {
   auditKey,
@@ -6,12 +7,7 @@ import {
   describeCooldownNotices,
 } from '../features/audit'
 import { getPerformanceTracker } from '../features/debug'
-import {
-  type InteractiveSessionHandle,
-  SelectionList,
-  SortedReveal,
-  selectionKey,
-} from '../features/interactive'
+import { type InteractiveSessionHandle, SelectionList, SortedReveal } from '../features/interactive'
 import {
   PackageDetector,
   PackageUpgrader,
@@ -40,16 +36,19 @@ export class UpgradeRunner {
   private upgrader: PackageUpgrader
   private packageManager: PackageManagerInfo
   private verify?: VerifyOptions
+  private readonly global: boolean
 
   constructor(options?: UpgradeOptions) {
     this.packageManager = PackageManagerDetector.resolve(options)
+    this.global = options?.global ?? false
 
     this.detector = new PackageDetector(options)
     this.ui = new InteractiveUI(this.packageManager, {
       showPeerDependencyVulnerabilities: options?.showPeerDependencyVulnerabilities ?? false,
       showOptionalDependencyVulnerabilities:
         options?.showOptionalDependencyVulnerabilities ?? false,
-      saveExact: options?.saveExact ?? false,
+      // A global install has no range to keep: it gets exactly the version that was picked.
+      saveExact: this.global || (options?.saveExact ?? false),
       audit: options?.audit ?? true,
       onlyPackages: options?.onlyPackages,
     })
@@ -105,11 +104,12 @@ export class UpgradeRunner {
       // Packages arrive once each, as their lookups finish; 'complete' installs
       // the detector's final list so post-selection steps never see a partial one.
       let latestPackages: PackageInfo[] = []
-      let previousSelections: Map<string, 'none' | 'range' | 'latest'> | undefined
+      let listedPackages = 0
       let failSelection: ((error: unknown) => void) | undefined
       // Lookups finish in any order; the list fills in from the top instead of jumping.
       const reveal = new SortedReveal<PackageInfo[]>((packages) => {
-        this.ui.insertResolvedPackages(selection, packages.flat(), previousSelections)
+        this.ui.insertResolvedPackages(selection, packages.flat())
+        listedPackages += packages.length
         session?.refresh()
       })
       // The run aborts the scan as it ends; rows still held then have no list to go to.
@@ -245,33 +245,23 @@ export class UpgradeRunner {
         // Validate selected choices before confirmation
         this.validateSelectedChoices(selectedChoices, latestPackages)
 
-        // Store current selections (keyed by package name and version specifier)
-        // in the format expected by selectPackagesToUpgrade, for potential
-        // return to selection.
-        const nextSelections = new Map<string, 'none' | 'range' | 'latest'>()
-        selectedChoices.forEach((choice) => {
-          const key = selectionKey(
-            choice.name,
-            choice.currentVersionSpecifier,
-            choice.dependencyType,
-            choice.catalog
-          )
-          nextSelections.set(key, choice.upgradeType)
-        })
-        previousSelections = nextSelections
-
         // Confirm upgrade
-        shouldProceed = await this.ui.confirmUpgrade(selectedChoices)
+        const { isLoading, total } = progress
+        const notIncluded = isLoading ? { count: total - listedPackages, total } : undefined
+        shouldProceed = await this.ui.confirmUpgrade(selectedChoices, notIncluded)
         if (scanError) throw scanError.error
 
         if (shouldProceed === null) {
-          // User pressed N or ESC - go back to selection with current selections preserved
+          // User pressed N - go back to the list, which has kept the selection and has got the
+          // packages that arrived in the meantime.
           ConsoleUtils.clearProgress()
-          selectedChoices = progress.isLoading
-            ? await this.ui.selectPackagesToUpgradeProgressive(selection, progress, (handle) => {
-                session = handle
-              })
-            : await this.ui.selectPackagesToUpgrade(latestPackages, previousSelections)
+          selectedChoices = await this.ui.selectPackagesToUpgradeProgressive(
+            selection,
+            progress,
+            (handle) => {
+              session = handle
+            }
+          )
           continue
         }
 
@@ -378,15 +368,22 @@ export class UpgradeRunner {
     }
 
     // Print summary of what will be upgraded
-    const packageJsonPaths = new Set(selectedChoices.map((c) => c.packageJsonPath))
+    const files = new Map<string, number>()
+    for (const path of new Set(selectedChoices.map((c) => c.packageJsonPath))) {
+      files.set(basename(path), (files.get(basename(path)) ?? 0) + 1)
+    }
     const uniquePackages = new Set(selectedChoices.map((c) => c.name))
 
     console.log(`\n${chalk.bold('📋 Upgrade Summary')}`)
     console.log(chalk.gray('─'.repeat(50)))
     console.log(`${chalk.cyan(uniquePackages.size.toString())} package(s) will be upgraded`)
-    console.log(
-      `${chalk.cyan(packageJsonPaths.size.toString())} package.json file(s) will be modified`
-    )
+    // -g scans a made-up package.json, which is not what changes.
+    if (this.global) console.log('They are installed globally, no file of a project is modified')
+    else {
+      for (const [name, count] of files) {
+        console.log(`${chalk.cyan(count.toString())} ${name} file(s) will be modified`)
+      }
+    }
 
     const majorUpgrades = selectedChoices.filter((c) =>
       isBreakingUpgrade(c.currentVersionSpecifier, c.targetVersion)

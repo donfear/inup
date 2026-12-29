@@ -3,6 +3,7 @@ import type {
   PersistedFilters,
   VulnerabilityDisplayOptions,
 } from '../../../shared/types'
+import { type BulkTarget, bulkOption } from './bulk-selection'
 import { FilterManager } from './filter-manager'
 import { type InfoModalTab, ModalManager } from './modal-manager'
 import { NavigationManager } from './navigation-manager'
@@ -209,28 +210,10 @@ export class StateManager {
     }
   }
 
-  // Bulk selection skips peer rows (and leaves a manual peer choice as it is). Raising a peer
-  // range's floor drops support for older hosts, so it should only happen when picked by hand.
-  // The same goes for an upgrade that would leave a pinned pnpm patch unused: the install fails
-  // until someone re-creates the patch, so that is a choice to make one package at a time.
-  bulkSelectMinor(states: PackageSelectionState[]): void {
-    if (states.length === 0) return
+  /** `m` (range) and `l` (latest), for the rows the filter shows. `bulkOption` has the exceptions. */
+  bulkSelect(states: PackageSelectionState[], target: BulkTarget): void {
     states.forEach((state) => {
-      if (state.type === 'peerDependencies') return
-      if (state.hasRangeUpdate && !state.patchHold?.range) {
-        state.selectedOption = 'range'
-      }
-    })
-  }
-
-  bulkSelectLatest(states: PackageSelectionState[]): void {
-    if (states.length === 0) return
-    states.forEach((state) => {
-      if (state.type === 'peerDependencies') return
-      const option = state.hasMajorUpdate ? 'latest' : state.hasRangeUpdate ? 'range' : null
-      if (option && !state.patchHold?.[option]) {
-        state.selectedOption = option
-      }
+      state.selectedOption = bulkOption(state, target) ?? state.selectedOption
     })
   }
 
@@ -397,6 +380,11 @@ export class StateManager {
     options?: VulnerabilityDisplayOptions
   ): PackageSelectionState[] {
     return this.filterManager.getFilteredStates(allStates, options)
+  }
+
+  /** The filter as it is now, for rows that are still to come. */
+  currentFilter(options?: VulnerabilityDisplayOptions): (state: PackageSelectionState) => boolean {
+    return this.filterManager.matcher(options)
   }
 
   toggleDependencyTypeFilter(

@@ -72,6 +72,7 @@ function startSession(
     attachRefresh?: (refresh: () => void) => void
     loadingProgress?: PackageLoadProgress
     renderer?: UIRenderer
+    options?: VulnerabilityDisplayOptions
   } = {}
 ) {
   const controllers = makeControllers()
@@ -82,7 +83,7 @@ function startSession(
     extras.renderer ?? new UIRenderer(),
     controllers.packageInfoModalController as unknown as PackageInfoModalController,
     controllers.vulnerabilityAuditController as unknown as VulnerabilityAuditController,
-    displayOptions,
+    extras.options ?? displayOptions,
     (session) => {
       extras.onSessionReady?.(session)
       const refresh = session?.refresh
@@ -1089,6 +1090,204 @@ describe('progressive rendering', () => {
     } finally {
       start.mockRestore()
     }
+  })
+})
+
+describe('m and l while packages load', () => {
+  const press = (name: string) => fake.stdin.emit('keypress', name, { name })
+  const enter = () => fake.stdin.emit('keypress', '', { name: 'return' })
+  const chosen = (rows: PackageSelectionState[]) =>
+    Object.fromEntries(rows.map((state) => [state.name, state.selectedOption]))
+
+  /** A picker over `states` that is still loading; `arrive` brings more rows and draws them. */
+  function openWhileLoading(
+    states: PackageSelectionState[],
+    options?: VulnerabilityDisplayOptions
+  ) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const progress: PackageLoadProgress = {
+      ...({ phase: 'resolving', resolved: 1, total: 9, failed: 0, isLoading: true } as const),
+    }
+    const renderer = new UIRenderer()
+    const render = vi.spyOn(renderer, 'renderInterface')
+    let refresh = () => {}
+    const attachRefresh = (fn: () => void) => {
+      refresh = fn
+    }
+    const extras = { renderer, attachRefresh, loadingProgress: progress, options }
+    const session = startSession(states, extras)
+    const draw = () => {
+      refresh()
+      vi.advanceTimersByTime(16)
+    }
+    const arrive = (...names: string[]) => {
+      session.selection.insert(names.map((name) => makeSelectionState({ name })))
+      draw()
+    }
+    const shown = () => stripAnsi([render.mock.results.at(-1)?.value].flat().join('\n'))
+    return { ...session, progress, render, draw, arrive, shown }
+  }
+
+  const found = { count: 1, highestSeverity: 'high' as const, advisories: [] }
+  /** Part of the answer is in, so `v` works, and more is to come. */
+  const audit = () => ({ total: 2, completed: 0, isRunning: true, hasData: true })
+
+  it('selects the rows that come later as well, and counts them as they arrive', async () => {
+    const { promise, arrive, render } = openWhileLoading([makeSelectionState({ name: 'b' })])
+    press('m')
+    expect(lastFrame(render).options).toMatchObject({ selectedCount: 1, bulkKey: 'm' })
+    arrive('a', 'c')
+    expect(lastFrame(render).options).toMatchObject({ selectedCount: 3, bulkKey: 'm' })
+    enter()
+    expect(chosen(await promise)).toEqual({ a: 'range', b: 'range', c: 'range' })
+  })
+
+  it('works before the first row is there', async () => {
+    const { promise, arrive } = openWhileLoading([])
+    press('l')
+    arrive('a')
+    enter()
+    expect(chosen(await promise)).toEqual({ a: 'latest' })
+  })
+
+  it('has rows selected that arrived after the last frame, when Enter comes', async () => {
+    const { promise, selection } = openWhileLoading([makeSelectionState({ name: 'a' })])
+    press('m')
+    selection.insert([makeSelectionState({ name: 'b' })])
+    enter()
+    expect(chosen(await promise)).toEqual({ a: 'range', b: 'range' })
+  })
+
+  it('stops with u, and leaves alone what somebody changed by hand', async () => {
+    const { promise, arrive, render } = openWhileLoading([makeSelectionState({ name: 'a' })])
+    press('m')
+    press('space')
+    arrive('b')
+    press('u')
+    expect(lastFrame(render).options).toMatchObject({ selectedCount: 0, bulkKey: null })
+    arrive('c')
+    press('down')
+    press('l')
+    press('space')
+    arrive('d')
+    enter()
+    expect(chosen(await promise)).toEqual({ a: 'latest', b: 'none', c: 'latest', d: 'latest' })
+  })
+
+  it('goes on in the next session, for rows that arrived while the question was open', async () => {
+    const { promise, selection, progress } = openWhileLoading([makeSelectionState({ name: 'a' })])
+    press('m')
+    enter()
+    await promise
+    selection.insert([makeSelectionState({ name: 'b' })])
+    progress.isLoading = false
+
+    const controllers = makeControllers()
+    const again = runInteractiveSession(
+      selection,
+      npmInfo,
+      new UIRenderer(),
+      controllers.packageInfoModalController as unknown as PackageInfoModalController,
+      controllers.vulnerabilityAuditController as unknown as VulnerabilityAuditController,
+      displayOptions,
+      undefined,
+      progress
+    )
+    expect(selection.bulkSelection.active).toBeNull()
+    enter()
+    expect(chosen(await again)).toEqual({ a: 'range', b: 'range' })
+  })
+
+  it('ends when everything has loaded and is audited, not before', async () => {
+    const { promise, progress, draw, render, selection, vulnerabilityAuditController } =
+      openWhileLoading([makeSelectionState({ name: 'a' }), makeSelectionState({ name: 'b' })])
+    const audit = { total: 2, completed: 0, isRunning: true, hasData: true }
+    vulnerabilityAuditController.getProgress.mockReturnValue(audit)
+    press('v')
+    press('m')
+    expect(lastFrame(render).options?.selectedCount).toBe(0)
+
+    const find = (row: number) => {
+      const vulnerability = { count: 1, highestSeverity: 'high' as const, advisories: [] }
+      selection.items[row].vulnerability = vulnerability
+    }
+    progress.isLoading = false
+    find(0)
+    draw()
+    expect(lastFrame(render).options?.selectedCount).toBe(1)
+
+    audit.isRunning = false
+    draw()
+    find(1)
+    draw()
+    enter()
+    expect(chosen(await promise)).toEqual({ a: 'range', b: 'none' })
+  })
+
+  it('says so as long as the key works, also when only the audit is still out', async () => {
+    const { promise, progress, draw, render, shown, selection, vulnerabilityAuditController } =
+      openWhileLoading([makeSelectionState({ name: 'a' })])
+    const running = audit()
+    vulnerabilityAuditController.getProgress.mockReturnValue(running)
+    press('v')
+    press('m')
+    progress.isLoading = false
+    draw()
+    expect(shown()).toContain(
+      'Auditing packages... (0/2 checked) — m also applies to new rows, u stops it'
+    )
+
+    selection.items[0].vulnerability = found
+    draw()
+    expect(lastFrame(render).options).toMatchObject({ selectedCount: 1, bulkKey: 'm' })
+
+    running.isRunning = false
+    draw()
+    expect(shown()).not.toContain('Auditing packages')
+    expect(shown()).not.toContain('applies to new rows')
+    enter()
+    expect(chosen(await promise)).toEqual({ a: 'range' })
+  })
+
+  it('takes the line away with u, though the audit goes on', async () => {
+    const { promise, progress, draw, shown, vulnerabilityAuditController } = openWhileLoading([
+      makeSelectionState({ name: 'a' }),
+    ])
+    vulnerabilityAuditController.getProgress.mockReturnValue(audit())
+    press('v')
+    press('m')
+    progress.isLoading = false
+    draw()
+    press('u')
+    expect(shown()).not.toContain('Auditing packages')
+    press('q')
+    await promise
+  })
+
+  it('ends with loading when "vulnerable only" was off, the audit running or not', async () => {
+    const { promise, progress, draw, render, shown, vulnerabilityAuditController } =
+      openWhileLoading([makeSelectionState({ name: 'a' })])
+    vulnerabilityAuditController.getProgress.mockReturnValue(audit())
+    press('m')
+    progress.isLoading = false
+    draw()
+    expect(lastFrame(render).options?.bulkKey).toBeNull()
+    expect(shown()).not.toContain('applies to new rows')
+    enter()
+    await promise
+  })
+
+  it('counts as vulnerable what the config shows as such, optional dependencies too', async () => {
+    const options = { ...displayOptions, showOptionalDependencyVulnerabilities: true }
+    const { promise, draw, selection, vulnerabilityAuditController } = openWhileLoading([], options)
+    vulnerabilityAuditController.getProgress.mockReturnValue(audit())
+    press('v')
+    press('m')
+    const late = { name: 'opt', type: 'optionalDependencies' as const, vulnerability: found }
+    selection.insert([makeSelectionState(late)])
+    draw()
+    enter()
+    expect(chosen(await promise)).toEqual({ opt: 'range' })
   })
 })
 

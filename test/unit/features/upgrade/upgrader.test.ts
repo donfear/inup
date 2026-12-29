@@ -1050,6 +1050,17 @@ catalogs:
         expect(said()).toHaveLength(1)
       })
 
+      it('names them in the order of the files, as the reports do', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        const templates = ['a-b', 'a/x'].map((name) =>
+          makeChoice(writeFixture(join(testDir, 'templates', name)))
+        )
+        const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir })
+        await upgrader.upgradePackages(templates)
+        const said = log.mock.calls.flat().map(String).join('\n')
+        expect(said).toContain('(templates/a/x, templates/a-b)')
+      })
+
       it('does not call a project never installed where the lockfile cannot tell', async () => {
         writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
         writeFileSync(join(testDir, 'yarn.lock'), '# yarn lockfile v1\n')

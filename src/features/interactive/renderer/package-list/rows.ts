@@ -28,6 +28,8 @@ export type PackageListRenderOptions = VulnerabilityDisplayOptions & {
   cooldownHeldListed?: number
   /** Selected rows across the whole list, including rows the current filter hides. */
   selectedCount?: number
+  /** `m` or `l` still counts for rows that are to come, and the line below the list says so. */
+  bulkKey?: 'm' | 'l' | null
   /** `inup react` or `only` in the config file: the run checks just these, so the header names them. */
   onlyPackages?: string[]
 }
