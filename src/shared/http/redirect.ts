@@ -30,11 +30,7 @@ export function followRedirect(
   url.username = ''
   url.password = ''
   const isUpgrade =
-    from.protocol === 'http:' &&
-    url.protocol === 'https:' &&
-    from.hostname === url.hostname &&
-    !from.port &&
-    !url.port
+    url.protocol === 'https:' && from.hostname === url.hostname && !from.port && !url.port
   if (url.origin === from.origin || isUpgrade) return { url, headers }
   const { authorization: _, ...others } = headers
   return { url, headers: others }

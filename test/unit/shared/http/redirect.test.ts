@@ -39,6 +39,11 @@ describe('followRedirect', () => {
     ['another port', 'http://127.0.0.1:4873/a', 'http://127.0.0.1:4874/a'],
     ['from https to http', 'https://npm.example.com/a', 'http://npm.example.com/a'],
     ['https on a port of its own', 'http://npm.example.com/a', 'https://npm.example.com:8443/a'],
+    [
+      'from http on a port of its own',
+      'http://npm.example.com:8080/a',
+      'https://npm.example.com/a',
+    ],
     ['another host over https', 'http://npm.example.com/a', 'https://cdn.example.com/a'],
   ])('drops the token for %s', (_, from, location) => {
     expect(follow(from, location).headers).toEqual({ accept: 'application/json' })
