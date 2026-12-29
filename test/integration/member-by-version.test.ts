@@ -258,6 +258,23 @@ describe('a dependency on a member of the workspace, by version', () => {
   )
 
   it(
+    'keeps a private name when started in a folder that is no member',
+    async () => {
+      cli.write('packages/ui/package.json', { name: 'ui', version: '1.0.0', private: true })
+      cli.write('examples/demo/package.json', APP)
+
+      const { stdout, stderr } = await cli.inup(['--json'], { cwd: 'examples/demo' })
+
+      expect(JSON.parse(stdout).outdated.map((entry: { name: string }) => entry.name)).toEqual([
+        'chalk',
+      ])
+      expect(stderr).toContain('`ui` ^1.0.0 in package.json')
+      expect(stderr).toContain('private')
+    },
+    SLOW
+  )
+
+  it(
     'says so when it is all that the command line names',
     async () => {
       const { stderr } = await cli.inup(['ui', '--json'])
@@ -287,6 +304,20 @@ catalog:
       },
     })
   })
+
+  it(
+    'is left as it is where pnpm links one of two members with that name',
+    async () => {
+      cli.write('pnpm-workspace.yaml', workspace(true))
+      cli.write('packages/ui/package.json', { name: 'ui', version: '0.5.0', private: true })
+      cli.write('packages/ui-v2/package.json', { name: 'ui', version: '1.0.0', private: true })
+
+      await cli.inup(['--apply'])
+
+      expect(cli.read('pnpm-workspace.yaml')).toBe(workspace(true).replace('^4.0.0', '^4.1.0'))
+    },
+    SLOW
+  )
 
   it(
     'is left as it is where pnpm links it',

@@ -75,6 +75,31 @@ describe('findMembers', () => {
     expect(found.filter((path) => path.startsWith('packages/a'))).toHaveLength(1)
   })
 
+  it('takes nothing out of node_modules, however deep the pattern goes', async () => {
+    manifest('.', { workspaces: ['**'] })
+    manifest('packages/a', {})
+    manifest('packages/a/node_modules/dep', {})
+
+    expect(await members()).toEqual(['packages', 'packages/a'])
+  })
+
+  it.each([
+    ['Yarn 4', { packageManager: 'yarn@4.19.0' }, ''],
+    ['a Yarn of no known version', {}, ''],
+  ])('counts the root for %s', async (_, fields) => {
+    manifest('.', { workspaces: ['packages/*'], ...fields })
+    manifest('packages/a', {})
+
+    expect(await members('yarn')).toEqual(['', 'packages/a'])
+  })
+
+  it('does not count the root for Yarn 1, which asks the registry for it', async () => {
+    manifest('.', { workspaces: ['packages/*'], packageManager: 'yarn@1.22.22' })
+    manifest('packages/a', {})
+
+    expect(await members('yarn')).toEqual(['packages/a'])
+  })
+
   it('counts the root for pnpm', async () => {
     write('pnpm-workspace.yaml', 'packages: [packages/*]')
     manifest('packages/a', {})
@@ -251,11 +276,22 @@ describe('WorkspaceMembers', () => {
     expect(fetched).toEqual([])
   })
 
-  it('takes the first by its place of two members with one name', async () => {
-    manifest('packages/b', { name: 'ui', version: '2.0.0' })
-    manifest('packages/a', { name: 'ui', version: '1.0.0' })
+  // pnpm allows it, and links the one that fits.
+  it.each([
+    ['the first', '1.0.0', '0.5.0'],
+    ['the last', '0.5.0', '1.0.0'],
+  ])('links whichever of two members with one name fits, %s', async (_, first, last) => {
+    manifest('packages/ui-v1', { name: 'ui', version: first, private: true })
+    manifest('packages/ui-v2', { name: 'ui', version: last, private: true })
 
     expect((await use('packages/app', 'ui', '^1.0.0')).result).toBe('linked')
+  })
+
+  it('looks it up when none of two members with one name fits', async () => {
+    manifest('packages/ui-v1', { name: 'ui', version: '0.5.0', private: true })
+    manifest('packages/ui-v2', { name: 'ui', version: '2.0.0', private: true })
+
+    expect((await use('packages/app', 'ui', '^1.0.0')).result).toBe('registry')
   })
 
   it('passes over a folder without a manifest that it can read', async () => {
@@ -274,6 +310,42 @@ describe('WorkspaceMembers', () => {
 
     expect(members.use(join(root, 'packages/app/package.json'), 'ui', '^1.0.0')).toBe('linked')
     expect([...members.linked]).toEqual(['ui'])
+  })
+
+  it('looks up what does not fit, whichever pnpm this is', async () => {
+    rmSync(join(root, 'package-lock.json'))
+    write('pnpm-workspace.yaml', 'packages: [packages/*]')
+    manifest('packages/ui', { name: 'ui', version: '2.0.0' })
+
+    const pnpm = PackageManagerDetector.getInfo('pnpm')
+
+    expect((await use('packages/app', 'ui', '^1.0.0', pnpm)).result).toBe('registry')
+  })
+
+  // `inup` started in such a folder reads nothing else, and nothing above it may have been read.
+  it('keeps a private name in a folder that is no member, without the root being read first', async () => {
+    manifest('packages/ui', { name: 'ui', version: '1.0.0', private: true })
+    manifest('examples/one', {})
+    const members = new WorkspaceMembers(new InstallPlaces(NPM, { cwd: root }), root)
+
+    await members.load(join(root, 'examples/one'))
+
+    const path = join(root, 'examples/one/package.json')
+    expect(members.use(path, 'ui', '^1.0.0')).toBe('withheld')
+  })
+
+  it('keeps no name of a workspace that the folder does not lie in', async () => {
+    manifest('.', { name: 'root' })
+    manifest('other', { workspaces: ['ui'] })
+    manifest('other/ui', { name: 'ui', version: '1.0.0', private: true })
+    manifest('examples/one', {})
+    const members = new WorkspaceMembers(new InstallPlaces(NPM, { cwd: root }), root)
+
+    await members.load(join(root, 'other'), true)
+    await members.load(join(root, 'examples/one'))
+
+    const path = join(root, 'examples/one/package.json')
+    expect(members.use(path, 'ui', '^1.0.0')).toBe('registry')
   })
 
   it('names the version of pnpm as what is missing', async () => {

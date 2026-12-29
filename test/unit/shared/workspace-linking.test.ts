@@ -228,6 +228,12 @@ describe('pnpm', () => {
       undefined,
       { files: { ...lockfile('9.0'), 'work/.npmrc': ON } },
     ],
+    // pnpm 9 reads no pnpm-workspace.yaml for it, and writes this lockfile too.
+    [
+      'a lockfile of pnpm 9 or newer, with pnpm-workspace.yaml on',
+      undefined,
+      { files: { ...lockfile('9.0'), ...yaml(YAML_ON) } },
+    ],
     [
       'all versions agree',
       true,

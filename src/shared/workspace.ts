@@ -170,8 +170,8 @@ const strings = (globs: unknown): string[] =>
   Array.isArray(globs) ? globs.filter((glob) => typeof glob === 'string') : []
 
 /**
- * The folders of the members that the workspace in `root` lists, sorted. pnpm counts its root as one.
- * The list alone decides: what a scan leaves out is a member all the same.
+ * The folders of the members that the workspace in `root` lists, sorted. pnpm and Yarn 2 and newer
+ * count the root as one. The list alone decides: what a scan leaves out is a member all the same.
  */
 export async function findMembers(
   root: string,
@@ -181,7 +181,11 @@ export async function findMembers(
   const list = packageManager === 'pnpm' ? pnpmList(root, read) : manifestList(root, read)
   const globs = strings(list?.globs)
   if (globs.length === 0) return []
-  const found = packageManager === 'pnpm' ? [root] : []
+  // Yarn 1 asks the registry for a dependency with the name of its root. A Yarn of no known version
+  // counts as a newer one, so the name stays.
+  const countsRoot =
+    packageManager === 'pnpm' || (packageManager === 'yarn' && yarnVersion(root, read) !== 1)
+  const found = countsRoot ? [root] : []
   const followed = new Set<string>()
   const walk = async (folder: string, link?: string): Promise<void> => {
     const entries = await readdir(folder, { withFileTypes: true }).catch(() => [])

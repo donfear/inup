@@ -214,6 +214,34 @@ export const ROWS: Record<string, Row[]> = {
       files: { 'work/pnpm-workspace.yaml': LINK_ON },
     }),
     linkedMember(
+      'pnpm links the one of two members with a name that fits',
+      PNPM_10_LATEST,
+      {},
+      {
+        files: {
+          'work/pnpm-workspace.yaml': LINK_ON,
+          'work/packages/older/package.json': { name: SECRET, version: '0.5.0', private: true },
+        },
+      }
+    ),
+    linkedMember(
+      'Yarn 4 counts the root of the workspace as a member',
+      YARN_4,
+      {},
+      {
+        files: {
+          'work/package.json': {
+            name: SECRET,
+            version: '1.0.0',
+            private: true,
+            workspaces: ['packages/*'],
+            packageManager: YARN_4,
+          },
+          'work/packages/secret/package.json': { name: 'other', version: '1.0.0' },
+        },
+      }
+    ),
+    linkedMember(
       'pnpm 10 with link-workspace-packages in .npmrc links it',
       PNPM_10_LATEST,
       {},

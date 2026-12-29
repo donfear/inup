@@ -5,7 +5,7 @@ import { parseManifest } from './fs/io'
 import { isWithin } from './fs/paths'
 import type { InstallPlaces } from './install-places'
 import type { DependencyType } from './types'
-import { findMembers, findWorkspaces } from './workspace'
+import { findMembers, findWorkspaces, findWorkspacesAround } from './workspace'
 import { linksByVersion } from './workspace-linking'
 
 /** A package of a workspace, as its package.json describes it. */
@@ -17,7 +17,8 @@ interface Member {
 
 interface Workspace {
   packageManager: string
-  members: Map<string, Member>
+  /** By name. pnpm allows several with one name. */
+  members: Map<string, Member[]>
   /** Whether it links a member for a version that the member has. Undefined when nobody can tell. */
   links?: boolean
 }
@@ -57,7 +58,8 @@ export class WorkspaceMembers {
   ) {}
 
   /**
-   * Reads the members of every workspace of the project in `folder`. To be done before `use`, and
+   * Reads the members of every workspace of the project in `folder`, and of those in whose folder it
+   * lies without being listed. To be done before `use`, and
    * `declaresMembers` says that the package.json there has `workspaces`.
    */
   async load(folder: string, declaresMembers = false): Promise<void> {
@@ -65,8 +67,9 @@ export class WorkspaceMembers {
       this.declaring.add(folder)
       this.rootsByFolder.delete(folder)
     }
+    const around = findWorkspacesAround(folder, this.places.read).map(({ root }) => root)
     await Promise.all(
-      this.rootsOf(folder).map((root) => {
+      [...this.rootsOf(folder), ...around].map((root) => {
         let loading = this.loading.get(root)
         if (!loading) {
           loading = this.read(root)
@@ -108,15 +111,16 @@ export class WorkspaceMembers {
         }
       })
     )
-    const members = new Map<string, Member>()
+    const members = new Map<string, Member[]>()
     for (const found of manifests) {
       const { name, version, private: isPrivate } = found?.manifest ?? {}
-      if (!found || typeof name !== 'string' || members.has(name)) continue
-      members.set(name, {
+      if (!found || typeof name !== 'string') continue
+      const member = {
         folder: found.folder,
         version: typeof version === 'string' ? version : undefined,
         private: Boolean(isPrivate),
-      })
+      }
+      members.set(name, [...(members.get(name) ?? []), member])
     }
     const links = linksByVersion(root, packageManager, this.places.read)
     this.workspaces.set(root, { packageManager, members, links })
@@ -130,9 +134,12 @@ export class WorkspaceMembers {
     const fits = (member: Member) => semver.satisfies(member.version ?? '', spec)
     const named = this.rootsOf(folder).flatMap((root) => {
       const workspace = this.workspaces.get(root)
-      const member = workspace?.members.get(name)
-      if (!workspace || !member) return []
-      return [{ ...workspace, member, fits: fits(member) }]
+      if (!workspace) return []
+      return (workspace.members.get(name) ?? []).map((member) => ({
+        ...workspace,
+        member,
+        fits: fits(member),
+      }))
     })
 
     // npm, Yarn and Bun give a package itself for its own name. pnpm asks the registry for it.
