@@ -18,11 +18,17 @@ const AT_ONCE = 4
 const rows = Object.entries(ROWS).flatMap(([group, all]) =>
   all.flatMap((row) => {
     const manifest = row.files['work/package.json'] ?? row.files['app/package.json']
-    const [name, version] = manifest?.packageManager?.split('@') ?? []
-    const title = `${name}@${version}: ${group}: ${row.name}`
-    // Where a row expects a warning, inup is stricter than some of them.
-    const counts = version && (row.toolStops || (!row.warns && !row.unlikeTheTool))
-    return counts && title.includes(process.argv[2] ?? '') ? [{ ...row, title, name, version }] : []
+    const named = manifest?.packageManager?.split('@')
+    // A row without one says which versions of pnpm may be the installed one.
+    const tried = named ? [named] : (row.installed ?? []).map((version) => ['pnpm', version])
+    return tried.flatMap(([name, version]) => {
+      const title = `${name}@${version}: ${group}: ${row.name}`
+      // Where a row expects a warning, inup is stricter than some of them.
+      const counts = row.toolStops || (!row.warns && !row.unlikeTheTool)
+      return counts && title.includes(process.argv[2] ?? '')
+        ? [{ ...row, title, name, version }]
+        : []
+    })
   })
 )
 
