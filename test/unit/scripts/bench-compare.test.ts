@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,7 +8,9 @@ import {
   countManifests,
   FIXTURES,
   inspectFixture,
+  installRelease,
   inupCore,
+  parseAgainst,
   pickerEnv,
   quote,
   resetBoxCommand,
@@ -15,6 +18,7 @@ import {
   shellCommand,
   summarize,
   TOOLS,
+  timeInTurns,
   timePicker,
 } from '../../../scripts/bench-compare.mjs'
 
@@ -442,5 +446,100 @@ describe('countManifests', () => {
     write('node_modules/react', { dependencies: { 'loose-envify': '^1.0.0' } })
     write('.cache/thing', { dependencies: { hidden: '^1.0.0' } })
     expect(countManifests(dir)).toEqual({ manifests: 3, dependencies: 4 })
+  })
+})
+
+describe('parseAgainst', () => {
+  it('reads the releases to time the build against', () => {
+    expect(parseAgainst(undefined)).toEqual([])
+    expect(parseAgainst('')).toEqual([])
+    expect(parseAgainst('1.9.1,1.9.2')).toEqual(['1.9.1', '1.9.2'])
+    expect(parseAgainst('1.10.0-rc.1')).toEqual(['1.10.0-rc.1'])
+  })
+
+  it('refuses anything but versions, which become package specs', () => {
+    for (const bad of ['latest', '^1.9.0', '1.9', '1.9.1 ', 'file:../x', '1.9.1,,1.9.2']) {
+      expect(() => parseAgainst(bad)).toThrow('--against')
+    }
+    expect(() => parseAgainst('1.9.1,1.9.1')).toThrow('twice')
+  })
+})
+
+describe('installRelease', () => {
+  let workdir = ''
+  afterEach(() => rmSync(workdir, { recursive: true, force: true }))
+
+  const addon = 'the released addon'
+  const pin = `sha512-${createHash('sha512').update(addon).digest('base64')}`
+
+  /** Writes what `npm install inup@v inup-host@v` leaves, as far as it is read. */
+  const fakeInstall =
+    ({ pinned = pin } = {}) =>
+    (prefix: string, specs: string[]) => {
+      const put = (path: string, content: string) => {
+        mkdirSync(join(prefix, 'node_modules', path, '..'), { recursive: true })
+        writeFileSync(join(prefix, 'node_modules', path), content)
+      }
+      put('inup/package.json', JSON.stringify({ version: '1.9.1', bin: { inup: 'dist/cli.js' } }))
+      put(
+        'inup/dist/shared/registry/rust-core.js',
+        "exports.detectHost = () => 'host'; exports.nativeAbi = () => 'test-abi'"
+      )
+      put(
+        'inup/dist/shared/registry/native-download.js',
+        'exports.nativePackageName = (abi) => "inup-".concat(abi)'
+      )
+      put(
+        'inup/dist/shared/registry/native-integrity.js',
+        `exports.NATIVE_INTEGRITY = { 'test-abi': '${pinned}' }`
+      )
+      if (specs.includes('inup-test-abi@1.9.1')) put('inup-test-abi/inup.test-abi.node', addon)
+      return prefix
+    }
+
+  const install = (options: { pinned?: string; core?: string } = {}) => {
+    workdir = mkdtempSync(join(tmpdir(), 'inup-bench-release-'))
+    return installRelease('1.9.1', workdir, {
+      install: fakeInstall(options),
+      core: () => options.core ?? 'native',
+    })
+  }
+
+  it('installs the release with its own native core where it loads it', () => {
+    const release = install()
+    const root = join(workdir, 'releases', '1.9.1', 'node_modules', 'inup')
+    expect(release).toEqual({
+      argv: [process.execPath, join(root, 'dist', 'cli.js')],
+      version: '1.9.1',
+    })
+    expect(readFileSync(join(root, 'native', 'out', 'inup.test-abi.node'), 'utf8')).toBe(addon)
+  })
+
+  it('refuses an addon that is not the one the release pins', () => {
+    expect(() => install({ pinned: 'sha512-other' })).toThrow('not the one inup 1.9.1 pins')
+  })
+
+  it('refuses a release that does not load its native core', () => {
+    expect(() => install({ core: 'js' })).toThrow('inup 1.9.1 runs on js, not its native core')
+  })
+})
+
+describe('timeInTurns', () => {
+  it('runs every command once a round, in an order that turns around', () => {
+    const rounds: { ids: string[]; runs: number; warmup: number; mode: string }[] = []
+    let clock = 0
+    const measure = ({ tools, runs, warmup, mode }: any) => {
+      rounds.push({ ids: tools.map((one: any) => one.id), runs, warmup, mode })
+      return tools.map(() => ({ times: [++clock] }))
+    }
+    const tools = [{ id: 'inup' }, { id: 'inup@1.9.1' }]
+    const results = timeInTurns(tools, { cwd: '/', runs: 3, mode: 'warm', out: '/x', measure })
+    expect(rounds).toEqual([
+      { ids: ['inup', 'inup@1.9.1'], runs: 1, warmup: 1, mode: 'warm' },
+      { ids: ['inup@1.9.1', 'inup'], runs: 1, warmup: 0, mode: 'warm' },
+      { ids: ['inup', 'inup@1.9.1'], runs: 1, warmup: 0, mode: 'warm' },
+    ])
+    expect(results.inup.times).toEqual([1, 4, 5])
+    expect(results['inup@1.9.1']).toMatchObject({ times: [2, 3, 6], median: 3 })
   })
 })

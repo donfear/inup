@@ -3,6 +3,7 @@
 // repositories pinned to a commit. hyperfine does the timing.
 //
 //   node scripts/bench-compare.mjs --fixture vue-core [--runs 10] [--out <file>] [--workdir <dir>]
+//                                  [--against 1.9.1,1.9.2]
 //   pnpm bench:compare --fixture express            (builds inup first)
 //
 // Every tool is asked the same question - which dependencies in every
@@ -22,10 +23,16 @@
 // any timing. Before timing, each tool runs once to prove it works on the
 // fixture and found updates. The output is one JSON file per fixture, which
 // scripts/bench-report.mjs turns into the README section, docs page and chart.
+//
+// --against also times those releases of inup beside this build, each with its
+// own native core, in turns. That is for one machine to compare them: it goes to
+// `releases` in the JSON and to the job summary, never into what is published.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   appendFileSync,
   closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   openSync,
@@ -36,6 +43,7 @@ import {
   watch,
   writeFileSync,
 } from 'node:fs'
+import { createRequire } from 'node:module'
 import { cpus, release, tmpdir, totalmem, type } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -529,6 +537,51 @@ export function inupCore(root = ROOT) {
   ])
 }
 
+/** The releases that `--against` names. Only versions: they become package specs. */
+export function parseAgainst(value) {
+  if (!value) return []
+  const versions = value.split(',')
+  for (const version of versions) {
+    if (!/^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(version)) {
+      throw new Error(`--against takes released versions of inup, not "${version}"`)
+    }
+  }
+  if (new Set(versions).size < versions.length) {
+    throw new Error(`--against names a version twice: ${value}`)
+  }
+  return versions
+}
+
+/**
+ * A released inup from npm, with the native core released with it. The release
+ * itself says which package has that core and what its hash has to be; the core
+ * is put where the release loads a local one from, so that a run with empty
+ * caches has it too. Throws when the release would not run on it.
+ */
+export function installRelease(version, workdir, { install = npmInstall, core = inupCore } = {}) {
+  const prefix = install(join(workdir, 'releases', version), [`inup@${version}`])
+  const root = join(prefix, 'node_modules', 'inup')
+  const load = createRequire(import.meta.url)
+  const module = (name) => load(join(root, 'dist', 'shared', 'registry', `${name}.js`))
+  const { detectHost, nativeAbi } = module('rust-core')
+  const abi = nativeAbi(detectHost())
+  const name = module('native-download').nativePackageName(abi)
+  install(prefix, [`inup@${version}`, `${name}@${version}`])
+  const file = `inup.${abi}.node`
+  const addon = join(prefix, 'node_modules', name, file)
+  const hash = `sha512-${createHash('sha512').update(readFileSync(addon)).digest('base64')}`
+  if (hash !== module('native-integrity').NATIVE_INTEGRITY[abi]) {
+    throw new Error(`${name}@${version} is not the one inup ${version} pins`)
+  }
+  mkdirSync(join(root, 'native', 'out'), { recursive: true })
+  copyFileSync(addon, join(root, 'native', 'out', file))
+  const active = core(root)
+  if (active !== 'native') {
+    throw new Error(`inup ${version} runs on ${active}, not its native core`)
+  }
+  return nodeBin(prefix, 'inup', 'inup')
+}
+
 /** Where each tool's command comes from, and its version. */
 function resolveTools(fixture, dir, workdir) {
   const prefix = npmInstall(
@@ -580,8 +633,9 @@ function smokeTest(tool, fixture, argv, cwd, box) {
 }
 
 /** Time every tool in one hyperfine invocation; returns hyperfine's results in order. */
-function hyperfine({ tools, cwd, runs, mode, out }) {
-  const args = ['--runs', String(runs), '--warmup', '1', '--style', 'basic', '--export-json', out]
+function hyperfine({ tools, cwd, runs, warmup = 1, mode, out }) {
+  const args = ['--runs', String(runs), '--warmup', String(warmup)]
+  args.push('--style', 'basic', '--export-json', out)
   for (const tool of tools) {
     if (mode === 'cold') args.push('--prepare', resetBoxCommand(tool.box))
     args.push('--command-name', tool.name)
@@ -589,6 +643,73 @@ function hyperfine({ tools, cwd, runs, mode, out }) {
   args.push(...tools.map((tool) => tool.command))
   execFileSync('hyperfine', args, { cwd, stdio: ['ignore', 'inherit', 'inherit'] })
   return JSON.parse(readFileSync(out, 'utf8')).results
+}
+
+/**
+ * Time every command once a round, the order turning around each time, so that a
+ * slow spell lands on all of them alike. Only the first round warms up: the
+ * caches of a repeat run are kept from then on.
+ */
+export function timeInTurns(tools, { cwd, runs, mode, out, measure = hyperfine }) {
+  const times = new Map(tools.map((tool) => [tool.id, []]))
+  for (let round = 0; round < runs; round++) {
+    const order = round % 2 ? [...tools].reverse() : tools
+    const warmup = round === 0 ? 1 : 0
+    const measured = measure({ tools: order, cwd, runs: 1, warmup, mode, out })
+    order.forEach((tool, i) => times.get(tool.id).push(...measured[i].times))
+  }
+  return Object.fromEntries(tools.map((tool) => [tool.id, summarize(times.get(tool.id))]))
+}
+
+/**
+ * This build and the releases in `against`, listing and picker, first and
+ * repeated, in turns. Nothing of it goes where the other tools' timings go.
+ */
+export async function compareReleases(against, { described, dir, bins, runs, workdir }) {
+  const inup = TOOLS.find((tool) => tool.id === 'inup')
+  const all = [
+    { id: 'inup', name: 'inup', ...bins.inup },
+    ...against.map((version) => {
+      log(`Installing inup ${version} and its native core`)
+      return { id: `inup@${version}`, name: `inup ${version}`, ...installRelease(version, workdir) }
+    }),
+  ]
+  const args = inup.args(described)
+  const tools = all.map((one) => {
+    const argv = [...one.argv, ...args]
+    const box = join(workdir, 'boxes', 'against-smoke', one.id)
+    log(`Checking ${one.name} works on ${described.repo}`)
+    const updates = smokeTest(inup, described, argv, dir, box)
+    const display = ['inup', ...args].join(' ')
+    return { id: one.id, name: one.name, version: one.version, display, updates, argv }
+  })
+
+  const results = {}
+  for (const mode of ['cold', 'warm']) {
+    log(`Timing ${mode} runs against releases (${runs} each, in turns)`)
+    const timed = tools.map((tool) => {
+      const box = join(workdir, 'boxes', `against-${mode}`, tool.id)
+      rmSync(box, { recursive: true, force: true })
+      mkdirSync(join(box, 'tmp'), { recursive: true })
+      return { ...tool, box, command: shellCommand(tool.argv, box) }
+    })
+    const out = join(workdir, `hyperfine-${described.id}-against-${mode}.json`)
+    results[mode] = timeInTurns(timed, { cwd: dir, runs, mode, out })
+  }
+
+  const pickers = all.map((one) => ({
+    id: one.id,
+    name: one.name,
+    argv: [...one.argv, ...inup.picker.args(described)],
+  }))
+  const picker = {}
+  for (const mode of ['cold', 'warm']) {
+    log(`Timing ${mode} picker runs against releases (${runs} each, in turns)`)
+    const options = { cwd: dir, runs, mode, workdir: join(workdir, 'against') }
+    picker[mode] = await timePickers(pickers, options)
+  }
+
+  return { tools: tools.map(({ argv, ...tool }) => tool), results, picker }
 }
 
 const stats = ({ median, mean, stddev, min, max, times }) => ({
@@ -656,7 +777,7 @@ async function timePickers(tools, { cwd, runs, mode, workdir }) {
   return Object.fromEntries(tools.map((tool, i) => [tool.id, summarize(times[i])]))
 }
 
-export async function benchmark({ fixtureId, runs, out, workdir }) {
+export async function benchmark({ fixtureId, runs, out, workdir, against = [] }) {
   const fixture = FIXTURES.find((candidate) => candidate.id === fixtureId)
   if (!fixture) {
     const ids = FIXTURES.map((candidate) => candidate.id).join(', ')
@@ -750,6 +871,11 @@ export async function benchmark({ fixtureId, runs, out, workdir }) {
     picker[mode] = await timePickers(pickers, { cwd: dir, runs, mode, workdir })
   }
 
+  const releases =
+    against.length > 0
+      ? await compareReleases(against, { described, dir, bins, runs, workdir })
+      : undefined
+
   const report = {
     schema: 1,
     date: new Date().toISOString(),
@@ -774,6 +900,7 @@ export async function benchmark({ fixtureId, runs, out, workdir }) {
     skipped,
     results,
     picker,
+    releases,
   }
   mkdirSync(dirname(out), { recursive: true })
   writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`)
@@ -788,12 +915,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       runs: { type: 'string', default: '10' },
       out: { type: 'string' },
       workdir: { type: 'string', default: join(tmpdir(), 'inup-bench') },
+      against: { type: 'string', default: '' },
     },
   })
   const runs = Number(values.runs)
   if (!values.fixture || !Number.isInteger(runs) || runs < 2) {
     console.error(
-      `Usage: node scripts/bench-compare.mjs --fixture <${FIXTURES.map((f) => f.id).join('|')}> [--runs <n ≥ 2>] [--out <file>] [--workdir <dir>]`
+      `Usage: node scripts/bench-compare.mjs --fixture <${FIXTURES.map((f) => f.id).join('|')}> [--runs <n ≥ 2>] [--out <file>] [--workdir <dir>] [--against <version,…>]`
     )
     process.exit(1)
   }
@@ -802,6 +930,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     runs,
     out: resolve(values.out ?? join('bench-results', `${values.fixture}.json`)),
     workdir: resolve(values.workdir),
+    against: parseAgainst(values.against),
   }).catch((error) => {
     console.error(error.message)
     process.exit(1)

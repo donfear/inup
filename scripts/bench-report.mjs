@@ -6,7 +6,9 @@
 //
 // Writes README.md and docs/guide/benchmarks.md between their BENCHMARK
 // markers, docs/benchmark/speed-{light,dark}.svg, and bench-results/summary.md
-// (the tables, for the workflow's job summary and pull request).
+// (the tables, for the workflow's job summary and pull request). Results that
+// were timed with --against also get bench-results/releases.md, for the job
+// summary only.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -385,6 +387,59 @@ export function replaceBlock(text, name, content) {
   return `${text.slice(0, from + start.length)}\n${content}\n${text.slice(to)}`
 }
 
+/** How much longer the build takes than a release, in whole per cent. */
+function difference(build, release) {
+  const percent = Math.round((build / release - 1) * 100)
+  if (percent === 0) return '±0 %'
+  return `${percent > 0 ? '+' : '−'}${Math.abs(percent)} %`
+}
+
+/**
+ * The build against earlier releases of inup, for results that have them, else
+ * null. For the job summary: none of it is part of what gets published.
+ */
+export function renderReleases(results) {
+  const compared = results.filter((result) => result.releases)
+  if (compared.length === 0) return null
+  const header = compared.map(({ fixture }) => `[${fixture.repo}](${repoUrl(fixture)})`)
+  const rows = compared[0].releases.tools
+  const table = (title, cell) =>
+    [
+      `| ${title} | ${header.join(' | ')} |`,
+      `| :-- | ${compared.map(() => '--:').join(' | ')} |`,
+      ...rows.map((row) => {
+        const cells = compared.map(({ releases }) => cell(releases, row.id))
+        return `| ${row.id === 'inup' ? 'this build' : row.name} | ${cells.join(' | ')} |`
+      }),
+    ].join('\n')
+  const seconds = (timings) => (releases, id) => {
+    const { [id]: own, inup: build } = timings(releases)
+    const text = formatSeconds(own.median)
+    return id === 'inup' ? text : `${text} (build ${difference(build.median, own.median)})`
+  }
+  return [
+    '### This build against earlier releases',
+    `Median of ${compared[0].runs} runs on the same machine, taken in turns, each release with its own native core. "build +20 %" says that this build takes 20 % longer than that release. Not published.`,
+    table(
+      'Listing, first run',
+      seconds(({ results }) => results.cold)
+    ),
+    table(
+      'Listing, repeat run',
+      seconds(({ results }) => results.warm)
+    ),
+    table(
+      'Picker, first run',
+      seconds(({ picker }) => picker.cold)
+    ),
+    table(
+      'Picker, repeat run',
+      seconds(({ picker }) => picker.warm)
+    ),
+    table('Updates found', (releases, id) => releases.tools.find((tool) => tool.id === id).updates),
+  ].join('\n\n')
+}
+
 function main(files) {
   if (files.length === 0) {
     console.error('Usage: node scripts/bench-report.mjs <results.json...>')
@@ -403,6 +458,8 @@ function main(files) {
   }
   const summary = join(dirname(resolve(files[0])), 'summary.md')
   writeFileSync(summary, `${renderTables(results)}\n`)
+  const releases = renderReleases(results)
+  if (releases) writeFileSync(join(dirname(summary), 'releases.md'), `${releases}\n`)
   console.log(`Updated README.md, docs/guide/benchmarks.md and the charts; tables in ${summary}`)
 }
 

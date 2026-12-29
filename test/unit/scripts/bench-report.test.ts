@@ -9,6 +9,7 @@ import {
   renderDetails,
   renderHeadline,
   renderReadme,
+  renderReleases,
   renderTables,
   replaceBlock,
   sortResults,
@@ -402,5 +403,47 @@ describe('replaceBlock', () => {
     expect(() =>
       replaceBlock('<!-- BENCHMARK:END -->\n<!-- BENCHMARK:START -->', 'BENCHMARK', 'new')
     ).toThrow()
+  })
+})
+
+describe('renderReleases', () => {
+  const releases = {
+    tools: [
+      tool('inup', 'inup', 'inup --json --no-audit', 30),
+      tool('inup@1.9.1', 'inup 1.9.1', 'inup --json --no-audit', 31),
+    ],
+    results: {
+      cold: { inup: timing(1.2), 'inup@1.9.1': timing(1) },
+      warm: { inup: timing(0.45), 'inup@1.9.1': timing(0.5) },
+    },
+    picker: {
+      cold: { inup: timing(2), 'inup@1.9.1': timing(2) },
+      warm: { inup: timing(1), 'inup@1.9.1': timing(0.8) },
+    },
+  }
+  const compared = { ...express, releases }
+
+  it('says how far the build is from each release, in a table of its own', () => {
+    const summary = renderReleases([compared])
+    expect(summary).toContain('### This build against earlier releases')
+    expect(summary).toContain('| Listing, first run | [expressjs/express](')
+    expect(summary).toContain('| this build | 1.20 s |')
+    expect(summary).toContain('| inup 1.9.1 | 1.00 s (build +20 %) |')
+    expect(summary).toContain('| inup 1.9.1 | 0.50 s (build −10 %) |')
+    expect(summary).toContain('| inup 1.9.1 | 2.00 s (build ±0 %) |')
+    expect(summary).toContain('| Picker, repeat run |')
+    expect(summary).toContain('| Updates found |')
+    expect(summary).toContain('| inup 1.9.1 | 31 |')
+  })
+
+  it('says nothing without releases', () => {
+    expect(renderReleases([express])).toBeNull()
+  })
+
+  it('leaves what is published as it is', () => {
+    expect(renderReadme([compared])).toBe(renderReadme([express]))
+    expect(renderDetails([compared])).toBe(renderDetails([express]))
+    expect(renderTables([compared])).toBe(renderTables([express]))
+    expect(renderChart([compared], 'light')).toBe(renderChart([express], 'light'))
   })
 })
