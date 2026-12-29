@@ -1,12 +1,31 @@
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import semver from 'semver'
+import { findUp } from './fs/find-up'
 import { parseManifest } from './fs/io'
 import { isWithin } from './fs/paths'
 import type { InstallPlaces } from './install-places'
 import type { DependencyType } from './types'
 import { findMembers, findWorkspaces, findWorkspacesAround } from './workspace'
 import { linksByVersion } from './workspace-linking'
+
+/**
+ * The folder furthest up that is still part of the project in `folder`, as in the search for its
+ * package manager: the root of the repository, and without one the folder below the home folder.
+ */
+function topOfProject(folder: string): string {
+  const home = homedir()
+  let top = folder
+  findUp(folder, (dir) => {
+    if (dir === home && dir !== folder) return true
+    top = dir
+    // `.git` is a file in worktrees and submodules.
+    return existsSync(join(dir, '.git')) || undefined
+  })
+  return top
+}
 
 /** A package of a workspace, as its package.json describes it. */
 interface Member {
@@ -67,7 +86,11 @@ export class WorkspaceMembers {
       this.declaring.add(folder)
       this.rootsByFolder.delete(folder)
     }
-    const around = findWorkspacesAround(folder, this.places.read).map(({ root }) => root)
+    // A workspace that doesn't list the folder counts only as far as the project goes.
+    const top = topOfProject(folder)
+    const around = findWorkspacesAround(folder, this.places.read)
+      .map(({ root }) => root)
+      .filter((root) => isWithin(top, root))
     await Promise.all(
       [...this.rootsOf(folder), ...around].map((root) => {
         let loading = this.loading.get(root)

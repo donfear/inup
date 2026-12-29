@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs'
-import { delimiter, relative, sep } from 'node:path'
+import { realpathSync, rmSync } from 'node:fs'
+import { delimiter, join, relative, sep } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UpgradeRunner } from '../../src/app/upgrade-runner'
@@ -201,6 +201,59 @@ describe('a dependency on a member of the workspace, by version', () => {
       expect(stderr).toContain('`ui` ^1.0.0 in packages/app')
       expect(stderr).toContain('private')
       expect(stdout).not.toContain('1.9.0')
+    },
+    SLOW
+  )
+
+  it(
+    'is still listed as not checked where the registry has no package of that name',
+    async () => {
+      cli.reset({
+        'package.json': { name: 'top' },
+        'other/package.json': { name: 'other', dependencies: { gone: '^1.0.0' } },
+        'sub/package.json': { name: 'sub', private: true, packageManager: 'pnpm@12.31.0' },
+        'sub/pnpm-workspace.yaml': 'packages: [packages/*]\n',
+        'sub/packages/gone/package.json': { name: 'gone', version: '1.0.0', private: true },
+        'sub/packages/app/package.json': { name: 'app', dependencies: { gone: '^1.0.0' } },
+      })
+      cli.write('other/.npmrc', `registry=${cli.registry}/\n`)
+      cli.write('sub/.npmrc', `registry=${cli.registry}/\n`)
+
+      const { stdout, exitCode } = await cli.inup(['--check'])
+      const report = JSON.parse((await cli.inup(['--json'])).stdout)
+
+      expect(exitCode).toBe(2)
+      expect(stdout).toContain('1 package(s) could not be checked')
+      expect(
+        report.failed.map((entry: { packageJsonPath: string }) =>
+          relative(realpathSync(cli.root), entry.packageJsonPath).split(sep).join('/')
+        )
+      ).toEqual(['sub/packages/app/package.json'])
+    },
+    SLOW
+  )
+
+  it(
+    'is left to the registry where the workspace with that name is above the repository',
+    async () => {
+      const outside = (path: string) => join(cli.dir, path)
+      cli.reset({ '.git/HEAD': '', 'package.json': APP })
+      cli.write('../package.json', { workspaces: ['shared/*'] })
+      cli.write('../shared/ui/package.json', { name: 'ui', version: '1.0.0', private: true })
+      try {
+        const { exitCode, stdout } = await cli.inup(['--json'])
+
+        const { outdated, failed } = JSON.parse(stdout)
+        expect(exitCode).toBe(0)
+        expect(outdated.map((entry: { name: string }) => entry.name).sort()).toEqual([
+          'chalk',
+          'ui',
+        ])
+        expect(failed).toEqual([])
+      } finally {
+        rmSync(outside('package.json'))
+        rmSync(outside('shared'), { recursive: true })
+      }
     },
     SLOW
   )

@@ -7,7 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InstallPlaces } from '../../../src/shared/install-places'
@@ -16,6 +16,12 @@ import type { PackageManager } from '../../../src/shared/types'
 import { findMembers } from '../../../src/shared/workspace'
 import { WorkspaceMembers } from '../../../src/shared/workspace-members'
 import { isolateNpmConfig } from '../../helpers/isolate-npm-config'
+
+// The home folder is the system's to say: a test makes one of its folders that.
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>()
+  return { ...actual, homedir: vi.fn(actual.homedir) }
+})
 
 let root: string
 let restoreNpmConfig: () => void
@@ -257,6 +263,66 @@ describe('WorkspaceMembers', () => {
     )
 
     expect(withheld).toEqual([expect.stringContaining(': . is 1.0.0 and private')])
+  })
+
+  it('keeps a private name in the folder, whichever member of the name it is', async () => {
+    manifest('packages/a', { name: 'ui', version: '0.5.0' })
+    manifest('packages/b', { name: 'ui', version: '1.0.0', private: true })
+    manifest('examples/one', {})
+
+    expect((await use('examples/one', 'ui', '^1.0.0')).result).toBe('withheld')
+  })
+
+  // Somebody's `package.json` with `workspaces`, further up than the repository goes.
+  describe('a workspace above the repository', () => {
+    beforeEach(() => {
+      manifest('packages/ui', { name: 'ui', version: '1.0.0', private: true })
+      manifest('repo/app', {})
+    })
+    afterEach(() => {
+      vi.mocked(homedir).mockReset()
+    })
+
+    async function above(folder: string) {
+      const cwd = join(root, folder)
+      const members = new WorkspaceMembers(new InstallPlaces(NPM, { cwd }), cwd)
+      await members.load(cwd)
+      return members.use(join(cwd, 'package.json'), 'ui', '^1.0.0')
+    }
+
+    it.each([
+      ['has a .git folder', () => write('repo/.git/HEAD', '')],
+      ['has a .git file, as a worktree does', () => write('repo/.git', 'gitdir: elsewhere')],
+    ])('does not count where the repository %s', async (_, git) => {
+      git()
+
+      expect(await above('repo/app')).toBe('registry')
+      expect(await above('repo')).toBe('registry')
+    })
+
+    it('counts where it is the repository itself', async () => {
+      write('.git/HEAD', '')
+
+      expect(await above('repo/app')).toBe('withheld')
+    })
+
+    it('counts where there is no repository to end at', async () => {
+      expect(await above('repo/app')).toBe('withheld')
+    })
+
+    // As for the package manager: what lies in the home folder is no part of a project below it.
+    it('does not count from the home folder, where there is no repository', async () => {
+      vi.mocked(homedir).mockReturnValue(root)
+
+      expect(await above('repo/app')).toBe('registry')
+    })
+
+    it('counts from the home folder for what is started in it', async () => {
+      vi.mocked(homedir).mockReturnValue(join(root, 'examples'))
+      manifest('examples', {})
+
+      expect(await above('examples')).toBe('withheld')
+    })
   })
 
   // `storybook` in `apps/storybook`, or an example folder called `jest`.
