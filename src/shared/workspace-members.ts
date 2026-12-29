@@ -66,6 +66,8 @@ export class WorkspaceMembers {
   /** Of all members: almost every dependency is on none of them, and there are many. */
   private readonly names = new Set<string>()
   private readonly rootsByFolder = new Map<string, string[]>()
+  /** The workspaces around the folders that lie in one: the same for all that lie next to it. */
+  private readonly aroundIn = new Map<string, string[]>()
   /** Folders whose package.json has `workspaces`. */
   private readonly declaring = new Set<string>()
   /** The names that were linked in at least one place. */
@@ -94,7 +96,7 @@ export class WorkspaceMembers {
       this.declaring.add(folder)
       this.rootsByFolder.delete(folder)
     }
-    const around = findWorkspacesAround(folder, this.places.read).map(({ root }) => root)
+    const around = this.rootsAround(folder)
     // Every workspace of the folder is one around it or its own. Where all of those are read, or on
     // their way, there is nothing to find out: thousands of members can lie under one root.
     const isKnown =
@@ -111,6 +113,17 @@ export class WorkspaceMembers {
         return loading
       })
     )
+  }
+
+  /** The workspaces in whose folder `folder` lies. */
+  private rootsAround(folder: string): string[] {
+    const parent = dirname(folder)
+    let around = this.aroundIn.get(parent)
+    if (!around) {
+      around = findWorkspacesAround(folder, this.places.read).map(({ root }) => root)
+      this.aroundIn.set(parent, around)
+    }
+    return around
   }
 
   /** The workspaces of `folder`, and those around it as far as the project goes. */

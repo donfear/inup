@@ -69,6 +69,17 @@ describe('KnownAdvisories', () => {
     expect(asked[1].fine).toEqual(['1.5.0'])
   })
 
+  it('looks at the advisories once for each version, until there is more to know', async () => {
+    const { known } = await audit({ vite: '^8.2.4' }, { vite: [VITE] })
+    await known.ask([{ name: 'vite', versions: ['8.3.6'] }])
+    const first = known.of('vite', '8.3.6')
+    expect(known.of('vite', '8.3.6')).toBe(first)
+    // Another release line brings a wider range, and it counts for the versions looked at before.
+    await known.ask([{ name: 'vite', versions: ['8.3.5'] }])
+    expect(known.of('vite', '8.3.6')).toEqual(first)
+    expect(known.of('vite', '8.3.6')).not.toBe(first)
+  })
+
   it('keeps every affected range of an advisory, once', async () => {
     const { known } = await audit({ vite: '^8.2.4' }, { vite: [VITE] })
     await known.ask([{ name: 'vite', versions: ['8.3.6'] }])

@@ -95,10 +95,16 @@ export function findHeldFixes(
   const inRange = (version: string) => findRangeTargetVersion(declared, [version]) !== null
   const preferred = ({ version, deprecated }: NotOffered) =>
     (inRange(version) ? 0 : 2) + (deprecated ? 1 : 0)
+  // Only one with fewer advisories than are open now can be a fix. Each is ranked once, and only
+  // then sorted: a comparison of its own for each pair would read its range again and again.
+  const ranked = newerVersions()
+    .filter(
+      ({ version }) => !told.includes(version) && (of(version)?.length ?? now.size) < now.size
+    )
+    .map((one) => ({ one, rank: preferred(one) }))
+    .sort((a, b) => a.rank - b.rank)
   const notOfferedFix = find(
-    newerVersions()
-      .filter(({ version }) => !told.includes(version))
-      .sort((a, b) => preferred(a) - preferred(b)),
+    ranked.map(({ one }) => one),
     [...nearer, ...versionsOf(ignoredFix ? [ignoredFix] : [])],
     () => true
   )
