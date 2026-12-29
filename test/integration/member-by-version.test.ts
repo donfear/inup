@@ -1,6 +1,6 @@
 import { delimiter } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UpgradeRunner } from '../../src/app/upgrade-runner'
 import { setEtagCacheEnabled } from '../../src/shared/http/etag-store'
 import { clearPackageCache } from '../../src/shared/registry/npm-registry'
@@ -165,6 +165,82 @@ describe('a dependency on a member of the workspace, by version', () => {
 
       expect(cli.read('packages/app/package.json')).toBe(APP.replace('^4.0.0', '^4.1.0'))
       expect(shown()).not.toContain('1.9.0')
+    },
+    SLOW
+  )
+
+  it(
+    'is not what a protocol or an alias under its name stands for, and those stay as written',
+    async () => {
+      const specs = ['npm:chalk@4.0.0', 'workspace:^', 'link:../ui', 'file:../ui']
+      const texts = specs.map((spec, index) =>
+        JSON.stringify({ name: `app${index}`, dependencies: { ui: spec } })
+      )
+      texts.forEach((text, index) => cli.write(`packages/app${index}/package.json`, text))
+
+      const { exitCode } = await cli.inup(['--apply', '--target', 'latest'])
+
+      expect(exitCode).toBe(0)
+      expect(specs.map((_, index) => cli.read(`packages/app${index}/package.json`))).toEqual(texts)
+      expectOnlyChalkWritten()
+    },
+    SLOW
+  )
+
+  it(
+    'says so when it is all that the command line names',
+    async () => {
+      const { stderr } = await cli.inup(['ui', '--json'])
+
+      expect(stderr).toContain('ui is a package of this workspace and linked')
+    },
+    SLOW
+  )
+})
+
+describe('a pnpm catalog entry with the name of a member', () => {
+  const workspace = (linking: boolean) => `packages:
+  - packages/*
+linkWorkspacePackages: ${linking}
+catalog:
+  ui: ^1.0.0
+  chalk: ^4.0.0
+`
+
+  beforeEach(() => {
+    cli.reset({
+      'package.json': { name: 'root', private: true, packageManager: 'pnpm@10.34.10' },
+      'packages/ui/package.json': { name: 'ui', version: '1.0.0' },
+      'packages/app/package.json': {
+        name: 'app',
+        dependencies: { ui: 'catalog:', chalk: 'catalog:' },
+      },
+    })
+  })
+
+  it(
+    'is left as it is where pnpm links it',
+    async () => {
+      cli.write('pnpm-workspace.yaml', workspace(true))
+
+      await cli.inup(['--apply'])
+
+      expect(cli.read('pnpm-workspace.yaml')).toBe(workspace(true).replace('^4.0.0', '^4.1.0'))
+    },
+    SLOW
+  )
+
+  it(
+    'is updated from the registry where pnpm links nothing, and the report says so',
+    async () => {
+      cli.write('pnpm-workspace.yaml', workspace(false))
+
+      const { stderr } = await cli.inup(['--apply'])
+
+      expect(cli.read('pnpm-workspace.yaml')).toBe(
+        workspace(false).replace('^4.0.0', '^4.1.0').replace('^1.0.0', '^1.9.0')
+      )
+      expect(stderr).toContain('`ui` ^1.0.0 in pnpm-workspace.yaml (packages/ui is 1.0.0)')
     },
     SLOW
   )

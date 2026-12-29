@@ -1,5 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { parse as parseIni } from 'ini'
 import { readOptionalFile } from './fs/io'
 import { usedVersion, yarnVersion } from './package-manager-version'
 import { parseYaml } from './pnpm-catalogs'
@@ -8,9 +9,11 @@ import {
   environmentSettings,
   foldersFrom,
   homeFolders,
+  type NpmrcSource,
+  npmrcSource,
   readEnvironment,
   readMachineFiles,
-  readNpmrc,
+  readSource,
 } from './registry/npmrc'
 import { parseToml } from './toml'
 import type { PackageManager } from './types'
@@ -51,6 +54,15 @@ const isOn = (setting: Setting): boolean => String(setting) !== 'false'
 
 const LINK = 'link-workspace-packages'
 
+/** An `.npmrc` as far as it matters here: `ini` reads `false` as a value of its own, not as text. */
+function readLinkRc(file: string): NpmrcSource {
+  return readSource<Record<string, unknown>>(file, 'npm config', parseIni, (name, data) => {
+    const text = (value: unknown) => (typeof value === 'boolean' ? String(value) : value)
+    const written = Object.entries(data).map(([key, value]) => [key, text(value)])
+    return npmrcSource(name, Object.fromEntries(written))
+  })
+}
+
 function yarnLinks(root: string, read: Read): boolean {
   if (yarnVersion(root, read) === 1) return true
   const files = [...foldersFrom(root), ...homeFolders()].map((folder) =>
@@ -74,7 +86,7 @@ function bunLinks(root: string, read: Read): boolean {
     })
   )
   const npmrcs = [join(root, '.npmrc'), ...user.npmrcs].map(
-    (file) => readNpmrc(file).settings.get(LINK)?.value
+    (file) => readLinkRc(file).settings.get(LINK)?.value
   )
   return isOn(first(...bunfigs, ...npmrcs))
 }
@@ -115,10 +127,10 @@ function pnpmVersions(root: string, read: Read): number[] {
  */
 function pnpmLinks(root: string, read: Read): boolean | undefined {
   const npmEnv = readEnvironment()
-  const npmrc = readNpmrc(join(root, '.npmrc'))
-  const machine = readMachineFiles(readNpmrc, npmEnv, npmrc, root, 'pnpm')
+  const npmrc = readLinkRc(join(root, '.npmrc'))
+  const machine = readMachineFiles(readLinkRc, npmEnv, npmrc, root, 'pnpm')
   const older = first(
-    ...[npmEnv, npmrc, ...machine, readNpmrc(pnpmUserRc())].map(
+    ...[npmEnv, npmrc, ...machine, readLinkRc(pnpmUserRc())].map(
       (source) => source.settings.get(LINK)?.value
     )
   )

@@ -1,0 +1,224 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative, sep } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { InstallPlaces } from '../../../src/shared/install-places'
+import { PackageManagerDetector } from '../../../src/shared/package-manager'
+import type { PackageManager } from '../../../src/shared/types'
+import { findMembers } from '../../../src/shared/workspace'
+import { WorkspaceMembers } from '../../../src/shared/workspace-members'
+import { isolateNpmConfig } from '../../helpers/isolate-npm-config'
+
+let root: string
+let restoreNpmConfig: () => void
+
+beforeEach(() => {
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'inup-members-')))
+  restoreNpmConfig = isolateNpmConfig(root)
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+  restoreNpmConfig()
+  rmSync(root, { recursive: true, force: true })
+})
+
+const write = (path: string, content: unknown) => {
+  const file = join(root, path)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content))
+}
+const manifest = (folder: string, content: object) => write(join(folder, 'package.json'), content)
+const link = (from: string, to: string) => {
+  mkdirSync(dirname(join(root, to)), { recursive: true })
+  symlinkSync(join(root, from), join(root, to), 'junction')
+}
+
+describe('findMembers', () => {
+  const members = async (packageManager: PackageManager = 'npm') =>
+    (await findMembers(root, packageManager)).map((folder) =>
+      relative(root, folder).split(sep).join('/')
+    )
+
+  it('has what the list names, wherever a scan would not look', async () => {
+    manifest('.', { workspaces: ['packages/*', 'lib', '!packages/left'] })
+    for (const folder of ['packages/b', 'packages/a', 'packages/left', 'lib', 'other']) {
+      manifest(folder, {})
+    }
+    manifest('packages/a/node_modules/dep', {})
+    write('packages/a.txt', 'no folder')
+
+    expect(await members()).toEqual(['lib', 'packages/a', 'packages/b'])
+  })
+
+  it('looks into hidden folders only when the list names them', async () => {
+    manifest('.', { workspaces: ['**'] })
+    manifest('.hidden/a', {})
+    manifest('.tools/b', {})
+
+    expect(await members()).toEqual([])
+
+    manifest('.', { workspaces: ['**', '.tools/*'] })
+    expect(await members()).toEqual(['.tools/b'])
+  })
+
+  it('follows a link to a member once, and never up', async () => {
+    write('pnpm-workspace.yaml', 'packages: ["packages/**"]')
+    manifest('elsewhere/a', {})
+    link('elsewhere/a', 'packages/a')
+    link('elsewhere/a', 'packages/again')
+    link('packages', 'packages/b/up')
+
+    const found = await members('pnpm')
+
+    expect(found.filter((path) => path.includes('up'))).toEqual([])
+    expect(found.filter((path) => path.startsWith('packages/a'))).toHaveLength(1)
+  })
+
+  it('counts the root for pnpm', async () => {
+    write('pnpm-workspace.yaml', 'packages: [packages/*]')
+    manifest('packages/a', {})
+
+    expect(await members('pnpm')).toEqual(['', 'packages/a'])
+  })
+
+  it('has none where there is no list', async () => {
+    manifest('.', {})
+
+    expect(await members()).toEqual([])
+    expect(await members('pnpm')).toEqual([])
+  })
+})
+
+describe('WorkspaceMembers', () => {
+  const NPM = PackageManagerDetector.getInfo('npm')
+
+  /** What the dependency of the project in `folder` is. */
+  async function use(folder: string, name: string, spec: string, packageManager = NPM) {
+    const members = new WorkspaceMembers(new InstallPlaces(packageManager, { cwd: root }), root)
+    await members.load(root, true)
+    await members.load(join(root, folder))
+    const result = members.use(join(root, folder, 'package.json'), name, spec)
+    return { result, withheld: members.notLookedUp, fetched: members.fromRegistry }
+  }
+
+  beforeEach(() => {
+    write('package-lock.json', '{}')
+    manifest('.', { name: 'root', private: true, workspaces: ['packages/*'] })
+    manifest('packages/app', { name: 'app' })
+  })
+
+  it.each([
+    ['^1.0.0', '1.2.0', 'linked'],
+    ['~1.2.0', '1.2.3', 'linked'],
+    ['1.2.0', '1.2.0', 'linked'],
+    ['=1.2.0', '1.2.0', 'linked'],
+    ['v1.2.0', '1.2.0', 'linked'],
+    ['>=1.0.0', '3.0.0', 'linked'],
+    ['^1.0.0', '2.0.0', 'registry'],
+    // A prerelease only fits a range that names one, as for the package managers.
+    ['^1.0.0', '1.1.0-beta.1', 'registry'],
+    ['^1.1.0-beta.0', '1.1.0-beta.1', 'linked'],
+    ['^0.2.0', '0.3.0', 'registry'],
+  ])('takes %s of a member that is %s as %s', async (spec, version, expected) => {
+    manifest('packages/ui', { name: 'ui', version })
+
+    expect((await use('packages/app', 'ui', spec)).result).toBe(expected)
+  })
+
+  it.each([
+    ['has no version', {}],
+    ['has a version that is no text', { version: 1 }],
+  ])('takes a member that %s from the registry', async (_, fields) => {
+    manifest('packages/ui', { name: 'ui', ...fields })
+
+    const { result, fetched } = await use('packages/app', 'ui', '^1.0.0')
+
+    expect(result).toBe('registry')
+    expect(fetched).toEqual([
+      '`ui` ^1.0.0 in packages/app/package.json (packages/ui has no version)',
+    ])
+  })
+
+  it('keeps the name of a private member that does not fit', async () => {
+    manifest('packages/ui', { name: 'ui', version: '2.0.0', private: true })
+
+    const { result, withheld } = await use('packages/app', 'ui', '^1.0.0')
+
+    expect(result).toBe('withheld')
+    expect(withheld).toEqual([
+      '`ui` ^1.0.0 in packages/app/package.json: packages/ui is 2.0.0 and private, and is not linked here',
+    ])
+  })
+
+  it('keeps it for all that lies in the folder of the workspace, but not for what lies outside', async () => {
+    manifest('packages/ui', { name: 'ui', version: '1.0.0', private: true })
+    manifest('examples/one', {})
+
+    expect((await use('examples/one', 'ui', '^1.0.0')).result).toBe('withheld')
+
+    manifest('.', { name: 'root' })
+    manifest('other', { workspaces: ['ui'] })
+    manifest('other/ui', { name: 'ui', version: '1.0.0', private: true })
+    expect((await use('examples/one', 'ui', '^1.0.0')).result).toBe('registry')
+  })
+
+  it('knows a member only in its own workspace', async () => {
+    manifest('packages/ui', { name: 'ui', version: '1.0.0' })
+    manifest('examples/one', {})
+
+    const { result, fetched } = await use('examples/one', 'ui', '^1.0.0')
+
+    expect(result).toBe('registry')
+    expect(fetched).toEqual([])
+  })
+
+  it('does not take a package for a dependency of its own', async () => {
+    manifest('packages/ui', { name: 'ui', version: '1.0.0' })
+
+    expect((await use('packages/ui', 'ui', '^1.0.0')).result).toBe('registry')
+  })
+
+  it('takes the first by its place of two members with one name', async () => {
+    manifest('packages/b', { name: 'ui', version: '2.0.0' })
+    manifest('packages/a', { name: 'ui', version: '1.0.0' })
+
+    expect((await use('packages/app', 'ui', '^1.0.0')).result).toBe('linked')
+  })
+
+  it('passes over a folder without a manifest that it can read', async () => {
+    write('packages/broken/package.json', '{')
+    write('packages/empty/index.js', '')
+    manifest('packages/nameless', {})
+
+    expect((await use('packages/app', 'ui', '^1.0.0')).result).toBe('registry')
+  })
+
+  it('knows the members from a member', async () => {
+    manifest('packages/ui', { name: 'ui', version: '1.0.0' })
+    const members = new WorkspaceMembers(new InstallPlaces(NPM, { cwd: root }), root)
+
+    await members.load(join(root, 'packages/app'))
+
+    expect(members.use(join(root, 'packages/app/package.json'), 'ui', '^1.0.0')).toBe('linked')
+    expect([...members.linked]).toEqual(['ui'])
+  })
+
+  it('names the version of pnpm as what is missing', async () => {
+    rmSync(join(root, 'package-lock.json'))
+    write('pnpm-workspace.yaml', 'packages: [packages/*]')
+    manifest('packages/ui', { name: 'ui', version: '1.0.0' })
+
+    const { result, withheld } = await use(
+      'packages/app',
+      'ui',
+      '^1.0.0',
+      PackageManagerDetector.getInfo('pnpm')
+    )
+
+    expect(result).toBe('withheld')
+    expect(withheld).toEqual([
+      '`ui` ^1.0.0 in packages/app/package.json: packages/ui is 1.0.0, and only "packageManager" in package.json can say whether this pnpm links it',
+    ])
+  })
+})
