@@ -86,7 +86,7 @@ const PUBLIC_REGISTRIES = new Set([NPM_REGISTRY_URL, 'https://registry.yarnpkg.c
 // of each version, and for what npm puts after them, a readme included. Where that was not enough,
 // the whole document follows.
 const TIME_BYTES_PER_VERSION = 75
-const AFTER_TIME_BYTES = 60_000
+const AFTER_TIME_BYTES = 80_000
 const TIME_MARK = ',"time":{'
 // A publisher can put as many things that look like publish times into a document as they like.
 const MAX_TIME_MARKS = 8
@@ -185,11 +185,11 @@ async function withPublishTimes(
   const time = publishTimesAtEnd(answer.text)
   const publishTimes = timesOf(time, versions)
   if (!publishTimes) return null
-  // The entry a run that loaded the full document would have left. Not when the two documents are
-  // of two states of the package: a 304 for this ETag brings back what is stored here. An entry of
-  // 1.9.2 does not say which state it is of.
+  // The entry a run that loaded the full document would have left. Only when both documents say
+  // they are of one state of the package: a 304 for this ETag brings back what is stored here. An
+  // abbreviated entry of 1.9.2 does not say which state it is of.
   const { modified, ...unchanging } = data
-  const oneState = modified === undefined || (time as { modified?: unknown }).modified === modified
+  const oneState = modified !== undefined && (time as { modified?: unknown }).modified === modified
   if (answer.etag && oneState) {
     writeEtag(cacheKey, answer.etag, { ...unchanging, publishTimes })
   }
@@ -288,13 +288,21 @@ const finalFailure = (origin: string, status: number): RegistryAttemptOutcome =>
 /**
  * Read a response body to a Buffer chunk by chunk, so the caller can account
  * bytes as they arrive (the adaptive controller measures cold windows in
- * bytes/sec).
+ * bytes/sec). Reading ends once it is longer than `limit`.
  */
-async function readBody(body: AsyncIterable<Uint8Array>, onChunk?: OnChunk): Promise<Buffer> {
+async function readBody(
+  body: AsyncIterable<Uint8Array>,
+  onChunk?: OnChunk,
+  limit = Number.POSITIVE_INFINITY
+): Promise<Buffer> {
   const chunks: Buffer[] = []
+  let size = 0
   for await (const chunk of body) {
     onChunk?.(chunk.length)
     chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+    // Longer than it may be: leaving the loop gives up on the rest.
+    size += chunk.length
+    if (size > limit) break
   }
   return Buffer.concat(chunks)
 }
@@ -410,15 +418,23 @@ async function attemptNative(
       signal?.throwIfAborted()
       return { kind: 'transient' }
     default:
-      jsOnlyOrigins.add(target.origin)
-      debugLog.warn(
-        'npm-registry',
-        `native transport unavailable for ${called} (${result.errorClass}), using the JS transport`,
-        // The error quotes the address.
-        target.shown === undefined ? result.error : undefined
-      )
+      pinToJs(target, result)
       return null
   }
+}
+
+/** The rest of this run asks this origin through Node's own stack. */
+function pinToJs(
+  target: RegistryTarget,
+  result: { errorClass?: string | null; error?: string | null }
+) {
+  jsOnlyOrigins.add(target.origin)
+  debugLog.warn(
+    'npm-registry',
+    `native transport unavailable for ${target.shown ?? target.origin} (${result.errorClass}), using the JS transport`,
+    // The error quotes the address.
+    target.shown === undefined ? result.error : undefined
+  )
 }
 
 async function attemptRegistryFetch(
@@ -528,10 +544,65 @@ type EndOfDocument =
   | Extract<RegistryAttemptOutcome, { kind: 'congested' | 'retryable' | 'transient' }>
 
 /**
- * The last `bytes` of a full document, uncompressed. Through Node's own stack: the native core has
- * no ranges, and this is little to decode.
+ * The last `bytes` of a full document, uncompressed. Through the core where it can: it has the
+ * connections already, and Node's own stack would have to be set up beside it.
  */
 async function attemptEndOfDocument(
+  target: RegistryTarget,
+  path: string,
+  bytes: number,
+  onChunk?: OnChunk,
+  signal?: AbortSignal
+): Promise<EndOfDocument> {
+  const transport = nativeTransportFor(target.origin)
+  const answer =
+    transport && (await endOfDocumentFromNative(transport, target, path, bytes, signal))
+  return answer ?? endOfDocumentFromNode(target, path, bytes, onChunk, signal)
+}
+
+/**
+ * `endOfDocumentFromNode`, by the core. Null where that one has to be asked: a core without range
+ * requests, or an origin it cannot reach. Exported for the parity tests.
+ */
+export async function endOfDocumentFromNative(
+  transport: NativeTransport,
+  target: RegistryTarget,
+  path: string,
+  bytes: number,
+  signal?: AbortSignal
+): Promise<EndOfDocument | null> {
+  if (!transport.fetchTail) return null
+  const result = await transport.fetchTail(
+    { url: `${target.origin}${path}`, authorization: target.authHeader, bytes },
+    signal
+  )
+  switch (result.kind) {
+    case 'end':
+      return {
+        kind: 'end',
+        // Always there with this kind.
+        text: result.text as string,
+        etag: result.etag ?? undefined,
+        latencyMs: Math.round(result.latencyMs),
+        bytes: result.bytes,
+      }
+    case 'refused':
+    case 'retryable':
+    case 'transient':
+      return { kind: result.kind }
+    case 'congested':
+      return { kind: 'congested', retryAfterMs: parseRetryAfterMs(result.retryAfter ?? undefined) }
+    case 'cancelled':
+      signal?.throwIfAborted()
+      return { kind: 'transient' }
+    default:
+      pinToJs(target, result)
+      return null
+  }
+}
+
+/** Exported for the parity tests. */
+export async function endOfDocumentFromNode(
   target: RegistryTarget,
   path: string,
   bytes: number,
@@ -556,7 +627,8 @@ async function attemptEndOfDocument(
     })
     const part = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(headers['content-range']))
     const [first, last, length] = (part ?? []).slice(1).map(Number)
-    const toTheEnd = part !== null && last === length - 1
+    // And no more than was asked for.
+    const toTheEnd = part !== null && last === length - 1 && length - first <= bytes
     if (
       statusCode !== 206 ||
       !toTheEnd ||
@@ -569,7 +641,7 @@ async function attemptEndOfDocument(
       }
       return { kind: isRetryableStatus(statusCode) ? 'retryable' : 'refused' }
     }
-    const raw = await readBody(body, onChunk)
+    const raw = await readBody(body, onChunk, length - first)
     if (raw.length !== length - first) return { kind: 'refused' }
     return {
       kind: 'end',

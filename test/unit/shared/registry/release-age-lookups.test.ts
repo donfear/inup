@@ -21,11 +21,20 @@ vi.mock('../../../../src/shared/http/http-request', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../src/shared/http/http-request')>()),
   httpRequest: requestSpy,
 }))
+// No native core unless a test hands one out.
+const { nativeTransportMock } = vi.hoisted(() => ({
+  nativeTransportMock: vi.fn((): unknown => null),
+}))
+vi.mock('../../../../src/shared/registry/rust-core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/shared/registry/rust-core')>()),
+  nativeTransport: nativeTransportMock,
+}))
 vi.mock('../../../../src/shared/http/retry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../src/shared/http/retry')>()),
   sleep: vi.fn().mockResolvedValue(undefined),
 }))
 
+import { debugLog } from '../../../../src/shared/debug-logger'
 import { setEtagCacheRoot } from '../../../../src/shared/http/etag-store'
 import { sleep } from '../../../../src/shared/http/retry'
 import {
@@ -62,6 +71,8 @@ interface Served {
     body?: (sent: Buffer) => Buffer
     cutOff?: boolean
   }
+  /** Versions the full document already has and the abbreviated one not yet. */
+  ahead?: Record<string, number>
   /** `Retry-After` of the answers. */
   retryAfter?: string
 }
@@ -80,10 +91,10 @@ let read: string[] = []
 const timeOf = (versions: Record<string, number>) =>
   Object.fromEntries(Object.entries(versions).map(([version, minutes]) => [version, ago(minutes)]))
 
-const modifiedOf = (name: string) =>
+const modifiedOf = (name: string, ahead: Record<string, number> = {}) =>
   'modified' in served[name]
     ? served[name].modified
-    : ago(Math.min(...Object.values(served[name].versions)))
+    : ago(Math.min(...Object.values({ ...served[name].versions, ...ahead })))
 
 const listOf = (name: string) =>
   Object.fromEntries(
@@ -95,9 +106,13 @@ const listOf = (name: string) =>
 
 /** The full document as the registry sends it. */
 function fullText(name: string): string {
-  const { versions, after, timeFirst, time } = served[name]
-  const list = listOf(name)
-  const times = time ?? { modified: modifiedOf(name), ...timeOf(versions) }
+  const { after, timeFirst, time, ahead = {} } = served[name]
+  const versions = { ...served[name].versions, ...ahead }
+  const list = {
+    ...listOf(name),
+    ...Object.fromEntries(Object.keys(ahead).map((one) => [one, {}])),
+  }
+  const times = time ?? { modified: modifiedOf(name, ahead), ...timeOf(versions) }
   return JSON.stringify({
     name,
     'dist-tags': { latest: Object.keys(versions).at(-1) },
@@ -230,6 +245,7 @@ describe('registry lookups under a release-age cooldown', () => {
     cacheRoot = mkdtempSync(join(tmpdir(), 'inup-release-age-'))
     setEtagCacheRoot(cacheRoot)
     requestSpy.mockReset().mockImplementation(registry)
+    nativeTransportMock.mockReset().mockReturnValue(null)
     vi.mocked(sleep).mockClear()
     target.origin = 'https://registry.npmjs.org'
     target.pathPrefix = ''
@@ -252,7 +268,7 @@ describe('registry lookups under a release-age cooldown', () => {
     expect(data).not.toHaveProperty('publishTimesNotNeeded')
     // Uncompressed: a range of a compressed document cannot be read from its middle.
     expect(rangeRequests).toEqual([
-      { accept: 'application/json', 'accept-encoding': 'identity', range: 'bytes=-60150' },
+      { accept: 'application/json', 'accept-encoding': 'identity', range: 'bytes=-80150' },
     ])
   })
 
@@ -261,7 +277,7 @@ describe('registry lookups under a release-age cooldown', () => {
     const data = (await lookUp(policy())).get('busy')
     expect(asked).toEqual(['short busy 200', 'end busy 206'])
     expect(data?.publishTimes).toEqual(BUSY_TIMES)
-    expect(sent).toBeLessThan(61_000)
+    expect(sent).toBeLessThan(81_000)
   })
 
   it.each([
@@ -580,8 +596,28 @@ describe('registry lookups under a release-age cooldown', () => {
     const data = (await lookUp(policy())).get('is-number')
     expect(asked).toEqual(['short is-number 304', 'end is-number 206'])
     expect(data?.publishTimes).toHaveProperty('7.0.0')
+    // The entry does not say which state of the package it is of, so no full one is written for it.
+    expect(existsSync(cacheEntry('is-number', true))).toBe(false)
     await lookUp(policy())
-    expect(asked).toEqual(['short is-number 304'])
+    expect(asked).toEqual(['short is-number 304', 'end is-number 206'])
+  })
+
+  it('keeps no new full ETag with what 1.9.2 cached of an older state', async () => {
+    // The abbreviated document is still as 1.9.2 left it, the full one has a version more.
+    leftBy192('short', { ahead: { '8.0.0': 60 } })
+    served['is-number'].etag = { ...served['is-number'].etag, full: '"of the newer state"' }
+    await lookUp(policy())
+
+    // Then both are of the newer state, and no ranges are sent.
+    served['is-number'] = {
+      versions: { ...served['is-number'].versions, '8.0.0': 60 },
+      etag: { full: '"of the newer state"' },
+      status: { end: 200 },
+    }
+    const data = (await lookUp(policy())).get('is-number')
+    expect(asked).toEqual(['short is-number 200', 'end is-number 200', 'full is-number 200'])
+    expect(data?.latestVersion).toBe('8.0.0')
+    expect(data?.publishTimes).toHaveProperty('8.0.0')
   })
 
   it('takes the publish times that 1.9.2 cached', async () => {
@@ -613,6 +649,160 @@ describe('registry lookups under a release-age cooldown', () => {
     const found = (await lookUp(policy())).get('busy')
     expect(asked).toEqual(['short busy 304', 'end busy 206'])
     expect(found?.publishTimes).toEqual(BUSY_TIMES)
+  })
+
+  describe('with the native core', () => {
+    /** Answers the abbreviated documents, and a range with what `tail` says. */
+    function core(tail?: (request: any, signal?: AbortSignal) => Promise<object>) {
+      const fetch = vi.fn(async ({ url, fullMetadata }: any) => {
+        const name = url.slice(url.lastIndexOf('/') + 1)
+        asked.push(`native ${fullMetadata ? 'full' : 'short'} ${name}`)
+        const data = parseVersions(fullText(name))
+        const known = { ...data, publishTimes: fullMetadata ? data.publishTimes : undefined }
+        return {
+          kind: 'success',
+          dataJson: JSON.stringify({
+            ...known,
+            modified: fullMetadata ? undefined : modifiedOf(name),
+          }),
+          revalidated: false,
+          bytes: 10,
+          latencyMs: 1,
+          status: 200,
+        }
+      })
+      const fetchTail =
+        tail &&
+        vi.fn(async (request: any, signal?: AbortSignal) => {
+          asked.push(`native end ${request.url.slice(request.url.lastIndexOf('/') + 1)}`)
+          return { revalidated: false, bytes: 0, latencyMs: 1, ...(await tail(request, signal)) }
+        })
+      nativeTransportMock.mockReturnValue({ fetch, fetchTail, takeReceivedBytes: () => 0 })
+      return { fetch, fetchTail }
+    }
+    const end = (name: string) => ({
+      kind: 'end',
+      text: fullText(name).slice(-500),
+      etag: '"of the core"',
+      bytes: 500,
+      status: 206,
+    })
+
+    it('asks it for the end as well', async () => {
+      served = { busy: busy() }
+      Object.assign(target, { authHeader: 'Bearer made-up' })
+      const { fetchTail } = core(async () => end('busy'))
+      const data = (await lookUp(policy())).get('busy')
+      delete (target as { authHeader?: string }).authHeader
+      expect(asked).toEqual(['native short busy', 'native end busy'])
+      expect(fetchTail?.mock.calls[0][0]).toEqual({
+        url: 'https://registry.npmjs.org/busy',
+        authorization: 'Bearer made-up',
+        bytes: 80_150,
+      })
+      expect(data?.publishTimes).toEqual(BUSY_TIMES)
+      expect(JSON.parse(readFileSync(cacheEntry('busy', true), 'utf8')).etag).toBe('"of the core"')
+      expect(requestSpy).not.toHaveBeenCalled()
+    })
+
+    it('takes the end through Node where the core has no ranges, and says nothing of it', async () => {
+      const warn = vi.spyOn(debugLog, 'warn')
+      served = { busy: busy() }
+      core()
+      const data = (await lookUp(policy())).get('busy')
+      expect(asked).toEqual(['native short busy', 'end busy 206'])
+      expect(data?.publishTimes).toEqual(BUSY_TIMES)
+      expect(warn).not.toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it('leaves to Node what the core cannot do, for the rest of the run', async () => {
+      served = { busy: busy(), zed: busy() }
+      const { fetch, fetchTail } = core(async () => ({
+        kind: 'fallback',
+        errorClass: 'tls',
+        status: 0,
+      }))
+      const data = await lookUp(policy())
+      expect(asked).toEqual([
+        'native short busy',
+        'native end busy',
+        'end busy 206',
+        'short zed 200',
+        'end zed 206',
+      ])
+      expect([fetch.mock.calls.length, fetchTail?.mock.calls.length]).toEqual([1, 1])
+      expect(data.get('zed')?.publishTimes).toEqual(BUSY_TIMES)
+    })
+
+    it('asks it for no more ranges once the registry sent none', async () => {
+      served = { busy: busy(), zed: busy() }
+      core(async () => ({ kind: 'refused', status: 200 }))
+      await lookUp(policy())
+      expect(asked).toEqual([
+        'native short busy',
+        'native end busy',
+        'native full busy',
+        'native short zed',
+        'native full zed',
+      ])
+    })
+
+    it.each([
+      ['retryable', { kind: 'retryable', status: 500 }],
+      ['transient', { kind: 'transient', status: 0 }],
+      ['cancelled', { kind: 'cancelled', status: 0 }],
+    ])('loads the full document after a %s range', async (_case, outcome) => {
+      served = { busy: busy() }
+      core(async () => outcome)
+      const data = (await lookUp(policy())).get('busy')
+      expect(asked).toEqual(['native short busy', 'native end busy', 'native full busy'])
+      expect(data?.publishTimes).toEqual(BUSY_TIMES)
+    })
+
+    it('waits as long as the registry asks before it loads the full document', async () => {
+      served = { busy: busy() }
+      core(async () => ({ kind: 'congested', status: 429, retryAfter: '2' }))
+      await lookUp(policy())
+      expect(vi.mocked(sleep).mock.calls).toEqual([[2000]])
+    })
+
+    it('cancels its range request with the run', async () => {
+      served = { busy: busy() }
+      const controller = new AbortController()
+      core(async (_request, signal) => {
+        expect(signal).toBe(controller.signal)
+        controller.abort(new Error('cancelled'))
+        return { kind: 'cancelled', status: 0 }
+      })
+      clearPackageCache()
+      asked = []
+      await expect(
+        fetchPackageVersions(['busy'], { releaseAge: policy(), signal: controller.signal })
+      ).rejects.toThrow('cancelled')
+      expect(asked).toEqual(['native short busy', 'native end busy'])
+    })
+  })
+
+  it.each<[string, Partial<Served>]>([
+    [
+      'says it sends more than was asked for',
+      {
+        after: { readme: 'x'.repeat(100_000) },
+        end: { headers: { 'content-range': 'bytes 0-99999999/100000000' } },
+      },
+    ],
+    ['sends more than it says', { end: { body: (bytes) => Buffer.concat([bytes, bytes]) } }],
+  ])('takes no range that %s', async (_case, odd) => {
+    served = { busy: busy(odd), zed: busy() }
+    await lookUp(policy())
+    expect(asked.map((one) => one.replace(/ \d+$/, ''))).toEqual([
+      'short busy',
+      'end busy',
+      'full busy',
+      'short zed',
+      'full zed',
+    ])
   })
 
   it('keeps the time of the last change across a 304', async () => {

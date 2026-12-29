@@ -514,6 +514,33 @@ describe('native transport', () => {
     expect(transport.takeReceivedBytes()).toBe(512)
   })
 
+  it('has no range requests with a core that knows none', () => {
+    expect(transportWith(transportAddon()).fetchTail).toBeUndefined()
+  })
+
+  it('forwards a range request, leaving out what has no value, and cancels it', async () => {
+    const fetchTail = vi.fn(async (_request: { requestId: number }) => ({ kind: 'end' }))
+    const addon = transportAddon({ fetchTail })
+    const transport = transportWith(addon)
+
+    await transport.fetchTail?.({ url: 'u', bytes: 5 })
+    await transport.fetchTail?.(
+      { url: 'u', bytes: 6, authorization: 'Bearer t', headersTimeoutMs: 100 },
+      AbortSignal.abort()
+    )
+
+    const [first, second] = fetchTail.mock.calls.map(([request]) => request)
+    expect(first).toEqual({ url: 'u', bytes: 5, requestId: first.requestId })
+    expect(second).toEqual({
+      url: 'u',
+      bytes: 6,
+      requestId: first.requestId + 1,
+      authorization: 'Bearer t',
+      headersTimeoutMs: 100,
+    })
+    expect(addon.cancelFetch.mock.calls).toEqual([[second.requestId]])
+  })
+
   it('cancels the native request when the signal aborts, then stops listening', async () => {
     let finish: (value: unknown) => void = () => {}
     const addon = transportAddon({

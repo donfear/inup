@@ -14,6 +14,10 @@ import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { httpRequestFollowing } from '../../../../src/shared/http/redirect'
 import {
+  endOfDocumentFromNative,
+  endOfDocumentFromNode,
+} from '../../../../src/shared/registry/npm-registry'
+import {
   configureNativeCore,
   detectHost,
   type NativeTransport,
@@ -244,6 +248,73 @@ describe.skipIf(!built && !required)('native transport parity', () => {
   })
 
   // The address of a registry may hold a token, and `Referer` would repeat it at the next host.
+  /** What each transport makes of the same answers to the request for the last 10 bytes. */
+  async function bothEnds(path: string, signal?: AbortSignal) {
+    const target = { origin: base, pathPrefix: '', authHeader: 'Bearer token' }
+    transport.takeReceivedBytes()
+    const native = await endOfDocumentFromNative(transport, target, path, 10, signal)
+    const sentByCore = seen.get(path)
+    const nativeBytes = transport.takeReceivedBytes()
+    let nodeBytes = 0
+    const node = await endOfDocumentFromNode(target, path, 10, (chunk) => (nodeBytes += chunk))
+    const sentByNode = seen.get(path)
+    for (const header of ['accept', 'accept-encoding', 'range', 'authorization']) {
+      expect(sentByCore?.[header], header).toBe(sentByNode?.[header])
+    }
+    const timeless = (answer: object | null) => ({ ...answer, latencyMs: undefined })
+    expect(timeless(native)).toEqual(timeless(node))
+    return { answer: native, nativeBytes, nodeBytes }
+  }
+
+  const part =
+    (headers: Record<string, string>, sent = '0123456789'): Handler =>
+    (res) =>
+      res.writeHead(206, { etag: '"full"', ...headers }).end(sent)
+  const range = (value: string) => ({ 'content-range': value })
+
+  it('takes the same end of a document from the same answer', async () => {
+    routes.set('/end', part(range('bytes 90-99/100')))
+    const { answer, nativeBytes, nodeBytes } = await bothEnds('/end')
+    expect(answer).toMatchObject({ kind: 'end', text: '0123456789', etag: '"full"', bytes: 10 })
+    expect(seen.get('/end')).toMatchObject({ range: 'bytes=-10', 'accept-encoding': 'identity' })
+    expect([nativeBytes, nodeBytes]).toEqual([10, 10])
+  })
+
+  it.each<[string, Handler, string]>([
+    ['identity', part({ ...range('bytes 90-99/100'), 'content-encoding': 'identity' }), 'end'],
+    ['no etag', (res) => res.writeHead(206, range('bytes 90-99/100')).end('0123456789'), 'end'],
+    ['the whole of a small one', part(range('bytes 0-3/4'), 'abcd'), 'end'],
+    ['another part', part(range('bytes 0-9/100')), 'refused'],
+    ['more than asked for', part(range('bytes 80-99/100'), 'x'.repeat(20)), 'refused'],
+    ['less than it says', part(range('bytes 90-99/100'), 'short'), 'refused'],
+    ['more than it says', part(range('bytes 90-99/100'), 'x'.repeat(99)), 'refused'],
+    ['no range', part({}), 'refused'],
+    ['gzip', part({ ...range('bytes 90-99/100'), 'content-encoding': 'gzip' }), 'refused'],
+    ['the whole document', (res) => res.writeHead(200).end(body), 'refused'],
+    ['not found', (res) => res.writeHead(404).end(), 'refused'],
+    ['not satisfiable', (res) => res.writeHead(416).end(), 'refused'],
+    ['an error', (res) => res.writeHead(500).end(), 'retryable'],
+    ['busy', (res) => res.writeHead(503).end(), 'congested'],
+    ['too many', (res) => res.writeHead(429, { 'retry-after': '7' }).end(), 'congested'],
+    ['a dropped connection', (res) => res.destroy(), 'transient'],
+  ])('comes to the same for %s', async (name, handler, kind) => {
+    const path = `/end-${name.replaceAll(' ', '-')}`
+    routes.set(path, handler)
+    expect((await bothEnds(path)).answer?.kind).toBe(kind)
+  })
+
+  it('cancels a range request', async () => {
+    routes.set('/end-slow', (res) => {
+      res.writeHead(206, range('bytes 0-9/10'))
+      res.write('01')
+    })
+    const controller = new AbortController()
+    const target = { origin: base, pathPrefix: '' }
+    const pending = endOfDocumentFromNative(transport, target, '/end-slow', 10, controller.signal)
+    setTimeout(() => controller.abort(new Error('cancelled')), 50)
+    await expect(pending).rejects.toThrow('cancelled')
+  })
+
   it('follows a redirect to another origin without the token and the address', async () => {
     const other = createServer((req, res) => {
       seen.set(`other${req.url}`, req.headers)

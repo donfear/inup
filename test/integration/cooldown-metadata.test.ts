@@ -286,8 +286,9 @@ describe('a release-age cooldown that loads full documents only where they count
       expect(asked.filter((one) => one.startsWith('full '))).toEqual([])
       expect(first, `seed ${seed}, ${command}, first run`).toEqual(expected)
       expect(await run(null, flags), `seed ${seed}, ${command}, again`).toEqual(expected)
-      // One request for a package.
-      expect(asked.filter((one) => !one.startsWith('short '))).toEqual([])
+      // One request for a package, where the registry says when it last changed.
+      const twice = asked.filter((one) => !one.startsWith('short '))
+      expect(twice.filter((one) => world.packages[one.split(' ')[1]].modified !== null)).toEqual([])
 
       ranges = false
       setEtagCacheRoot(join(root, `cache-${seed}-no-ranges`))

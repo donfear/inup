@@ -93,8 +93,27 @@ export interface NativeFetchRequest {
   headersTimeoutMs?: number
 }
 
+export interface NativeTailRequest {
+  url: string
+  authorization?: string
+  /** How many bytes of the end of the full document to ask for. */
+  bytes: number
+  /** Overrides the 30 s headers timeout (tests). */
+  headersTimeoutMs?: number
+}
+
+/** A range request, as `fetchTail` reports it. */
+export type NativeTailOutcome = Omit<NativeFetchOutcome, 'kind' | 'dataJson'> & {
+  kind: 'end' | 'refused' | 'retryable' | 'congested' | 'transient' | 'cancelled' | 'fallback'
+  /** end only: the end of the document, uncompressed. */
+  text?: string | null
+  etag?: string | null
+}
+
 export interface NativeTransport {
   fetch(request: NativeFetchRequest, signal?: AbortSignal): Promise<NativeFetchOutcome>
+  /** The end of a full document; absent from a core that sends no range requests. */
+  fetchTail?(request: NativeTailRequest, signal?: AbortSignal): Promise<NativeTailOutcome>
   /** Body bytes received since the last call, for the concurrency controller. */
   takeReceivedBytes(): number
 }
@@ -110,6 +129,13 @@ interface NativeModule {
     fullMetadata?: boolean
     headersTimeoutMs?: number
   }): Promise<NativeFetchOutcome>
+  fetchTail?(request: {
+    url: string
+    requestId: number
+    bytes: number
+    authorization?: string
+    headersTimeoutMs?: number
+  }): Promise<NativeTailOutcome>
   cancelFetch?(requestId: number): void
   takeReceivedBytes?(): number
   /**
@@ -354,7 +380,7 @@ export function followingRequestId(id: number): number {
 
 /** The transport, when the addon exports all of it (decode-only builds do not). */
 function transportOf(mod: NativeModule): NativeTransport | null {
-  const { fetchPackument, cancelFetch, takeReceivedBytes } = mod
+  const { fetchPackument, fetchTail, cancelFetch, takeReceivedBytes } = mod
   if (
     typeof fetchPackument !== 'function' ||
     typeof cancelFetch !== 'function' ||
@@ -362,32 +388,52 @@ function transportOf(mod: NativeModule): NativeTransport | null {
   ) {
     return null
   }
+  /** Starts a request under a fresh id, which the signal cancels it by. */
+  const send = async <T>(start: (requestId: number) => Promise<T>, signal?: AbortSignal) => {
+    const requestId = nextRequestId
+    nextRequestId = followingRequestId(nextRequestId)
+    const pending = start(requestId)
+    if (!signal) return pending
+    const cancel = () => cancelFetch.call(mod, requestId)
+    if (signal.aborted) cancel()
+    else signal.addEventListener('abort', cancel, { once: true })
+    try {
+      return await pending
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }
   return {
     takeReceivedBytes: () => takeReceivedBytes.call(mod),
-    fetch: async (request, signal) => {
-      const requestId = nextRequestId
-      nextRequestId = followingRequestId(nextRequestId)
-      // napi maps absent object fields to Rust `None`, but rejects explicit
-      // nulls: send only the fields that have a value.
-      const { url, authorization, cacheFile, fullMetadata, headersTimeoutMs } = request
-      const pending = fetchPackument.call(mod, {
-        url,
-        requestId,
-        ...(authorization ? { authorization } : {}),
-        ...(cacheFile ? { cacheFile } : {}),
-        ...(fullMetadata ? { fullMetadata } : {}),
-        ...(headersTimeoutMs ? { headersTimeoutMs } : {}),
-      })
-      if (!signal) return pending
-      const cancel = () => cancelFetch.call(mod, requestId)
-      if (signal.aborted) cancel()
-      else signal.addEventListener('abort', cancel, { once: true })
-      try {
-        return await pending
-      } finally {
-        signal.removeEventListener('abort', cancel)
-      }
-    },
+    // napi maps absent object fields to Rust `None`, but rejects explicit
+    // nulls: send only the fields that have a value.
+    fetch: ({ url, authorization, cacheFile, fullMetadata, headersTimeoutMs }, signal) =>
+      send(
+        (requestId) =>
+          fetchPackument.call(mod, {
+            url,
+            requestId,
+            ...(authorization ? { authorization } : {}),
+            ...(cacheFile ? { cacheFile } : {}),
+            ...(fullMetadata ? { fullMetadata } : {}),
+            ...(headersTimeoutMs ? { headersTimeoutMs } : {}),
+          }),
+        signal
+      ),
+    ...(typeof fetchTail === 'function' && {
+      fetchTail: ({ url, authorization, bytes, headersTimeoutMs }, signal) =>
+        send(
+          (requestId) =>
+            fetchTail.call(mod, {
+              url,
+              requestId,
+              bytes,
+              ...(authorization ? { authorization } : {}),
+              ...(headersTimeoutMs ? { headersTimeoutMs } : {}),
+            }),
+          signal
+        ),
+    }),
   }
 }
 
