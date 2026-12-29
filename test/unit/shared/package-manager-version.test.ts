@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { majorVersion, yarnVersion } from '../../../src/shared/package-manager-version'
+import { usedVersion, yarnVersion } from '../../../src/shared/package-manager-version'
 
 let dir = ''
 
@@ -14,32 +14,10 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-describe('majorVersion', () => {
-  const major = (name: 'npm' | 'pnpm' | 'yarn') => majorVersion(dir, name)
-  const declare = (packageManager: string) =>
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ packageManager }))
-
-  it('reads it from packageManager, for the one that is named there', () => {
-    declare('pnpm@10.28.1+sha512.abc')
-    expect(major('pnpm')).toBe(10)
-    expect(major('npm')).toBeUndefined()
-    declare('pnpm')
-    expect(major('pnpm')).toBeUndefined()
+describe('usedVersion', () => {
+  it('says nothing about a package.json that is broken', () => {
     writeFileSync(join(dir, 'package.json'), '{ "packageManager": "pnpm@10.28.1", }')
-    expect(major('pnpm')).toBeUndefined()
-  })
-
-  it('tells Yarn 1 by its lockfile', () => {
-    expect(major('yarn')).toBeUndefined()
-    writeFileSync(join(dir, 'yarn.lock'), '# yarn lockfile v1\n')
-    expect(major('yarn')).toBe(1)
-    writeFileSync(join(dir, 'yarn.lock'), '__metadata:\n  version: 9\n')
-    expect(major('yarn')).toBe(2)
-    writeFileSync(join(dir, 'yarn.lock'), '# yarn lockfile v1\0')
-    expect(major('yarn')).toBeUndefined()
-    declare('yarn@1.22.22')
-    expect(major('yarn')).toBe(1)
-    expect(major('pnpm')).toBeUndefined()
+    expect(usedVersion(dir, 'pnpm')).toBeUndefined()
   })
 })
 

@@ -3,6 +3,12 @@ import { expect } from 'vitest'
 /** Put this into every text of a stranger: it must never be seen outside of code. */
 export const MARK = 'HOSTILE'
 
+/**
+ * Code quotes, as GitHub reads them: 80 backticks at most start one. Longer runs are plain text, and
+ * so is what stands behind them.
+ */
+export const CODE = /(?<!`)(`{1,80})(?!`)(.+?)(?<!`)\1(?!`)/g
+
 /** The report without what is inside of code quotes and fences, as Markdown reads them. */
 export function outsideOfCode(report: string): string[] {
   const lines: string[] = []
@@ -14,7 +20,7 @@ export function outsideOfCode(report: string): string[] {
     }
     fence = /^(`{3,})[^`]*$/.exec(line)?.[1]
     if (fence !== undefined) continue
-    lines.push(line.replace(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, '‹code›'))
+    lines.push(line.replace(CODE, '‹code›'))
   }
   expect(fence, 'a fence is left open').toBeUndefined()
   return lines

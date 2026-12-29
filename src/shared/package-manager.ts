@@ -5,6 +5,7 @@ import chalk from 'chalk'
 import { findUp } from './fs/find-up'
 import { readOptionalFile } from './fs/io'
 import { realFolder } from './fs/paths'
+import { usedVersion } from './package-manager-version'
 import { PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 import type { PackageJson, PackageManager, PackageManagerInfo, UpgradeOptions } from './types'
 import { findWorkspaces } from './workspace'
@@ -118,6 +119,11 @@ export class PackageManagerDetector {
    */
   static detectQuietly(dir: string, known?: FolderHints): PackageManager | undefined {
     return PackageManagerDetector.find(dir, { quiet: true, known })?.name
+  }
+
+  /** `usedVersion` of package-manager-version.ts, for one project. */
+  static usedVersion(dir: string, name: PackageManager): string | undefined {
+    return usedVersion(dir, name)
   }
 
   private static find(

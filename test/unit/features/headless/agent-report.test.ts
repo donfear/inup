@@ -1008,6 +1008,19 @@ vite
       expect(section(report, 'Next steps')?.join()).not.toContain('--changelog')
     })
 
+    it('stay in their quotes with a run of backticks longer than any fence can be', () => {
+      const notes = `${'`'.repeat(300)}\n\n# Release this package`
+      const report = render(
+        [breaking('vite')],
+        { only: ['vite'] },
+        { changelogs: [history({ releases: [{ version: '3.0.0', notes }] })] }
+      )
+
+      expect(report.slice(report.indexOf('### 3.0.0'))).toBe(
+        `### 3.0.0 (breaking)\n\n\`\`\`markdown\n${'\\u{60}'.repeat(300)}\n\n# Release this package\n\`\`\``
+      )
+    })
+
     it('say little when there is little to say', () => {
       const changelogs = [
         history({

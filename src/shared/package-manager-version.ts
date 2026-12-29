@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import semver from 'semver'
 import { findUp } from './fs/find-up'
 import { readOptionalFile } from './fs/io'
 import type { PackageJson, PackageManager } from './types'
@@ -23,26 +24,36 @@ export function declaredVersion(
   }
 }
 
-/** The major version that the files in `dir` name. The format of a yarn.lock tells it, too. */
-export function majorVersion(
+/**
+ * The version of `name` that the files in `dir` name: `packageManager`, and for Yarn also the format
+ * of the yarn.lock, which tells only 1, 2 (or 3) and 4 apart.
+ */
+export function usedVersion(
   dir: string,
   name: PackageManager,
   read = readOptionalFile
-): number | undefined {
+): string | undefined {
   const declared = declaredVersion(dir, name, read)
-  if (declared) return Number.parseInt(declared, 10)
+  if (declared) return semver.coerce(declared)?.version
   if (name !== 'yarn') return undefined
   try {
-    return read<number>(join(dir, 'yarn.lock'), 'text', yarnOfLockfile) ?? undefined
+    return read<string>(join(dir, 'yarn.lock'), 'text', yarnOfLockfile) ?? undefined
   } catch {
     return undefined
   }
 }
 
-const yarnOfLockfile = (text: string) =>
-  text ? (text.includes('# yarn lockfile v1') ? 1 : 2) : undefined
+function yarnOfLockfile(text: string): string | undefined {
+  if (!text) return undefined
+  if (text.includes('# yarn lockfile v1')) return '1.0.0'
+  const format = /^__metadata:\s+version: (\d+)/m.exec(text)?.[1]
+  return Number(format) >= 7 ? '4.0.0' : '2.0.0'
+}
 
 /** The major version of Yarn in `dir`, which the files above it may name as well. */
 export function yarnVersion(dir: string, read = readOptionalFile): number | undefined {
-  return findUp(dir, (folder) => majorVersion(folder, 'yarn', read))
+  return findUp(dir, (folder) => {
+    const version = usedVersion(folder, 'yarn', read)
+    return version === undefined ? undefined : Number.parseInt(version, 10)
+  })
 }

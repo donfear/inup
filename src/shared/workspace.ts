@@ -1,9 +1,9 @@
 import { dirname, join, posix, relative, sep } from 'node:path'
 import { findUp } from './fs/find-up'
-import { readOptionalFile, type UnreadableFileError } from './fs/io'
+import { needTable, readOptionalFile, type UnreadableFileError } from './fs/io'
 import { isWithin } from './fs/paths'
 import { yarnVersion } from './package-manager-version'
-import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
+import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 import type { PackageManager } from './types'
 
 /*
@@ -25,6 +25,8 @@ export interface ProjectPath {
 /** What a workspace says are its members, as it is written, or why nobody can tell. */
 interface MemberList {
   globs?: unknown
+  /** All that a pnpm-workspace.yaml says. */
+  settings?: Record<string, unknown>
   unreadable?: UnreadableFileError
 }
 
@@ -33,9 +35,11 @@ function pnpmList(root: string, read: typeof readOptionalFile): MemberList | und
   try {
     const file = join(root, PNPM_WORKSPACE_FILE)
     // An empty file is one, too.
-    const parse = (text: string) => loadYaml().parse(text) ?? {}
-    const yaml = read<{ packages?: unknown }>(file, 'YAML', parse)
-    return yaml ? { globs: yaml.packages } : undefined
+    const parse = (text: string) => parseYaml(text, { merge: true }) ?? {}
+    const data = read(file, 'YAML', parse)
+    if (data === null) return undefined
+    const settings = needTable(data, file, 'it')
+    return { globs: settings.packages, settings }
   } catch (error) {
     return { unreadable: error as UnreadableFileError }
   }
@@ -55,6 +59,10 @@ function manifestList(root: string, read: typeof readOptionalFile): MemberList |
 
 export interface PnpmWorkspace {
   root: string
+  /** Its pnpm-workspace.yaml. */
+  file: string
+  /** What is in there. */
+  settings: Record<string, unknown>
   /** Whether the workspace lists the project as one of its members. */
   lists: boolean
   /** Why nobody can tell. */
@@ -68,9 +76,10 @@ export function findPnpmWorkspace(dir: string, read = readOptionalFile): PnpmWor
   const found = findUp<PnpmWorkspace>(dir, (root) => {
     const list = pnpmList(root, read)
     if (!list) return undefined
-    const { globs, unreadable } = list
+    const { globs, settings = {}, unreadable } = list
+    const file = join(root, PNPM_WORKSPACE_FILE)
     const isListed = lists(globs, root, { path: dir }, 'pnpm', read) !== false
-    return { root, lists: isListed, unreadable }
+    return { root, file, settings, lists: isListed, unreadable }
   })
   return found ?? null
 }

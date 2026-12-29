@@ -1,5 +1,5 @@
 import { type Dirent, readdirSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { basename, join, relative } from 'node:path'
 import { isWithin, realFolder } from './paths'
 
 export interface Link {
@@ -7,6 +7,13 @@ export interface Link {
   /** The real path of what it leads to. */
   target: string
 }
+
+/**
+ * Where installing a workspace links the member in `folder`, for the package managers that link their
+ * members at the root: by the name of its package, or else by that of its folder.
+ */
+export const memberLink = (root: string, folder: string, name: unknown) =>
+  join(root, 'node_modules', String(name ?? basename(folder)))
 
 /** Whether `findLinks` passes over a folder of that name. */
 export const isPassedOver = (name: string) => name === 'node_modules' || name === '.git'

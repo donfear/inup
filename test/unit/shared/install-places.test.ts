@@ -817,15 +817,22 @@ const ROWS: Row[] = [
       'yarn1/templates/copy/package.json': { name: 'copy' },
       'lockb/bun.lockb': 'binary',
       'lockb/tools/x/package.json': { name: 'x' },
+      // Linked by the name of its folder, as npm and Bun do it for a package without one.
+      'lockb/tools/bare/package.json': {},
       'broken/package-lock.json': '{',
       'none/tools/x/package.json': { name: 'x' },
     },
-    links: { 'lockb/node_modules/x': 'lockb/tools/x', 'none/node_modules/x': 'none/tools/x' },
+    links: {
+      'lockb/node_modules/x': 'lockb/tools/x',
+      'lockb/node_modules/bare': 'lockb/tools/bare',
+      'none/node_modules/x': 'none/tools/x',
+    },
     installs: {
       'yarn1/templates/a': UNKNOWN,
       'yarn1/templates/copy': UNKNOWN,
       'lockb/templates/a': UNKNOWN,
       'lockb/tools/x': `${BUN} in lockb`,
+      'lockb/tools/bare': `${BUN} in lockb`,
       'broken/templates/a': UNKNOWN,
       // Without any lockfile, what the package manager linked is all there is.
       'none/tools/x': `${NPM} in none`,

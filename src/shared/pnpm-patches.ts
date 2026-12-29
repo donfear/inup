@@ -1,11 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import semver from 'semver'
 import { debugLog } from './debug-logger'
 import { findUp } from './fs/find-up'
-import { stripBom } from './fs/io'
+import { readOptionalText } from './fs/io'
 import type { InstallPlaces } from './install-places'
-import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
+import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 
 /** package name → the version selectors its patches are pinned to (`16.3.5`, `^2.0.0`). */
 type PatchSelectors = Map<string, string[]>
@@ -96,27 +95,23 @@ function loadPatchSelectors(rootDir: string, inManifest?: { patched: unknown }):
   }
   const collect = (path: string, read: (raw: string) => unknown) => {
     try {
-      add(read(readFileSync(path, 'utf8')))
+      const text = readOptionalText(path)
+      if (text !== null) add(read(text))
     } catch (error) {
       debugLog.warn('PnpmPatches', `failed to read patchedDependencies from ${path}: ${error}`)
     }
   }
 
-  const workspaceFile = join(rootDir, PNPM_WORKSPACE_FILE)
-  if (existsSync(workspaceFile)) {
-    collect(
-      workspaceFile,
-      (raw) =>
-        (loadYaml().parse(raw) as { patchedDependencies?: unknown } | null)?.patchedDependencies
-    )
-  }
-  const manifestPath = join(rootDir, 'package.json')
+  collect(
+    join(rootDir, PNPM_WORKSPACE_FILE),
+    (raw) => (parseYaml(raw) as { patchedDependencies?: unknown } | null)?.patchedDependencies
+  )
   if (inManifest) {
     add(inManifest.patched)
-  } else if (existsSync(manifestPath)) {
+  } else {
     collect(
-      manifestPath,
-      (raw) => (JSON.parse(stripBom(raw)) as PnpmManifest).pnpm?.patchedDependencies
+      join(rootDir, 'package.json'),
+      (raw) => (JSON.parse(raw) as PnpmManifest).pnpm?.patchedDependencies
     )
   }
   return selectors

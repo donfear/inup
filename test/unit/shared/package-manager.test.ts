@@ -447,4 +447,37 @@ describe('PackageManagerDetector', () => {
       }
     })
   })
+
+  describe('usedVersion', () => {
+    const version = (name: 'npm' | 'pnpm' | 'yarn') =>
+      PackageManagerDetector.usedVersion(testDir, name)
+    const declare = (packageManager: string) =>
+      writeFileSync(join(testDir, 'package.json'), JSON.stringify({ packageManager }))
+
+    it('reads it from packageManager, for the one that is named there', () => {
+      declare('pnpm@10.28.1+sha512.abc')
+      expect(version('pnpm')).toBe('10.28.1')
+      expect(version('npm')).toBeUndefined()
+      declare('pnpm@11')
+      expect(version('pnpm')).toBe('11.0.0')
+      declare('pnpm')
+      expect(version('pnpm')).toBeUndefined()
+    })
+
+    it.each([
+      ['# yarn lockfile v1\n', '1.0.0'],
+      ['# header\r\n\r\n__metadata:\r\n  version: 6\r\n', '2.0.0'],
+      ['__metadata:\n  version: 9\n  cacheKey: 10\n', '4.0.0'],
+      ['of no known format', '2.0.0'],
+      ['', undefined],
+      ['# yarn lockfile v1\0', undefined],
+    ])('tells Yarn by its lockfile: %j is %s', (lockfile, expected) => {
+      expect(version('yarn')).toBeUndefined()
+      writeFileSync(join(testDir, 'yarn.lock'), lockfile)
+      expect(version('yarn')).toBe(expected)
+      expect(version('pnpm')).toBeUndefined()
+      declare('yarn@1.22.22')
+      expect(version('yarn')).toBe('1.22.22')
+    })
+  })
 })

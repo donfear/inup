@@ -1,20 +1,25 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
 import * as semver from 'semver'
 import { findUp } from './fs/find-up'
+import { readOptionalText, readPackageJson } from './fs/io'
+import { memberLink } from './fs/links'
 import type { InstallPlaces } from './install-places'
+import { YarnLock } from './yarn-lock'
 
 /**
  * Which version of a package is installed, found the way Node.js finds it: in the `node_modules`
  * next to the manifest that declares it, then in each directory above, but no further than where the
  * project is installed: Node.js goes on to the folders the project happens to be in, where a copy
- * says nothing about it. Undefined when it can't be told, as before the first install or with Yarn
- * Plug'n'Play.
+ * says nothing about it. With Yarn Plug'n'Play there is no `node_modules`, and yarn.lock says it.
+ * Undefined when it can't be told, as before the first install.
  */
 export class InstalledVersions {
   // A monorepo asks for the same hoisted package once per workspace.
   private readonly known = new Map<string, string | undefined>()
   private readonly withModules = new Map<string, boolean>()
+  private readonly linked = new Map<string, boolean>()
+  private readonly yarnLocks = new Map<string, YarnLock | undefined>()
 
   constructor(private readonly places: InstallPlaces) {}
 
@@ -35,12 +40,35 @@ export class InstalledVersions {
       const version = this.versionIn(dir, name)
       return version || dir === root ? { dir, version } : undefined
     })
-    if (!nearest?.version) return undefined
+    if (!nearest?.version) {
+      const member = relative(root, directory).replaceAll('\\', '/')
+      return this.yarnLockIn(root)?.versionFor(member, name, range)
+    }
     // Further up it is either hoisted from here, or it belongs to another manifest and this one is
-    // not installed yet. Only the range can tell. Next to the manifest an override may ignore it.
+    // not installed yet. The range can tell, unless an override ignores it.
     const { dir, version } = nearest
-    const own = dir === directory || semver.satisfies(version, range, { includePrerelease: true })
+    const own =
+      dir === directory ||
+      semver.satisfies(version, range, { includePrerelease: true }) ||
+      this.isInstalledMember(root, directory)
     return own ? version : undefined
+  }
+
+  /**
+   * Whether the package in `directory` was installed as a member of the workspace. npm, Yarn and Bun
+   * then have a link to it in the root's `node_modules`, and put next to it what it can't take from
+   * there.
+   */
+  private isInstalledMember(root: string, directory: string): boolean {
+    if (!this.linked.has(directory)) {
+      this.linked.set(directory, isLinkedIn(root, directory))
+    }
+    return this.linked.get(directory) === true
+  }
+
+  private yarnLockIn(root: string): YarnLock | undefined {
+    if (!this.yarnLocks.has(root)) this.yarnLocks.set(root, readYarnLock(root))
+    return this.yarnLocks.get(root)
   }
 
   private versionIn(directory: string, name: string): string | undefined {
@@ -52,6 +80,28 @@ export class InstalledVersions {
     const file = join(modules, name, 'package.json')
     if (!this.known.has(file)) this.known.set(file, readVersion(file))
     return this.known.get(file)
+  }
+}
+
+function isLinkedIn(root: string, directory: string): boolean {
+  try {
+    const { name } = readPackageJson(join(directory, 'package.json'))
+    const link = memberLink(root, directory, name)
+    return realpathSync(link) === realpathSync(directory)
+  } catch {
+    return false
+  }
+}
+
+/** Only when Plug'n'Play was installed: the file alone can be there without an install. */
+function readYarnLock(root: string): YarnLock | undefined {
+  if (!existsSync(join(root, '.pnp.cjs'))) return undefined
+  try {
+    const { resolutions } = readPackageJson(join(root, 'package.json'))
+    const text = readOptionalText(join(root, 'yarn.lock'))
+    return text === null ? undefined : new YarnLock(text, Boolean(resolutions))
+  } catch {
+    return undefined
   }
 }
 

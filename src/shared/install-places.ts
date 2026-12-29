@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { readOptionalFile } from './fs/io'
-import { findLinks, isPassedOver, type Link, pathsThrough } from './fs/links'
+import { findLinks, isPassedOver, type Link, memberLink, pathsThrough } from './fs/links'
 import { isWithin, realFolder } from './fs/paths'
 import { type LockedFolders, readLockedFolders } from './lockfile-folders'
 import { type FolderHints, hasLockFile, PackageManagerDetector } from './package-manager'
@@ -266,9 +266,7 @@ export class InstallPlaces {
       if (found || locked.namesMembers) return found
     }
     // Where no lockfile says it, the package manager still links its members at the root.
-    const name = this.nameOf(folder)
-    if (!name) return undefined
-    const link = join(root, 'node_modules', name)
+    const link = memberLink(root, folder, this.nameOf(folder))
     return this.real(link) === real ? link : undefined
   }
 
@@ -291,11 +289,10 @@ export class InstallPlaces {
     return known
   }
 
-  private nameOf(folder: string): string | undefined {
+  private nameOf(folder: string): unknown {
     try {
       const file = join(folder, 'package.json')
-      const name = this.read<PackageJson>(file, 'JSON', JSON.parse)?.name
-      return typeof name === 'string' ? name : undefined
+      return this.read<PackageJson>(file, 'JSON', JSON.parse)?.name
     } catch {
       return undefined
     }
