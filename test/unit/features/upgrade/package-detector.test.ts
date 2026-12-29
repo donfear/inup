@@ -1375,8 +1375,8 @@ describe('PackageDetector edge paths', () => {
 
     expect(events.filter((event) => event !== 'status' && event !== 'package')).toEqual([
       'initial',
-      'Warning: https://a.example refused access (401/403) for 2 package(s) — check the auth token for this registry in your .npmrc',
-      'Warning: https://b.example refused access (403) for 1 package(s) — check the auth token for this registry in your .npmrc',
+      'Warning: https://a.example refused access (401/403) for 2 package(s) — check the auth token for this registry in the config of your package manager',
+      'Warning: https://b.example refused access (403) for 1 package(s) — check the auth token for this registry in the config of your package manager',
       'complete',
     ])
   })

@@ -36,11 +36,12 @@ test/
 │   └── private-registry-names-cli.test.ts # the same table with the built CLI
 ├── e2e/                     # Real npm, pnpm, Yarn and Bun, on a build (`pnpm build` first); run in CI
 │   ├── package-managers.mjs # upgrades and installs from the public registry
+│   ├── registries.mjs       # they ask the registries that the rows below expect
 │   ├── release-age.mjs      # a cooldown means the same to inup and to them
 │   └── run-scripts.mjs      # started from their scripts, inup asks the right registry
 ├── fixtures/                # Test fixtures and factories
 │   ├── test-package/        # Sample package for integration detection tests
-│   ├── private-registry-rows.ts       # the table: npm configs, and who is asked with them
+│   ├── private-registry-rows.ts       # the table: configs, and who is asked with them
 │   ├── package-info-factory.ts        # makePackageInfo(overrides)
 │   ├── selection-state-factory.ts     # makeSelectionState(overrides)
 │   ├── performance-snapshot-factory.ts # makeSnapshot(overrides)
