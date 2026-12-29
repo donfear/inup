@@ -63,6 +63,8 @@ const FIELDS: Record<string, (text: string, root: string) => string | undefined>
   packages: identity,
   // A sentence of inup's own around names of files and variables: all of it stays as it is.
   configIssue: identity,
+  // An address, or such a sentence where a variable gave the address.
+  registry: identity,
   ignored: identity,
   catalog: identity,
   heldByPatch: identity,

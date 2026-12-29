@@ -830,6 +830,22 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
     ])
   })
 
+  it('keeps all the words that stand for a registry, however long the path in them', () => {
+    const file = `/${'a-long-folder-name/'.repeat(20)}.npmrc`
+    const registry = `the registry that registry in ${file} takes from a variable`
+    const unaudited = pkg('unaudited')
+
+    const report = render(
+      [unaudited],
+      {},
+      { all: [unaudited], auditFailures: [{ ...failure(unaudited), registry }] }
+    )
+
+    expect(section(report, 'Not checked')).toEqual([
+      `- Vulnerabilities unknown, \`${registry}\` did not answer the advisory request (offline): unaudited`,
+    ])
+  })
+
   it('is one line when there is nothing to do', () => {
     const current = pkg('zod', { isOutdated: false })
     const start = '# inup report\n\nScanned 1 declared dependency: no updates.'
