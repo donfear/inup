@@ -19,9 +19,9 @@ hand misses workspaces and catalogs.
 npx inup@latest --agent
 ```
 
-This changes nothing. It prints one line per package, vulnerable ones first, and the commands to run
-next, where `NAMES` stands for package names. Add names to look at a few packages only:
-`npx inup@latest react "@babel/*" --agent`.
+This changes nothing. It prints what is outdated or vulnerable, vulnerable packages first, and the
+commands to run next, where `NAMES` stands for package names. Add names to look at a few packages
+only: `npx inup@latest react "@babel/*" --agent`.
 
 Match the work to the request. "Fix the vulnerabilities" is not "update everything": name the
 vulnerable packages in the commands below, and only those are updated. A package can be listed as

@@ -108,7 +108,7 @@ npx skills add donfear/inup                         # Cursor, Codex, Copilot, Ge
 /plugin install inup --marketplace donfear/inup     # in Claude Code
 ```
 
-Then ask: "Fix the vulnerable packages" or "Move us to Vite 8". The agent runs `inup --agent`, a report made for it: one line per package however big the monorepo, vulnerable ones first, with the commands to run next. `--changelog` adds the release notes it needs before a breaking update. [How it works](docs/guide/agents.md)
+Then ask: "Fix the vulnerable packages" or "Move us to Vite 8". The agent runs `inup --agent`, a report made for it: short even in a big monorepo, vulnerable packages first, with the commands to run next. `--changelog` adds the release notes it needs before a breaking update. [How it works](docs/guide/agents.md)
 
 <!-- BENCHMARK:START -->
 ## Speed

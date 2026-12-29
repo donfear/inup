@@ -26,7 +26,7 @@ To limit every run, set [`only`](configuration.md#only) in the config file. Pack
 | `--no-native` | Use the standard core for this run, even if the config file enables native |
 | `--no-audit` | Skip the vulnerability check. With `--json`, `summary.vulnerable` is `null`; the picker shows "Audit off" and still runs the check when you press `s` |
 | `--json` | Print a machine-readable JSON report and exit (read-only) |
-| `--agent` | Print a short Markdown report for [AI agents](agents.md) and exit: one line per package, vulnerable ones first, with the commands to run next (read-only). With `--apply`: what was written and what is left |
+| `--agent` | Print a short Markdown report for [AI agents](agents.md) and exit: vulnerable packages first, with the commands to run next (read-only). With `--apply`: what was written and what is left |
 | `--changelog` | With `--agent` or `--json`: add the release notes of every version between the declared and the latest one, for the packages you name (`inup vite react --agent --changelog`). [Details](json-schema.md#releasehistory) |
 | `-c, --check` | Exit non-zero if updates exist, or the cooldown holds back a security fix, without writing (for CI; read-only) |
 | `--apply` | Non-interactively write upgrades and install (for CI/automation). Never rewrites `peerDependencies`, except through a [pnpm catalog entry](ci.md#--apply) that is a regular dependency elsewhere |

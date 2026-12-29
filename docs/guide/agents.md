@@ -32,7 +32,7 @@ To update npm dependencies, run `npx inup@latest --agent` and follow the steps i
 
 ## What the agent sees
 
-`inup --agent` prints a short Markdown report. It has one line per package, vulnerable ones first, and ends no matter how big the repo is. The commands to run next are in it, so an agent that has never heard of inup can use it.
+`inup --agent` prints a short Markdown report, vulnerable packages first. With up to ten packages to report, each comes with the files that declare it and all its advisories. With more, each has one line, and a section stops after 200 and says how many more there are. The commands to run next are in the report, so an agent that has never heard of inup can use it.
 
 ```
 # inup report
