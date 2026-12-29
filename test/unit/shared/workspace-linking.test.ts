@@ -1,10 +1,16 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PackageManager } from '../../../src/shared/types'
 import { linksByVersion } from '../../../src/shared/workspace-linking'
 import { isolateNpmConfig } from '../../helpers/isolate-npm-config'
+
+// The user's folder as the system has it, for where HOME says nothing.
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>()
+  return { ...actual, homedir: vi.fn(actual.homedir) }
+})
 
 /**
  * Whether a member declared by version is linked. Each row is what the package manager did when it
@@ -216,6 +222,17 @@ describe('pnpm', () => {
     expect(links('pnpm', '10.34.10', { files: { [file]: ON } })).toBe(true)
 
     spy.mockRestore()
+  })
+
+  it('asks the system for the folder of the user where HOME is not set', () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    vi.stubEnv('HOME', '')
+    vi.mocked(homedir).mockReturnValue(join(folder, 'home'))
+
+    expect(links('pnpm', '10.34.10', { files: { 'home/.config/pnpm/rc': ON } })).toBe(true)
+
+    vi.mocked(homedir).mockReset()
+    vi.restoreAllMocks()
   })
 
   const lockfile = (version: string) => ({

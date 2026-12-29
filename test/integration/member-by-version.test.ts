@@ -7,6 +7,7 @@ import { PackageDetector } from '../../src/features/upgrade/package-detector'
 import { setEtagCacheEnabled } from '../../src/shared/http/etag-store'
 import { clearPackageCache } from '../../src/shared/registry/npm-registry'
 import { clearRegistryTargetCache } from '../../src/shared/registry/registry-config'
+import { WorkspaceMembers } from '../../src/shared/workspace-members'
 import { createCliProject } from '../helpers/cli-project'
 import { installFakeStdin } from '../helpers/fake-stdin'
 import { isolateNpmConfig } from '../helpers/isolate-npm-config'
@@ -339,6 +340,20 @@ describe('what the detector says of a member', () => {
       vi.unstubAllEnvs()
     }
   }
+
+  it(
+    'fails the run when the members cannot be read, rather than asking about every name',
+    async () => {
+      const failure = vi
+        .spyOn(WorkspaceMembers.prototype, 'load')
+        .mockRejectedValue(new Error('no members'))
+
+      await expect(load()).rejects.toThrow('no members')
+
+      failure.mockRestore()
+    },
+    SLOW
+  )
 
   it(
     'says that there is nothing to look up for one that is all that was named',

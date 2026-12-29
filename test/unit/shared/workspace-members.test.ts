@@ -244,6 +244,21 @@ describe('WorkspaceMembers', () => {
     )
   })
 
+  it('names the folder that inup is started in as `.`', async () => {
+    rmSync(join(root, 'package-lock.json'))
+    manifest('.', { name: 'ui', version: '1.0.0', private: true, packageManager: 'pnpm@12.31.0' })
+    write('pnpm-workspace.yaml', 'packages: [packages/*]')
+
+    const { withheld } = await use(
+      'packages/app',
+      'ui',
+      '^1.0.0',
+      PackageManagerDetector.getInfo('pnpm')
+    )
+
+    expect(withheld).toEqual([expect.stringContaining(': . is 1.0.0 and private')])
+  })
+
   // `storybook` in `apps/storybook`, or an example folder called `jest`.
   describe('a package that declares its own name', () => {
     const own = async (version: string, packageManager = NPM) => {
