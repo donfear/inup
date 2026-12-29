@@ -34,6 +34,7 @@ vi.mock('../../../../src/shared/http/retry', async (importOriginal) => ({
   sleep: vi.fn().mockResolvedValue(undefined),
 }))
 
+import { versionsInCooldown } from '../../../../src/shared/cooldown'
 import { debugLog } from '../../../../src/shared/debug-logger'
 import { setEtagCacheRoot } from '../../../../src/shared/http/etag-store'
 import { sleep } from '../../../../src/shared/http/retry'
@@ -231,6 +232,12 @@ const OF_1_9_2 = {
   },
 }
 
+/** What 1.9.1 left, byte for byte: in a generation of the cache of its own. */
+const OF_1_9_1 = {
+  file: 'e125cedc064021e1c4b68e4001de8b1a2bbc195b.json',
+  text: String.raw`{"etag":"W/\"47deffbfb71a701056c86b6f4e7acfd8\"","data":{"latestVersion":"7.0.0","allVersions":["7.0.0","6.0.0","5.0.0","4.0.0","3.0.0","2.1.0","2.0.2","2.0.1","2.0.0","1.1.2","1.1.1","1.1.0","1.0.0","0.1.1","0.1.0"],"prereleaseVersions":[],"enginesNode":">=0.12.0"}}`,
+}
+
 describe('registry lookups under a release-age cooldown', () => {
   beforeAll(() => {
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -298,14 +305,18 @@ describe('registry lookups under a release-age cooldown', () => {
   })
 
   it.each([
-    ['is missing', undefined],
-    ['is no date', 'yesterday'],
-    ['is no text', 1_700_000_000_000],
-  ])('asks for the publish times when the time of the last change %s', async (_case, modified) => {
-    served = { pkg: { versions: { '1.0.0': 30 * DAY }, modified } }
-    await lookUp(policy())
-    expect(asked).toEqual(['short pkg 200', 'end pkg 206'])
-  })
+    // A document that says nothing is asked for once more: its entry could be an old one.
+    ['is missing', undefined, 2],
+    ['is no date', 'yesterday', 1],
+    ['is no text', 1_700_000_000_000, 2],
+  ])(
+    'asks for the publish times when the time of the last change %s',
+    async (_case, modified, documents) => {
+      served = { pkg: { versions: { '1.0.0': 30 * DAY }, modified } }
+      await lookUp(policy())
+      expect(asked).toEqual([...Array(documents).fill('short pkg 200'), 'end pkg 206'])
+    }
+  )
 
   it('needs no publish times for a package that is exempt', async () => {
     served = { own: { versions: { '1.0.0': 1 } } }
@@ -591,24 +602,68 @@ describe('registry lookups under a release-age cooldown', () => {
     }
   }
 
-  it('asks for the publish times where 1.9.2 cached no time of the last change', async () => {
+  const entryOf = (name: string) => JSON.parse(readFileSync(cacheEntry(name, false), 'utf8'))
+
+  /** Answers 404 to an abbreviated request that names no ETag: the second one, over an old entry. */
+  const refuseSecondRequest = () =>
+    requestSpy.mockImplementation(async (...args: Parameters<typeof registry>) => {
+      const answer = await registry(...args)
+      const { headers } = args[1]
+      return headers.range || headers['if-none-match'] ? answer : { ...answer, statusCode: 404 }
+    })
+
+  it('replaces an entry of 1.9.2 that says nothing of the last change, once', async () => {
     leftBy192('short')
     const data = (await lookUp(policy())).get('is-number')
-    expect(asked).toEqual(['short is-number 304', 'end is-number 206'])
-    expect(data?.publishTimes).toHaveProperty('7.0.0')
-    // The entry does not say which state of the package it is of, so no full one is written for it.
-    expect(existsSync(cacheEntry('is-number', true))).toBe(false)
+    expect(asked).toEqual(['short is-number 304', 'short is-number 200'])
+    expect(data).toMatchObject({ latestVersion: '7.0.0', publishTimesNotNeeded: true })
+    // What 1.9.2 reads: its own fields, and one more.
+    const written = entryOf('is-number')
+    expect(written.etag).toBe(JSON.parse(OF_1_9_2.short.text).etag)
+    expect(written.data.modified).toBe(ago(3000 * DAY))
+    const again = (await lookUp(policy())).get('is-number')
+    expect(asked).toEqual(['short is-number 304'])
+    expect(sent).toBe(0)
+    expect(again?.publishTimesNotNeeded).toBe(true)
+  })
+
+  it('asks for the publish times where the replaced entry is of a recent change', async () => {
+    leftBy192('short', { modified: ago(60) })
     await lookUp(policy())
-    expect(asked).toEqual(['short is-number 304', 'end is-number 206'])
+    expect(asked).toEqual(['short is-number 304', 'short is-number 200', 'end is-number 206'])
+    await lookUp(policy())
+    expect(asked).toEqual(['short is-number 304'])
+  })
+
+  it('leaves the entry of 1.9.2 as it is for an exempt package', async () => {
+    leftBy192('short')
+    await lookUp(policy(DAY, ['is-number']))
+    expect(asked).toEqual(['short is-number 304'])
+    expect(entryOf('is-number').data.modified).toBeUndefined()
+  })
+
+  it('goes on with the old entry where the second request fails, and asks afresh after', async () => {
+    leftBy192('short', { modified: ago(60) })
+    refuseSecondRequest()
+    const data = (await lookUp(policy())).get('is-number')
+    expect(data?.latestVersion).toBe('7.0.0')
+    expect(data?.publishTimes).toHaveProperty('7.0.0')
+    requestSpy.mockImplementation(registry)
+    await lookUp(policy())
+    expect(asked[0]).toBe('short is-number 200')
+    expect(entryOf('is-number').data.modified).toBe(ago(60))
   })
 
   it('keeps no new full ETag with what 1.9.2 cached of an older state', async () => {
     // The abbreviated document is still as 1.9.2 left it, the full one has a version more.
     leftBy192('short', { ahead: { '8.0.0': 60 } })
     served['is-number'].etag = { ...served['is-number'].etag, full: '"of the newer state"' }
+    refuseSecondRequest()
     await lookUp(policy())
+    expect(existsSync(cacheEntry('is-number', true))).toBe(false)
 
     // Then both are of the newer state, and no ranges are sent.
+    requestSpy.mockImplementation(registry)
     served['is-number'] = {
       versions: { ...served['is-number'].versions, '8.0.0': 60 },
       etag: { full: '"of the newer state"' },
@@ -618,6 +673,28 @@ describe('registry lookups under a release-age cooldown', () => {
     expect(asked).toEqual(['short is-number 200', 'end is-number 200', 'full is-number 200'])
     expect(data?.latestVersion).toBe('8.0.0')
     expect(data?.publishTimes).toHaveProperty('8.0.0')
+  })
+
+  it('asks no third time where the second answer says nothing of the last change either', async () => {
+    served = { busy: busy({ modified: undefined }) }
+    await lookUp(policy())
+    expect(asked).toEqual(['short busy 200', 'short busy 200', 'end busy 206'])
+    const data = (await lookUp(policy())).get('busy')
+    expect(asked).toEqual(['short busy 304', 'short busy 200', 'end busy 206'])
+    const window = { minimumReleaseAgeMinutes: DAY }
+    expect(versionsInCooldown(data!.allVersions, data!.publishTimes, window)).toEqual(
+      new Set(['1.1.0'])
+    )
+  })
+
+  it('starts afresh over what 1.9.1 cached, which is kept elsewhere', async () => {
+    mkdirSync(join(cacheRoot, 'v2'), { recursive: true })
+    writeFileSync(join(cacheRoot, 'v2', OF_1_9_1.file), OF_1_9_1.text)
+    served = { 'is-number': { versions: { '7.0.0': 3000 * DAY } } }
+    await lookUp(policy())
+    expect(asked).toEqual(['short is-number 200'])
+    await lookUp(policy())
+    expect(asked).toEqual(['short is-number 304'])
   })
 
   it('takes the publish times that 1.9.2 cached', async () => {
@@ -703,6 +780,34 @@ describe('registry lookups under a release-age cooldown', () => {
       expect(data?.publishTimes).toEqual(BUSY_TIMES)
       expect(JSON.parse(readFileSync(cacheEntry('busy', true), 'utf8')).etag).toBe('"of the core"')
       expect(requestSpy).not.toHaveBeenCalled()
+    })
+
+    it('replaces an entry of 1.9.2, which the core reads and names the ETag of', async () => {
+      leftBy192('short')
+      // As the core does it: it names the ETag of the file it was given, and writes a new one.
+      const fetch = vi.fn(async ({ url, cacheFile }: any) => {
+        const name = url.slice(url.lastIndexOf('/') + 1)
+        const cached = existsSync(cacheFile) ? JSON.parse(readFileSync(cacheFile, 'utf8')) : null
+        const etag = etagOf(name, 'short')
+        const revalidated = cached?.etag === etag
+        asked.push(`native short ${name} ${revalidated ? 304 : 200}`)
+        const data = revalidated
+          ? cached.data
+          : {
+              ...parseVersions(fullText(name)),
+              publishTimes: undefined,
+              modified: modifiedOf(name),
+            }
+        if (!revalidated) writeFileSync(cacheFile, JSON.stringify({ etag, data }))
+        const dataJson = JSON.stringify(data)
+        return { kind: 'success', dataJson, revalidated, bytes: 0, latencyMs: 1, status: 200 }
+      })
+      nativeTransportMock.mockReturnValue({ fetch, takeReceivedBytes: () => 0 })
+      const data = (await lookUp(policy())).get('is-number')
+      expect(asked).toEqual(['native short is-number 304', 'native short is-number 200'])
+      expect(data?.publishTimesNotNeeded).toBe(true)
+      await lookUp(policy())
+      expect(asked).toEqual(['native short is-number 304'])
     })
 
     it('takes the end through Node where the core has no ranges, and says nothing of it', async () => {

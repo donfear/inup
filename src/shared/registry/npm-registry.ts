@@ -8,7 +8,7 @@ const brotliDecompressAsync = promisify(brotliDecompress)
 
 import { NPM_REGISTRY_URL, POOL_CONNECTIONS } from '../config'
 import { debugLog } from '../debug-logger'
-import { etagFileFor, readEtag, writeEtag } from '../http/etag-store'
+import { dropEtag, etagFileFor, readEtag, writeEtag } from '../http/etag-store'
 import { type ControlTick, HillClimbController } from '../http/hill-climb-controller'
 import { InflightMap } from '../http/inflight'
 import { httpRequestFollowing } from '../http/redirect'
@@ -115,8 +115,22 @@ async function getPackageDataForReleaseAge(
   const cutoff = Date.now() - minutes * 60_000
   const target = registryTargetFor(packageName)
   if (!target || !PUBLIC_REGISTRIES.has(`${target.origin}${target.pathPrefix}`)) return get(true)
-  const data = await get(false)
+  let data = await get(false)
   if (data.latestVersion === 'unknown') return data
+  // An entry of 1.9.2 doesn't say when the package last changed, and a 304 brings it back as it is.
+  // Without it the abbreviated document comes once more, which does say that.
+  const abbreviated = cacheKeyOf(
+    target.origin,
+    encodeRegistryPath(packageName, target.pathPrefix),
+    false
+  )
+  if (data.modified === undefined && !isExempt(packageName) && dropEtag(abbreviated)) {
+    signal?.throwIfAborted()
+    const again = await get(false)
+    if (again.latestVersion !== 'unknown') {
+      data = again
+    }
+  }
   if (isExempt(packageName) || Date.parse(data.modified ?? '') <= cutoff) {
     return { ...data, publishTimesNotNeeded: true }
   }
