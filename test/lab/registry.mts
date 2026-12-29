@@ -10,6 +10,7 @@ export interface Release {
   ageDays?: number
   deprecated?: string
   engines?: string
+  peerDependencies?: Record<string, string>
 }
 
 export interface Advisory {
@@ -29,6 +30,8 @@ export interface LabPackage {
   /** GitHub release notes by version. */
   notes?: Record<string, string>
   fault?: Fault
+  /** Dist-tags. Without them `latest` is on the highest version. */
+  tags?: Record<string, string>
 }
 
 /**
@@ -95,15 +98,17 @@ function manifest(pkg: LabPackage, release: Release, origin: string) {
     license: 'MIT',
     ...(release.deprecated && { deprecated: release.deprecated }),
     ...(release.engines && { engines: { node: release.engines } }),
+    ...(release.peerDependencies && { peerDependencies: release.peerDependencies }),
     dist: { tarball: `${origin}/${pkg.name}/-/${release.version}.tgz`, shasum: '0'.repeat(40) },
   }
 }
 
 function packument(pkg: LabPackage, origin: string) {
-  const newest = pkg.releases.map((r) => r.version).sort(semver.rcompare)[0]
+  const highest = pkg.releases.map((r) => r.version).sort(semver.rcompare)[0]
+  const tags = { latest: highest, ...pkg.tags }
   return {
-    ...manifest(pkg, { version: newest }, origin),
-    'dist-tags': { latest: newest },
+    ...manifest(pkg, { version: tags.latest }, origin),
+    'dist-tags': tags,
     versions: Object.fromEntries(
       pkg.releases.map((release) => [release.version, manifest(pkg, release, origin)])
     ),

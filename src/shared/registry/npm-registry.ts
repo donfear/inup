@@ -10,8 +10,8 @@ import { POOL_CONNECTIONS } from '../config'
 import { debugLog } from '../debug-logger'
 import { etagFileFor, readEtag, writeEtag } from '../http/etag-store'
 import { type ControlTick, HillClimbController } from '../http/hill-climb-controller'
-import { httpRequest } from '../http/http-request'
 import { InflightMap } from '../http/inflight'
+import { httpRequestFollowing } from '../http/redirect'
 import { ResizableSemaphore } from '../http/resizable-semaphore'
 import { isCongestionStatus, isRetryableStatus, parseRetryAfterMs, sleep } from '../http/retry'
 import { clamp } from '../math'
@@ -304,7 +304,7 @@ async function attemptWithNodeHttp(
       requestHeaders['if-none-match'] = cached.etag
     }
 
-    const { statusCode, headers, body } = await httpRequest(target.origin, {
+    const { statusCode, headers, body } = await httpRequestFollowing(target.origin, {
       path,
       headers: requestHeaders,
       silenceTimeoutMs: SILENCE_TIMEOUT_MS,
@@ -425,14 +425,15 @@ async function fetchPackageFromRegistry(
 }
 
 /**
- * The deprecation message and engines range are free text from the package
+ * Deprecation messages and engines ranges are free text from the package
  * author, and both reach the terminal. Cleaned here because every source meets
  * here: either decoder, and a 304 served from an ETag entry written by either
  * (or by an older release).
  */
 function withoutControlCharacters(data: PackageVersionData): PackageVersionData {
-  if (data.deprecated) data.deprecated = stripControlCharacters(data.deprecated)
-  if (data.enginesNode) data.enginesNode = stripControlCharacters(data.enginesNode)
+  for (const note of [...(data.deprecations ?? []), ...(data.engines ?? [])]) {
+    note.text = stripControlCharacters(note.text)
+  }
   return data
 }
 

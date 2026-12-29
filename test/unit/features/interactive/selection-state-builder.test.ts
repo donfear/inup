@@ -280,6 +280,7 @@ describe('createSelectionStates', () => {
           deprecated: 'use other-pkg',
           enginesNode: '>=18',
           allVersions: ['1.0.0', '2.0.0'],
+          notOffered: [{ version: '3.0.0', reason: 'aboveLatestTag', latestTag: '2.0.0' }],
         }),
       ],
       noSummary
@@ -288,6 +289,7 @@ describe('createSelectionStates', () => {
     expect(state.deprecated).toBe('use other-pkg')
     expect(state.enginesNode).toBe('>=18')
     expect(state.allVersions).toEqual(['1.0.0', '2.0.0'])
+    expect(state.notOffered).toMatchObject([{ version: '3.0.0' }])
   })
 })
 

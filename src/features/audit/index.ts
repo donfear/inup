@@ -1,12 +1,19 @@
 export { type AuditBatch, BackgroundAuditTracker } from './background-audit'
-export { describeAdvisory, summarizeVulnerabilities, versionsInQuestion } from './headless-audit'
+export {
+  describeAdvisory,
+  remainingQuestions,
+  summarizeVulnerabilities,
+  versionsInQuestion,
+} from './headless-audit'
 export {
   type CooldownNotice,
+  checkable,
   cooldownNotice,
   describeCooldownNotices,
   describeFix,
   findHeldFixes,
-  fixBeyondConfig,
+  fixOutOfReach,
+  unofferedFixInRange,
 } from './held-fix'
 export { KnownAdvisories } from './known-advisories'
 export {
@@ -26,7 +33,7 @@ export {
 } from './presenter'
 export { worstFirst } from './severity'
 export * from './types'
-export { isAffected, upgradeClears } from './upgrade-clears'
+export { isAffected, isUpgrade, upgradeClears } from './upgrade-clears'
 export { VulnerabilityAuditController } from './vulnerability-audit-controller'
 export {
   fetchVulnerabilities,

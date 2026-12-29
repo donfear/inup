@@ -13,6 +13,19 @@ export interface RecordedRequest {
   body: string
 }
 
+/** What a registry says instead of the usual answer, without a body. */
+export interface Answer {
+  status: number
+  headers?: Record<string, string>
+}
+
+/** `url` is the path as it was sent. */
+export type Answering = (request: {
+  method: string
+  host: string
+  url: string
+}) => Answer | undefined
+
 /** Where a request was really headed, for the server that gets all of them. redirect-requests.cjs sets it, too. */
 const ORIGIN_HEADER = 'x-test-origin'
 
@@ -25,6 +38,7 @@ const ORIGIN_HEADER = 'x-test-origin'
 export async function recordRegistries() {
   const requests: RecordedRequest[] = []
   const escaped: string[] = []
+  let answering: Answering | undefined
 
   const server = createServer((request, response) => {
     const chunks: Buffer[] = []
@@ -39,6 +53,14 @@ export async function recordRegistries() {
         headers,
         body: (headers['content-encoding'] === 'gzip' ? gunzipSync(raw) : raw).toString(),
       })
+      const host = new URL(String(origin)).host
+      const method = String(request.method)
+      const answer = answering?.({ method, host, url: String(request.url) })
+      if (answer) {
+        response.writeHead(answer.status, answer.headers)
+        response.end()
+        return
+      }
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(
         request.method === 'POST'
@@ -100,6 +122,10 @@ export async function recordRegistries() {
     requests,
     escaped,
     install,
+    /** From now on; without an argument, as usual again. */
+    answerWith: (next?: Answering) => {
+      answering = next
+    },
     close: async () => {
       agent.destroy()
       server.closeAllConnections()

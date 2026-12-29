@@ -204,6 +204,12 @@ function readBuiltinNpmrc(besideNode: string): NpmrcSource {
 /** Where a file or a folder is, and whether it is the user who says so. */
 type Place = { path: string } & Pick<NpmrcSource, 'owner'>
 
+/** A path as it is written: `~` is the folder of the user, and a relative one starts at `from`. */
+export function pathAsWritten(path: string, from: string): string {
+  const home = process.env.HOME || homedir()
+  return /^~[/\\]/.test(path) ? join(home, path.slice(2)) : resolve(from, path)
+}
+
 /**
  * The files of the user and of the machine: `~/.npmrc`, `<prefix>/etc/npmrc` and the npmrc that
  * comes with npm. Any of these may move the ones after it, and in npm the project may, too.
@@ -213,7 +219,9 @@ export function readMachineFiles(
   env: NpmrcSource,
   project: NpmrcSource,
   dir: string,
-  packageManager: PackageManager
+  packageManager: PackageManager,
+  /** The file of the user, where the package manager says it in its own way. */
+  userFile?: string
 ): NpmrcSource[] {
   const home = process.env.HOME || homedir()
   const placeIn = (key: string, sources: NpmrcSource[]): Place | undefined => {
@@ -221,9 +229,8 @@ export function readMachineFiles(
     const path = source?.settings.get(key)?.value
     if (!path) return undefined
     const owner = source === env || source?.owner === 'user' ? 'user' : undefined
-    if (/^~[/\\]/.test(path)) return { path: join(home, path.slice(2)), owner }
     // A variable means the folder where inup was started, a file the project it is read for.
-    return { path: resolve(source === env ? process.cwd() : dir, path), owner }
+    return { path: pathAsWritten(path, source === env ? process.cwd() : dir), owner }
   }
   const readPlace = ({ path, owner }: Place): NpmrcSource => ({ ...read(path), owner })
 
@@ -234,7 +241,12 @@ export function readMachineFiles(
   // after that.
   const own = packageManager === 'npm' ? [project] : []
   const user = readPlace(
-    placeIn('userconfig', [env, ...own, builtin]) ?? { path: join(home, '.npmrc'), owner: 'user' }
+    userFile
+      ? { path: userFile, owner: 'user' }
+      : (placeIn('userconfig', [env, ...own, builtin]) ?? {
+          path: join(home, '.npmrc'),
+          owner: 'user',
+        })
   )
 
   const chosen = [env, user, builtin]

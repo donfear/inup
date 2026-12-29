@@ -172,8 +172,8 @@ describe('npm-registry', () => {
     const result = await fetchPackageVersions(['demo-pkg'])
 
     expect(result.get('demo-pkg')).toMatchObject({
-      deprecated: 'use other-pkg',
-      enginesNode: '>=99',
+      deprecations: [{ text: 'use other-pkg', runs: [[0, 1]] }],
+      engines: [{ text: '>=99', runs: [[0, 1]] }],
     })
   })
 
@@ -1332,7 +1332,7 @@ describe('npm-registry', () => {
       }
       const outcome = (overrides: Outcome): Outcome => ({
         kind: 'success',
-        dataJson: JSON.stringify({ ...data, deprecated: null, enginesNode: null }),
+        dataJson: JSON.stringify(data),
         revalidated: false,
         bytes: 1234,
         latencyMs: 12.6,
@@ -1367,11 +1367,7 @@ describe('npm-registry', () => {
 
         const result = await fetchPackageVersions(['@scope/pkg'])
 
-        expect(result.get('@scope/pkg')).toEqual({
-          ...data,
-          deprecated: undefined,
-          enginesNode: undefined,
-        })
+        expect(result.get('@scope/pkg')).toEqual(data)
         const [request] = fetch.mock.calls[0] as [Record<string, string>]
         expect(request.url).toBe('https://npm.example.com/artifactory/api/npm/@scope/pkg')
         expect(request.authorization).toBe('Bearer secret')
@@ -1384,15 +1380,18 @@ describe('npm-registry', () => {
           outcome({
             dataJson: JSON.stringify({
               ...data,
-              deprecated: 'gone\x1b]52;c;ZXZpbA==\x07\x9b',
-              enginesNode: '>=99\x1b[2J',
+              deprecations: [{ text: 'gone\x1b]52;c;ZXZpbA==\x07\x9b', runs: [[0, 1]] }],
+              engines: [{ text: '>=99\x1b[2J', runs: [[0, 1]] }],
             }),
           })
         )
 
         const result = await fetchPackageVersions(['demo-pkg'])
 
-        expect(result.get('demo-pkg')).toMatchObject({ deprecated: 'gone', enginesNode: '>=99' })
+        expect(result.get('demo-pkg')).toMatchObject({
+          deprecations: [{ text: 'gone' }],
+          engines: [{ text: '>=99' }],
+        })
       })
 
       it('skips the cache file when the ETag store is disabled', async () => {

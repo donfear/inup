@@ -1,5 +1,5 @@
 import * as semver from 'semver'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   applyVersionPrefix,
   buildRangeCandidates,
@@ -10,6 +10,7 @@ import {
   isBreakingUpdate,
   isBreakingUpgrade,
   isSimpleVersionSpecifier,
+  noteOn,
   parseCurrentVersion,
   parseVersions,
   partitionVersionsByReleaseAge,
@@ -18,27 +19,137 @@ import {
 
 describe('version utils', () => {
   describe('parseVersions()', () => {
-    it('surfaces the latest version deprecation and engines from the packument', () => {
+    it('has the version that the registry calls latest', () => {
+      const packument = (tags: unknown, ...versions: string[]) =>
+        JSON.stringify({
+          'dist-tags': tags,
+          versions: Object.fromEntries(versions.map((version) => [version, {}])),
+        })
+
+      const tagged = parseVersions(packument({ next: '3.0.0', latest: '2.0.0' }, '2.0.0', '3.0.0'))
+      expect(tagged.latestTag).toBe('2.0.0')
+      expect(tagged.latestVersion).toBe('3.0.0')
+      expect(parseVersions(packument({ latest: '2.0.0-rc.1' }, '2.0.0-rc.1')).latestTag).toBe(
+        '2.0.0-rc.1'
+      )
+    })
+
+    it.each([
+      ['no tags', undefined],
+      ['tags that are null', null],
+      ['tags that are a text', 'latest'],
+      ['tags that are a list', ['1.0.0']],
+      ['other tags only', { next: '1.0.0' }],
+      ['a tag on a version that does not exist', { latest: '9.9.9' }],
+      ['a tag on what every object has', { latest: 'constructor' }],
+      ['a tag that is no version', { latest: 'newest' }],
+      ['a tag that is no text', { latest: 1 }],
+      ['an empty tag', { latest: '' }],
+    ])('has no latest tag with %s', (_, tags) => {
+      const versions = { '1.0.0': {}, newest: {} }
+      const result = parseVersions(JSON.stringify({ 'dist-tags': tags, versions }))
+      expect(result.latestTag).toBeUndefined()
+      expect(result.allVersions).toEqual(['1.0.0'])
+    })
+
+    it('has every deprecation message and Node.js range once, with the places of its versions', () => {
+      const engines = (node: unknown) => ({ engines: { node } })
       const raw = JSON.stringify({
         versions: {
-          '1.0.0': { engines: { node: '>=14' } },
-          '2.0.0': { deprecated: 'use the scoped package', engines: { node: '>=18' } },
+          '1.0.0': { deprecated: 'use 2.x', ...engines('>=14') },
+          '1.1.0': { deprecated: 'use 2.x', ...engines('>=14') },
+          '2.0.0': { deprecated: '  ', ...engines('>=18') },
+          '2.1.0': { deprecated: false, ...engines(18) },
+          '2.2.0': null,
+          '2.3.0': { deprecated: 'use 2.x' },
+          '3.0.0-beta.1': { deprecated: true, ...engines('>=20') },
+          'not-a-version': { deprecated: 'x', ...engines('x') },
         },
       })
 
       const result = parseVersions(raw)
-      expect(result.latestVersion).toBe('2.0.0')
-      expect(result.deprecated).toBe('use the scoped package')
-      expect(result.enginesNode).toBe('>=18')
+      expect(result.allVersions).toEqual(['2.3.0', '2.2.0', '2.1.0', '2.0.0', '1.1.0', '1.0.0'])
+      // From the first to before the second, with the prereleases after the stable versions.
+      expect(result.deprecations).toEqual([
+        {
+          text: 'use 2.x',
+          runs: [
+            [0, 1],
+            [4, 6],
+          ],
+        },
+        { text: 'This version is deprecated.', runs: [[6, 7]] },
+      ])
+      // Not those of prereleases: there can be thousands, and hardly anybody is offered one.
+      expect(result.engines).toEqual([
+        { text: '>=18', runs: [[3, 4]] },
+        { text: '>=14', runs: [[4, 6]] },
+      ])
+      const said = (version: string) => [
+        noteOn(result, 'deprecations', version),
+        noteOn(result, 'engines', version),
+      ]
+      expect(said('2.3.0')).toEqual(['use 2.x', undefined])
+      expect(said('2.2.0')).toEqual([undefined, undefined])
+      expect(said('2.0.0')).toEqual([undefined, '>=18'])
+      expect(said('1.1.0')).toEqual(['use 2.x', '>=14'])
+      expect(said('1.0.0')).toEqual(['use 2.x', '>=14'])
+      expect(said('3.0.0-beta.1')).toEqual(['This version is deprecated.', undefined])
+      expect(said('4.0.0')).toEqual([undefined, undefined])
     })
 
-    it('leaves signals undefined when the latest version has none', () => {
+    it('takes no more room for a thousand versions that say the same than for one', () => {
+      const versions = Array.from({ length: 1000 }, (_, i) => [
+        `1.${i}.0`,
+        { engines: { node: '>=14' }, deprecated: 'use 2.x' },
+      ])
+      const { deprecations, engines } = parseVersions(
+        JSON.stringify({ versions: Object.fromEntries(versions) })
+      )
+      expect(deprecations).toEqual([{ text: 'use 2.x', runs: [[0, 1000]] }])
+      expect(engines).toEqual([{ text: '>=14', runs: [[0, 1000]] }])
+    })
+
+    it('has only versions that every package manager can read', () => {
+      const most = '1.0.9007199254740991'
+      const keys = ['010.0.0', '2.00.0', '2.0.01', '1.0.9007199254740992', `3.${'9'.repeat(20)}.0`]
+      const raw = JSON.stringify({
+        versions: Object.fromEntries([...keys, most, '1.0.0', '0.0.0'].map((one) => [one, {}])),
+      })
+      expect(parseVersions(raw)).toMatchObject({
+        latestVersion: most,
+        allVersions: [most, '1.0.0', '0.0.0'],
+        prereleaseVersions: [],
+      })
+      expect(parseVersions('{"versions":{"01.0.0":{}}}').latestVersion).toBe('unknown')
+    })
+
+    it('takes words that every object knows for the channels, versions or tags they are', () => {
+      const words = ['constructor', 'toString', 'hasOwnProperty', 'valueOf']
+      const raw = `{"dist-tags":{"latest":"1.0.0-toString.1","__proto__":"1.0.0"},"versions":{${[
+        ...words.map((word) => `1.0.0-${word}.1`),
+        ...words,
+        '__proto__',
+      ]
+        .map((key) => `"${key}":{"deprecated":"${key}"}`)
+        .join()}}}`
+      const result = parseVersions(raw)
+      expect(result.prereleaseVersions).toEqual(
+        ['valueOf', 'toString', 'hasOwnProperty', 'constructor'].map((word) => `1.0.0-${word}.1`)
+      )
+      expect(result.latestTag).toBe('1.0.0-toString.1')
+      expect(noteOn(result, 'deprecations', '1.0.0-constructor.1')).toBe('1.0.0-constructor.1')
+      expect(noteOn(result, 'deprecations', 'constructor')).toBeUndefined()
+    })
+
+    it('leaves the notes undefined when no version has one', () => {
       const raw = JSON.stringify({ versions: { '1.0.0': {}, '1.1.0': {} } })
 
       const result = parseVersions(raw)
       expect(result.latestVersion).toBe('1.1.0')
-      expect(result.deprecated).toBeUndefined()
-      expect(result.enginesNode).toBeUndefined()
+      expect(result.deprecations).toBeUndefined()
+      expect(result.engines).toBeUndefined()
+      expect(noteOn(result, 'engines', '1.1.0')).toBeUndefined()
       // The abbreviated packument has no `time` field.
       expect(result.publishTimes).toBeUndefined()
     })
@@ -157,9 +268,9 @@ describe('version utils', () => {
       const result = parseVersions(raw)
       expect(result.latestVersion).toBe('1.0.0-rc.2')
       expect(result.allVersions).toEqual([])
-      // Health signals resolve against the prerelease latest too
-      expect(result.deprecated).toBe('rc line abandoned')
-      expect(result.enginesNode).toBe('>=22')
+      expect(noteOn(result, 'deprecations', '1.0.0-rc.2')).toBe('rc line abandoned')
+      // There is nothing else to run, so here the Node.js ranges of prereleases count.
+      expect(noteOn(result, 'engines', '1.0.0-rc.2')).toBe('>=22')
     })
   })
 
@@ -388,20 +499,20 @@ describe('version utils', () => {
 
   describe('findRangeTargetVersion()', () => {
     const allVersions = [
-      '1.0.0',
-      '1.0.1',
-      '1.0.2',
-      '1.1.0',
-      '1.2.0',
-      '1.2.5',
-      '2.0.0',
-      '2.1.0',
       '3.0.0',
+      '2.1.0',
+      '2.0.0',
+      '1.2.5',
+      '1.2.0',
+      '1.1.0',
+      '1.0.2',
+      '1.0.1',
+      '1.0.0',
     ]
 
     it('should find the newest version in the same major', () => {
       const result = findRangeTargetVersion('1.0.0', allVersions)
-      // The newest patch of the highest minor, even though 1.2.0 comes first in the list
+      // The newest patch of the highest minor, not 1.2.0
       expect(result).toBe('1.2.5')
     })
 
@@ -436,7 +547,7 @@ describe('version utils', () => {
     })
 
     it('should skip invalid versions in the array', () => {
-      const versionsWithInvalid = ['1.0.0', 'invalid', '1.1.0', 'also-invalid', '1.2.0']
+      const versionsWithInvalid = ['1.2.0', 'invalid', '1.1.0', 'also-invalid', '1.0.0']
       const result = findRangeTargetVersion('1.0.0', versionsWithInvalid)
       // Returns highest minor version (1.2.0)
       expect(result).toBe('1.2.0')
@@ -448,16 +559,16 @@ describe('version utils', () => {
 
     it('should pick the highest patch among multiple patch candidates', () => {
       // No minor bump available, 1.0.1, 1.0.2, 1.0.3 all qualify — should return 1.0.3
-      expect(findRangeTargetVersion('1.0.0', ['1.0.1', '1.0.2', '1.0.3', '2.0.0'])).toBe('1.0.3')
+      expect(findRangeTargetVersion('1.0.0', ['2.0.0', '1.0.3', '1.0.2', '1.0.1'])).toBe('1.0.3')
     })
 
     it('should prefer a minor bump over an available patch update', () => {
       // Both 1.0.5 (patch) and 1.1.0 (minor) are available — minor wins
-      expect(findRangeTargetVersion('1.0.0', ['1.0.5', '1.1.0', '2.0.0'])).toBe('1.1.0')
+      expect(findRangeTargetVersion('1.0.0', ['2.0.0', '1.1.0', '1.0.5'])).toBe('1.1.0')
     })
 
     it('should not return a lower version when already on latest within major', () => {
-      expect(findRangeTargetVersion('1.2.5', ['1.0.0', '1.2.3', '2.0.0'])).toBeNull()
+      expect(findRangeTargetVersion('1.2.5', ['2.0.0', '1.2.3', '1.0.0'])).toBeNull()
     })
 
     it('offers a newer same-tuple prerelease to a prerelease install', () => {
@@ -493,26 +604,20 @@ describe('version utils', () => {
   })
 
   describe('range target follows the specifier operator', () => {
-    // Every case runs against the pool both ascending and descending: the search must
-    // not depend on the order the candidates arrive in.
+    // The newest first, as every list is.
     const STABLE = [
-      '0.0.3',
-      '0.0.5',
-      '0.2.3',
-      '0.2.9',
-      '0.3.0',
-      '0.9.1',
-      '1.2.3',
-      '1.2.9',
-      '1.3.0',
-      '1.9.0',
       '2.0.0',
+      '1.9.0',
+      '1.3.0',
+      '1.2.9',
+      '1.2.3',
+      '0.9.1',
+      '0.3.0',
+      '0.2.9',
+      '0.2.3',
+      '0.0.5',
+      '0.0.3',
     ]
-    const orders = (versions: string[]) => [
-      [...versions].sort(semver.compare),
-      [...versions].sort(semver.rcompare),
-    ]
-
     it.each([
       // ^ with major >= 1: newest in the same major
       ['^1.2.3', '1.9.0'],
@@ -544,9 +649,7 @@ describe('version utils', () => {
       ['=0.0.3', null],
       ['>=0.0.3', null],
     ])('%s → %s', (specifier, expected) => {
-      for (const pool of orders(STABLE)) {
-        expect(findRangeTargetVersion(specifier, pool)).toBe(expected)
-      }
+      expect(findRangeTargetVersion(specifier, STABLE)).toBe(expected)
     })
 
     it('never takes a breaking version, except one of 0.0.x that ~ allows', () => {
@@ -577,23 +680,87 @@ describe('version utils', () => {
 
     it.each([
       // Candidate pools shaped like buildRangeCandidates output: stable + same-tuple prereleases.
-      ['^1.0.0-beta.2', ['1.0.0-beta.2', '1.0.0-rc.3', '1.0.0', '1.4.0', '2.0.0'], '1.4.0'],
-      ['^1.0.0-beta.2', ['1.0.0-beta.2', '1.0.0-rc.3', '0.19.5'], '1.0.0-rc.3'],
-      ['~1.0.0-beta.2', ['1.0.0-beta.2', '1.0.0-rc.3', '1.0.0', '1.4.0', '2.0.0'], '1.0.0'],
-      ['^0.2.0-beta.1', ['0.2.0-beta.1', '0.2.0-rc.1', '0.2.0', '0.2.5', '0.3.0'], '0.2.5'],
-      ['^0.0.3-beta.1', ['0.0.3-beta.1', '0.0.3-rc.1', '0.0.3', '0.0.4'], '0.0.3'],
-      ['1.0.0-beta.2', ['1.0.0-beta.2', '1.0.0-rc.3', '1.4.0', '2.0.0'], '1.4.0'],
-      ['>=1.0.0-beta.2', ['1.0.0-beta.2', '1.0.0-rc.3', '1.4.0', '2.0.0'], '1.4.0'],
+      ['^1.0.0-beta.2', ['2.0.0', '1.4.0', '1.0.0', '1.0.0-rc.3', '1.0.0-beta.2'], '1.4.0'],
+      ['^1.0.0-beta.2', ['1.0.0-rc.3', '1.0.0-beta.2', '0.19.5'], '1.0.0-rc.3'],
+      ['~1.0.0-beta.2', ['2.0.0', '1.4.0', '1.0.0', '1.0.0-rc.3', '1.0.0-beta.2'], '1.0.0'],
+      ['^0.2.0-beta.1', ['0.3.0', '0.2.5', '0.2.0', '0.2.0-rc.1', '0.2.0-beta.1'], '0.2.5'],
+      ['^0.0.3-beta.1', ['0.0.4', '0.0.3', '0.0.3-rc.1', '0.0.3-beta.1'], '0.0.3'],
+      ['1.0.0-beta.2', ['2.0.0', '1.4.0', '1.0.0-rc.3', '1.0.0-beta.2'], '1.4.0'],
+      ['>=1.0.0-beta.2', ['2.0.0', '1.4.0', '1.0.0-rc.3', '1.0.0-beta.2'], '1.4.0'],
     ])('%s over %j → %s (prerelease install)', (specifier, candidates, expected) => {
-      for (const pool of orders(candidates)) {
-        expect(findRangeTargetVersion(specifier, pool)).toBe(expected)
+      expect(findRangeTargetVersion(specifier, candidates)).toBe(expected)
+    })
+  })
+
+  describe('the range and patch targets of a sorted list', () => {
+    /** The way that looks at every entry, which needs no order. */
+    const byLookingAtAll = (specifier: string, versions: string[], ceiling: string) => {
+      const installed = parseCurrentVersion(specifier) as semver.SemVer
+      let best: string | null = null
+      for (const version of versions) {
+        if (!semver.valid(version)) continue
+        if (installed.prerelease.length === 0 && semver.prerelease(version)) continue
+        const isInReach = semver.gt(version, installed) && semver.lt(version, ceiling)
+        if (isInReach && (best === null || semver.gt(version, best))) best = version
       }
+      return best
+    }
+    /** The first version that the operator doesn't allow, without and with `holdBreaking`. */
+    const ceilingOf = (specifier: string, holdBreaking: boolean) => {
+      const { major, minor, patch } = parseCurrentVersion(specifier) as semver.SemVer
+      const breaking =
+        major > 0 ? `${major + 1}.0.0-0` : minor > 0 ? `0.${minor + 1}.0-0` : `0.0.${patch + 1}-0`
+      if (!specifier.startsWith('~')) return breaking
+      const nextMinor = `${major}.${minor + 1}.0-0`
+      return holdBreaking && semver.lt(breaking, nextMinor) ? breaking : nextMinor
+    }
+
+    it('are what looking at every entry finds, for thousands of lists and ranges', () => {
+      let seed = 20261229
+      const below = (limit: number) => {
+        seed = (seed * 48271) % 2147483647
+        return seed % limit
+      }
+      const oneOf = <T>(all: T[]) => all[below(all.length)]
+      const core = () => `${below(3)}.${below(4)}.${below(4)}`
+      const version = () =>
+        core() +
+        oneOf(['', '', '', '-0', '-alpha.1', '-beta.2', '-beta.10', '-rc.1']) +
+        oneOf(['', '', '+a', '+b'])
+      let found = 0
+      for (let run = 0; run < 4000; run++) {
+        const versions = Array.from({ length: below(25) }, version).sort(semver.rcompare)
+        // Some that semver can't read, anywhere.
+        while (below(4) === 0) versions.splice(below(versions.length + 1), 0, 'not-a-version')
+        const specifier =
+          oneOf(['', '^', '~', '>=', '=', 'v']) + core() + oneOf(['', '', '-beta.2'])
+        const holdBreaking = below(2) === 0
+        const ceiling = ceilingOf(specifier, holdBreaking)
+        const installed = parseCurrentVersion(specifier) as semver.SemVer
+        const nextMinor = `${installed.major}.${installed.minor + 1}.0-0`
+        const range = byLookingAtAll(specifier, versions, ceiling)
+        const patch = byLookingAtAll(
+          specifier,
+          versions,
+          semver.lt(ceiling, nextMinor) ? ceiling : nextMinor
+        )
+        const where = JSON.stringify({ run, specifier, holdBreaking, versions })
+        expect(findRangeTargetVersion(specifier, versions, holdBreaking), where).toBe(range)
+        expect(findHighestPatchVersion(specifier, versions, holdBreaking), where).toBe(patch)
+        if (range) found++
+      }
+      // Not a comparison of nothing with nothing.
+      expect(found).toBeGreaterThan(1000)
     })
 
-    it('returns the newest candidate regardless of input order', () => {
-      const ascending = ['1.1.0', '1.2.0', '1.2.1', '1.2.9']
-      expect(findRangeTargetVersion('^1.1.0', ascending)).toBe('1.2.9')
-      expect(findRangeTargetVersion('^1.1.0', [...ascending].reverse())).toBe('1.2.9')
+    it('are found without reading a long list, also below many newer versions', () => {
+      const thousands = Array.from({ length: 10_000 }, (_, i) => `${10_000 - i}.0.0`)
+      const reads = vi.spyOn(semver.SemVer.prototype, 'compare')
+      expect(findRangeTargetVersion('^5.0.0', [...thousands.slice(0, -5), '5.1.0', '5.0.0'])).toBe(
+        '5.1.0'
+      )
+      expect(reads.mock.calls.length).toBeLessThan(100)
+      reads.mockRestore()
     })
   })
 
@@ -641,20 +808,16 @@ describe('version utils', () => {
     })
 
     it('returns the highest patch in the same major.minor line', () => {
-      expect(findHighestPatchVersion('1.0.0', ['1.0.1', '1.0.2', '1.0.3', '2.0.0'])).toBe('1.0.3')
-    })
-
-    it('is order-independent when versions arrive descending', () => {
-      expect(findHighestPatchVersion('1.0.0', ['1.0.3', '1.0.1', '1.0.2'])).toBe('1.0.3')
+      expect(findHighestPatchVersion('1.0.0', ['2.0.0', '1.0.3', '1.0.2', '1.0.1'])).toBe('1.0.3')
     })
 
     it('never crosses a minor or major boundary', () => {
       // Only minor/major updates exist — a patch policy must not take them.
-      expect(findHighestPatchVersion('1.0.2', ['1.0.0', '1.1.0', '1.2.5', '2.0.0'])).toBeNull()
+      expect(findHighestPatchVersion('1.0.2', ['2.0.0', '1.2.5', '1.1.0', '1.0.0'])).toBeNull()
     })
 
     it('handles range prefixes on the installed version', () => {
-      expect(findHighestPatchVersion('^1.0.0', ['1.0.1', '1.1.0'])).toBe('1.0.1')
+      expect(findHighestPatchVersion('^1.0.0', ['1.1.0', '1.0.1'])).toBe('1.0.1')
     })
 
     it('returns null for an uncoercible installed version', () => {
@@ -685,7 +848,7 @@ describe('version utils', () => {
 
     it('never offers a prerelease to a stable install', () => {
       expect(findHighestPatchVersion('1.0.0', ['1.0.1-rc.1', '1.0.0'])).toBeNull()
-      expect(findHighestPatchVersion('1.0.0', ['1.0.1-rc.1', '1.0.1'])).toBe('1.0.1')
+      expect(findHighestPatchVersion('1.0.0', ['1.0.1', '1.0.1-rc.1'])).toBe('1.0.1')
     })
   })
 })
@@ -721,10 +884,6 @@ describe('invalid version tolerance', () => {
     const result = parseVersions('{}')
     expect(result.latestVersion).toBe('unknown')
     expect(result.allVersions).toEqual([])
-  })
-
-  it('findRangeTargetVersion keeps the highest patch when candidates arrive out of order', () => {
-    expect(findRangeTargetVersion('1.0.0', ['1.0.5', '1.0.3'])).toBe('1.0.5')
   })
 
   it('applyVersionPrefix leaves an unprefixed specifier bare', () => {

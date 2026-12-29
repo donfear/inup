@@ -20,8 +20,15 @@ pub struct ParsedVersions {
   pub latest_version: String,
   pub all_versions: Vec<String>,
   pub prerelease_versions: Vec<String>,
-  pub deprecated: Option<String>,
-  pub engines_node: Option<String>,
+  pub latest_tag: Option<String>,
+  pub deprecations: Option<Vec<VersionNote>>,
+  pub engines: Option<Vec<VersionNote>>,
+}
+
+#[napi(object)]
+pub struct VersionNote {
+  pub text: String,
+  pub runs: Vec<Vec<u32>>,
 }
 
 impl From<inup_core::Parsed> for ParsedVersions {
@@ -30,10 +37,19 @@ impl From<inup_core::Parsed> for ParsedVersions {
       latest_version: p.latest_version,
       all_versions: p.all_versions,
       prerelease_versions: p.prerelease_versions,
-      deprecated: p.deprecated,
-      engines_node: p.engines_node,
+      latest_tag: p.latest_tag,
+      deprecations: p.deprecations.map(version_notes),
+      engines: p.engines.map(version_notes),
     }
   }
+}
+
+fn version_notes(notes: Vec<inup_core::Note>) -> Vec<VersionNote> {
+  let into_js = |inup_core::Note { text, runs }| VersionNote {
+    text,
+    runs: runs.into_iter().map(Vec::from).collect(),
+  };
+  notes.into_iter().map(into_js).collect()
 }
 
 /// Contract version; the loader only uses an addon reporting what it expects.

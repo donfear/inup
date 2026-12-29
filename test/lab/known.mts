@@ -35,11 +35,37 @@ export const KNOWN: Known[] = [
   known('silent-skip', 'says "up to date" and nothing of a catalog that is missing', {
     ...root('catalog:'),
   }),
-  known('wrong-version', '--target latest takes a beta to the release candidate of another major', {
-    ...{ ...root('^1.0.0-beta.1'), target: 'latest' },
-    ...versions('1.0.0-beta.1', '2.0.0', '3.0.0-rc.1'),
+  known('not-upgraded', 'a patch for one version holds back the upgrade of another', {
+    ...{ manager: 'pnpm', patches: ['pkg@1.1.0'] },
+    manifests: [
+      { dir: '', declares: uses('^2.0.0') },
+      { dir: 'packages/one', declares: uses('^1.1.0') },
+    ],
+    ...versions('1.0.0', '1.1.0', '2.0.0', '2.1.0'),
+  }),
+  known('not-upgraded', 'patches count where pnpm 11 and newer no longer read them', {
+    ...{ ...root('1.0.0'), manager: 'pnpm', packageManager: 'pnpm@12.21.0' },
+    ...{ patches: ['pkg@1.0.0'], patchesInManifest: true },
+  }),
+  known('wrong-version', 'the day that pnpm and Yarn wait by themselves is not counted', {
+    ...{ manager: 'yarn', packageManager: 'yarn@4.19.0' },
+    packages: { pkg: { '1.0.0': 400, '1.1.0': 400, '1.2.0': 0 } },
+  }),
+  known('should-have-stayed', 'the day that pnpm and Yarn wait by themselves is not counted', {
+    ...{ manager: 'yarn', packageManager: 'yarn@4.19.0' },
+    packages: { pkg: { '1.0.0': 400, '1.1.0': 0 } },
   }),
 ]
 
+// A file on one line has all of its versions there, so whatever is wrong with one of them looks alike.
+const onOneLine = ['wrong-version', 'not-upgraded', 'should-have-stayed']
+
 export const knownFailure = (check: string, traits: string[]): Known | undefined =>
-  KNOWN.find((one) => one.check === check && one.traits.every((trait) => traits.includes(trait)))
+  KNOWN.find(
+    (one) =>
+      (one.check === check ||
+        (traits.includes('one-line') &&
+          onOneLine.includes(check) &&
+          onOneLine.includes(one.check))) &&
+      one.traits.every((trait) => traits.includes(trait))
+  )

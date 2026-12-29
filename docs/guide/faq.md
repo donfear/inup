@@ -64,6 +64,10 @@ pnpm 7 and older were not tried. To have your own package in every case, do one 
 - Write `"ui": "workspace:^"`, which pnpm never takes from the registry.
 - Turn on `preferWorkspacePackages`: `prefer-workspace-packages=true` in `.npmrc` for pnpm 8 and 9, `preferWorkspacePackages: true` in `pnpm-workspace.yaml` for pnpm 10 and newer.
 
+## Why isn't the newest version offered?
+
+It is above the registry's `latest` tag, deprecated, a prerelease, or still inside your [release-age cooldown](configuration.md#minimumreleaseage). The reports and the package's details in the picker (`i`) say which. `npm view <name> dist-tags` shows where the tag is. See [which versions are offered](ci.md#which-versions-are-offered).
+
 ## How does inup know which package manager to use?
 
 In this order, starting in the project's folder and going up to the root of the repository:
@@ -83,17 +87,20 @@ Yes. inup asks the registry that your package manager would ask, for each scope 
 | Package manager | Files, the first one that names a registry counts | Variables |
 | --- | --- | --- |
 | npm | `.npmrc` | `npm_config_registry` |
-| pnpm | `registries` and `registry` in `pnpm-workspace.yaml`, then `.npmrc` | `npm_config_registry` |
+| pnpm 11 and newer | `registries` and `registry` in `pnpm-workspace.yaml`, then those in pnpm's global `config.yaml`, then `.npmrc`, pnpm's `auth.ini`, your own `.npmrc`, and `_auth` in `config.yaml` | `pnpm_config_registry`, `pnpm_config__auth`, `npm_config_registry` |
+| pnpm 10 and older | `registries` in `pnpm-workspace.yaml`, then `.npmrc`, then pnpm's global `rc` | `npm_config_registry` |
 | Yarn 2 and newer | `.yarnrc.yml` in the project, in all folders above it and in your home directory | `YARN_NPM_REGISTRY_SERVER` |
 | Yarn 1 | `.npmrc`, then `.yarnrc` | `npm_config_registry`, `YARN_REGISTRY` |
 | Bun 1.4 and newer | `bunfig.toml`, then `.bunfig.toml`, then `.npmrc` | `BUN_CONFIG_REGISTRY`, `npm_config_registry` |
 | Bun before 1.4 | `.npmrc`, then `bunfig.toml` and `.bunfig.toml` | the same |
 
+pnpm's global files are in `$XDG_CONFIG_HOME/pnpm` if that is set, else in `~/Library/Preferences/pnpm` on macOS, `%LOCALAPPDATA%\pnpm\config` on Windows and `~/.config/pnpm` elsewhere. pnpm 12.23 and newer look in `PNPM_CONFIG_HOME` instead, if that is set. With pnpm 11 and newer, `npmrcAuthFile` in `config.yaml`, `pnpm_config_npmrc_auth_file` or `pnpm_config_userconfig` can name another file to read in place of your own `.npmrc`, and inup reads that one. Not every version of pnpm 11 knows all of these places. inup goes by what your version reads.
+
 A registry for the scope of a package beats a default one, also when that is in a file that comes first. There is one exception: with `registries` in `pnpm-workspace.yaml`, pnpm 10 forgets all registries in `.npmrc` files. A variable beats the default registry of the files.
 
 With Bun, your own `.bunfig.toml` and `.npmrc` are the ones in `$XDG_CONFIG_HOME` if that is set. Bun 1.4 and newer go back to the `.npmrc` in your home directory if there is none, and 1.4.4 and newer first look for the one that `npm_config_userconfig` names.
 
-inup also uses three things that the package manager ignores: every `.npmrc` with Yarn 2 and newer, `npm_config_registry` with pnpm 11 and newer, and with Bun the global `npmrc` and an `.npmrc` in your home directory that it passes over. They count only where nothing else names a registry for the package, because its name would go to the public one otherwise.
+inup also uses three things that the package manager ignores: every `.npmrc` with Yarn 2 and newer, `npm_config_registry` with pnpm 11 and newer, and with Bun the global `npmrc` and an `.npmrc` in your home directory that it passes over. They count only where nothing else names a registry for the package, because its name would go to the public one otherwise. The same goes for pnpm's global files and `pnpm_config_` variables when `packageManager` doesn't say which pnpm you use: a mirror that you set there is asked, whichever version you have.
 
 Variables in the files are filled in where the package manager does that: `${NAME}` in `.npmrc` and `.yarnrc.yml`, `"$NAME"` in `bunfig.toml`.
 
@@ -121,12 +128,13 @@ A package is looked up, and checked for security advisories, only on the registr
 
 If nothing names a registry for a package, it is looked up on registry.npmjs.org. So the name of a private package can still get there in these cases:
 
-- **Its registry is set somewhere else**: in pnpm's own global files (`config.yaml`, `auth.ini` and `rc` in pnpm's config folder), a `pnpm_config_…` variable, a `.env` file, or in the file of another package manager than the one the project uses. inup doesn't read registries from those. Add a line `@acme:registry=https://…` to the `.npmrc` of the project or your own.
+- **Its registry is set somewhere else**: in a `.env` file, or in the file of another package manager than the one the project uses, such as pnpm's global files for an npm project. inup doesn't read registries from those. Add a line `@acme:registry=https://…` to the `.npmrc` of the project or your own.
+- **Its registry is set in a place that your version of pnpm doesn't read**, such as `config.yaml` with pnpm 10. pnpm would ask the public registry, and so does inup.
 - **Its registry is set in a file that the project's `.npmrc` names with `globalconfig=`.** inup follows that for npm, but not for pnpm 9, which does it, too. Put the line into your own `.npmrc`.
 - **Its registry is set in the config of a separate project below the folder where you start inup.** Only the config of the folder you start in counts. Start inup in that project, or name it with `--dir`.
 - **It is a package of your workspace that your package manager fetches from the registry**, for a version your package doesn't have, or because pnpm isn't told to link and the package doesn't have `"private": true`. inup looks it up like any other, because your package manager does. See [dependencies between the packages of a workspace](#what-about-dependencies-between-the-packages-of-my-workspace).
 - **A variable names the public registry.** `npm_config_registry` counts more than a `registry=` in any `.npmrc`, as in npm, except with pnpm 11 and newer. A registry for the scope still beats it.
-- **Your registry redirects to the public one.** A redirect is followed, and the request repeats the names.
+- **Your registry redirects elsewhere**, to the public registry for example. inup follows a redirect, as npm, pnpm, Yarn and Bun do, and the request repeats the names there. A token doesn't go along, unless the address has the same scheme, host and port, or only changes from http to https on the same host.
 
 If a registry refuses access (401 or 403), inup prints one warning naming that registry and how many packages it refused, so an expired or missing token doesn't look like packages that don't exist. The warning goes to stderr, so `--json` output stays clean, and it never includes the token.
 

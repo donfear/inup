@@ -3,8 +3,9 @@
 //   node test/e2e/registries.mjs [part of a row's name]
 //
 // The configs are the rows of test/fixtures/private-registry-rows.ts that name the version of a
-// package manager. Where a row says what gets installed, that is compared instead. Their registries are folders of a server on this machine, and all other requests
-// end at a proxy that refuses them. TOOLS=<folder> takes the package managers from there.
+// package manager. Where a row says what gets installed, that is compared instead. Their
+// registries are folders of a server on this machine, and all other requests end at a proxy that
+// refuses them. TOOLS=<folder> takes the package managers from there.
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -20,11 +21,17 @@ const AT_ONCE = 4
 const rows = Object.entries(ROWS).flatMap(([group, all]) =>
   all.flatMap((row) => {
     const manifest = row.files['work/package.json'] ?? row.files['app/package.json']
-    const [name, version] = manifest?.packageManager?.split('@') ?? []
-    const title = `${name}@${version}: ${group}: ${row.name}`
-    // Where a row expects a warning, inup is stricter than some of them.
-    const counts = version && (row.toolStops || (!row.warns && !row.unlikeTheTool))
-    return counts && title.includes(process.argv[2] ?? '') ? [{ ...row, title, name, version }] : []
+    const named = manifest?.packageManager?.split('@')
+    // A row without one says which versions of pnpm may be the installed one.
+    const tried = named ? [named] : (row.installed ?? []).map((version) => ['pnpm', version])
+    return tried.flatMap(([name, version]) => {
+      const title = `${name}@${version}: ${group}: ${row.name}`
+      // Where a row expects a warning, inup is stricter than some of them.
+      const counts = row.toolStops || (!row.warns && !row.unlikeTheTool)
+      return counts && title.includes(process.argv[2] ?? '')
+        ? [{ ...row, title, name, version }]
+        : []
+    })
   })
 )
 
@@ -85,7 +92,7 @@ function packument(name, published, address) {
 }
 
 /**
- * Runs the package manager of a row, and has whom it asked for what, what it installed where the
+ * Runs the package manager of a row, and has where it asked for what, what it installed where the
  * row is about that, and what it printed.
  */
 async function ask(row) {
@@ -95,13 +102,15 @@ async function ask(row) {
   }
   let published = row.installs?.length === 1 ? ['1.0.0', '1.9.0'] : ['1.0.0']
   const server = createServer((request, response) => {
-    const [, host, , path] = /^\/([^/]+)\/(npm\/)?([^?]*)/.exec(decodeURIComponent(request.url))
-    const [, name = path, version] = /^(.+)\/-\/x-(.+)\.tgz$/.exec(path) ?? []
+    const [, host, rest] = /^\/([^/]+)\/([^?]*)/.exec(decodeURIComponent(request.url))
+    const [, asksFor = rest, version] = /^(.*)\/-\/x-([^/]+)\.tgz$/.exec(rest) ?? []
+    // The package is at the end. What stands before it is the path of the registry.
+    const [, path, name] = /^(.*?)((?:@[^/]+\/)?[^/]*)$/.exec(asksFor)
     if (version) return response.end(tarball(name, version))
     response.setHeader('content-type', 'application/json')
     // They look for a newer version of themselves as well.
-    if (BOTH.includes(name)) note(host, name)
-    const address = `http://${request.headers.host}/${host}/${name}`
+    if (BOTH.includes(name)) note(`${host}/${path}`, name)
+    const address = `http://${request.headers.host}/${host}/${path}${name}`
     response.end(JSON.stringify(packument(name, published, address)))
   })
   const proxy = createServer((_request, response) => response.writeHead(502).end())
@@ -205,9 +214,11 @@ function secretOf(folder, row) {
 /** What a row expects, in the words of `ask`. */
 const expectedOf = ({ asked }) =>
   Object.fromEntries(
-    Object.entries(asked).map(([registry, names]) =>
-      registry === PUBLIC ? ['PUBLIC', ['?']] : [new URL(registry).host, names]
-    )
+    Object.entries(asked).map(([registry, names]) => {
+      if (registry === PUBLIC) return ['PUBLIC', ['?']]
+      const { host, pathname } = new URL(registry)
+      return [`${host}${pathname}`, names]
+    })
   )
 const sorted = (asked) => JSON.stringify(Object.entries(asked).sort())
 

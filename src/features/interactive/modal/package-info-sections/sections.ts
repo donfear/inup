@@ -2,6 +2,7 @@ import path from 'node:path'
 import chalk from 'chalk'
 import { formatAge } from '../../../../shared/duration'
 import { checkNodeEngineCompatibility } from '../../../../shared/engines'
+import { describeNotOffered } from '../../../../shared/offers'
 import { getVisualLength, truncatePlainText, wrapPlainText } from '../../../../shared/terminal'
 import type { PackageSelectionState } from '../../../../shared/types'
 import {
@@ -194,6 +195,12 @@ export function buildPackageInfoSections(
       `Cooldown: ${hold.version} published ${formatAge(hold.ageMinutes)} ago — withheld by minimumReleaseAge${clears}${others}`,
       warningContentWidth
     )) {
+      warningRows.push(getThemeColor('warning')(line))
+    }
+  }
+  for (const one of state.notOffered ?? []) {
+    const why = [describeNotOffered(one), one.deprecated].filter(Boolean).join(': ')
+    for (const line of wrapPlainText(`Not offered: ${one.version}, ${why}`, warningContentWidth)) {
       warningRows.push(getThemeColor('warning')(line))
     }
   }

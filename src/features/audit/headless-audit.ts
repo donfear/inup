@@ -1,23 +1,78 @@
 import type { PackageInfo } from '../../shared/types'
-import { findHeldFixes } from './held-fix'
+import { checkable, findHeldFixes, openNow, versionsOf } from './held-fix'
 import type { KnownAdvisories } from './known-advisories'
 import { worstFirst } from './severity'
 import type { HeadlessVulnerability, VersionAdvisory } from './types'
-import { isUpgrade, upgradeClears } from './upgrade-clears'
+import { isAffected, isUpgrade, upgradeClears } from './upgrade-clears'
 import type { VulnerabilityInfo } from './vulnerability-checker'
 
 type Installed = ReadonlyMap<PackageInfo, string | undefined>
 
 /** Every version of a package that the report says something about, the declared one aside. */
 export function versionsInQuestion(pkg: PackageInfo, installed: string | undefined): string[] {
-  const held = [...(pkg.heldUpgrades ?? []), ...(pkg.heldMajors ?? [])].map((one) => one.version)
-  const versions = [installed, pkg.applied, pkg.rangeVersion, pkg.latestVersion, ...held]
-  return versions.filter((version) => version !== undefined)
+  const others = [
+    ...(pkg.heldUpgrades ?? []),
+    ...(pkg.heldMajors ?? []),
+    ...checkable(pkg.notOffered),
+    // So that there is always an answer about a newer version, if there is one.
+    ...(pkg.newerVersions?.() ?? []).slice(-1),
+  ]
+  const { applied, rangeVersion, latestVersion } = pkg
+  return [installed, applied, rangeVersion, latestVersion, ...versionsOf(others)].filter(
+    (version) => version !== undefined
+  )
 }
 
 /**
- * The known vulnerabilities of each package, and which upgrade fixes them: the ones on offer, and
- * those the release-age cooldown holds back, so that a fix that only has to wait is never missed.
+ * What to ask next: about every other newer version of the packages that nothing on offer fixes, so
+ * that a fix is found wherever it is, and "nothing fixes it" is true.
+ */
+export function remainingQuestions(
+  packages: PackageInfo[],
+  known: KnownAdvisories,
+  installed: Installed
+): { name: string; versions: string[] }[] {
+  const vulnerable = [...summarizeVulnerabilities(packages, known, installed).keys()]
+  return vulnerable.flatMap((pkg) => {
+    const current = installed.get(pkg)
+    // Without an answer to the first question there is none to a second one.
+    const isAnswered = versionsInQuestion(pkg, current).every((one) => known.of(pkg.name, one))
+    if (!isAnswered) return []
+    const versions = possibleFixes(pkg, openAdvisories(pkg, known, current), known, current)
+    return versions.length > 0 ? [{ name: pkg.name, versions }] : []
+  })
+}
+
+/**
+ * The newer versions that may fix what nothing on offer does: without those that are known to have
+ * every open hole.
+ */
+function possibleFixes(
+  pkg: PackageInfo,
+  counted: VulnerabilityInfo[],
+  known: KnownAdvisories,
+  installed: string | undefined
+): string[] {
+  const declared = pkg.applied ?? pkg.currentVersion
+  const { heldUpgrades = [], heldMajors = [] } = pkg
+  const offers = [
+    pkg.rangeVersion,
+    pkg.latestVersion,
+    ...versionsOf([...heldUpgrades, ...heldMajors]),
+  ]
+  const isNewer = (version: string) => isUpgrade(declared, version, installed)
+  if (offers.some((one) => isNewer(one) && known.of(pkg.name, one)?.length === 0)) return []
+  const open = [...openNow(pkg, counted, known, installed)]
+  return versionsOf(pkg.newerVersions?.() ?? []).filter(
+    (version) =>
+      isNewer(version) &&
+      open.some((advisory) => !isAffected(version, advisory.vulnerable_versions))
+  )
+}
+
+/**
+ * The known vulnerabilities of each package, and which upgrade fixes them: the ones on offer, those
+ * the release-age cooldown holds back, and those that are not offered, so that no fix is missed.
  *
  * Each package is matched on its own declared version, so lodash@^3 and lodash@^4 in two
  * workspaces never share advisories. Where the installed version is known it counts as well: it is
@@ -35,15 +90,22 @@ export function summarizeVulnerabilities(
     // One of the repo's own packages: what the registry has under that name is another one.
     if (pkg.unpublished) continue
     const current = installed.get(pkg)
-    const open = new Set(
-      [pkg.currentVersion, pkg.applied, current].flatMap(
-        (version) => (version && known.of(pkg.name, version)) || []
-      )
-    )
-    if (open.size === 0) continue
-    result.set(pkg, summarize(pkg, [...open].sort(worstFirst), known, current))
+    const open = openAdvisories(pkg, known, current)
+    if (open.length > 0) result.set(pkg, summarize(pkg, open, known, current))
   }
   return result
+}
+
+/** The advisories of every version that may be in use, the worst first. */
+function openAdvisories(
+  pkg: PackageInfo,
+  known: KnownAdvisories,
+  installed: string | undefined
+): VulnerabilityInfo[] {
+  const open = [pkg.currentVersion, pkg.applied, installed].flatMap(
+    (version) => (version && known.of(pkg.name, version)) || []
+  )
+  return [...new Set(open)].sort(worstFirst)
 }
 
 function summarize(
@@ -60,7 +122,10 @@ function summarize(
   const clears = (target: string, { vulnerable_versions: affected }: VulnerabilityInfo) =>
     left(target) !== undefined && upgradeClears(currentVersion, target, affected, installed)
 
-  const targets = versionsInQuestion(pkg, undefined)
+  const targets = [
+    ...versionsInQuestion(pkg, undefined),
+    ...possibleFixes(pkg, open, known, installed),
+  ]
   return {
     count: open.length,
     highestSeverity: open[0].severity,
