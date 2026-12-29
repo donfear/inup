@@ -1,3 +1,4 @@
+import { comparePackageNames } from '../../shared/package-names'
 import type {
   ControlTick,
   PackageTiming,
@@ -66,7 +67,8 @@ class PerformanceTracker {
       counts: { ...this.counts },
       controlTicks: [...this.controlTicks],
       packageTimings: [...this.packageTimings],
-      failedPackages: [...this.failedPackages],
+      // They failed in the order the registry answered.
+      failedPackages: [...this.failedPackages].sort(comparePackageNames),
       packageManager: this.packageManager,
     }
   }
