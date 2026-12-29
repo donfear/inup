@@ -49,20 +49,20 @@ A package can depend on its own name, such as `apps/storybook` that declares `st
 
 ### pnpm and a newer version on the registry
 
-That inup leaves the range alone doesn't mean that pnpm keeps your package. With `preferWorkspacePackages` off, pnpm can take a newer version in the range from the registry, also in the install that `--apply` runs, and also if you change package.json by hand. This is what each version did with `"ui": "^1.0.0"`, linked to a `ui` 1.0.0 of the workspace, once the registry had a 1.9.0:
+That inup leaves the range alone doesn't mean that pnpm keeps your package. With `preferWorkspacePackages` off, pnpm can take a newer version in the range from the registry, also in the install that `--apply` runs, and also if you change package.json by hand. This is what each version did with `"ui": "^1.0.0"`, linked to a `ui` 1.0.0 of the workspace, once the registry had a 1.9.0. The `update` commands were run in the root of the workspace:
 
-| pnpm | No lockfile | `install`, nothing changed | `install` after another dependency was raised | `update` |
-| --- | --- | --- | --- | --- |
-| 8.15.9 | registry's 1.9.0 | your package | registry's 1.9.0 | registry's 1.9.0 |
-| 9.15.9 | registry's 1.9.0 | your package | registry's 1.9.0 | your package |
-| 10.34.10 | registry's 1.9.0 | your package | registry's 1.9.0 | your package |
-| 11.29.1 | registry's 1.9.0 | your package | your package | your package |
-| 12.31.0 | registry's 1.9.0 | your package | your package | your package |
+| pnpm | No lockfile | `install`, nothing changed | `install` after another dependency was raised | `update` | `update -r` | `update -r ui` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 8.15.9 | registry's | your package | registry's | registry's | registry's, `^1.9.0` written | registry's, `^1.9.0` written |
+| 9.15.9 | registry's | your package | registry's | registry's, at the next install | registry's, `^1.9.0` written | registry's, `^1.9.0` written |
+| 10.34.10 | registry's | your package | registry's | registry's, at the next install | registry's, `^1.9.0` written | registry's, `^1.9.0` written |
+| 11.29.1 | registry's | your package | your package | your package | your package, `workspace:^` written | your package, `workspace:^` written |
+| 12.31.0 | registry's | your package | your package | your package | your package | registry's, `^1.9.0` written |
 
-pnpm 7 and older were not tried. To have your own package in every case, do one of these:
+"Registry's" is the registry's 1.9.0 in place of your package. pnpm 7 and older were not tried. In all of these cases, your package stayed with either of the following:
 
 - Write `"ui": "workspace:^"`, which pnpm never takes from the registry.
-- Turn on `preferWorkspacePackages`: `prefer-workspace-packages=true` in `.npmrc` for pnpm 8 and 9, `preferWorkspacePackages: true` in `pnpm-workspace.yaml` for pnpm 10 and newer.
+- Turn on `preferWorkspacePackages`: `prefer-workspace-packages=true` in `.npmrc` for pnpm 8 and 9, `preferWorkspacePackages: true` in `pnpm-workspace.yaml` for pnpm 10 and newer. With it, `pnpm update -r` and `update -r ui` in pnpm 8 to 11 rewrite the range to `workspace:^`.
 
 ## Why isn't the newest version offered?
 
