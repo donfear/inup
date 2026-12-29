@@ -379,7 +379,7 @@ describe('native decoder', () => {
   }
 
   it('passes the cache target through and maps Rust None (null) to undefined', async () => {
-    const engines = [{ text: '>=20', versions: ['2.0.0'] }]
+    const engines = [{ text: '>=20', runs: [[0, 1]] }]
     const decode = vi.fn(async () => ({ ...parsed, latestTag: null, deprecations: null, engines }))
     const decoder = decoderWith(decode)
 
@@ -400,7 +400,7 @@ describe('native decoder', () => {
   })
 
   it('keeps the latest tag and the notes that are there', async () => {
-    const deprecations = [{ text: 'use 3.x', versions: ['2.0.0'] }]
+    const deprecations = [{ text: 'use 3.x', runs: [[0, 1]] }]
     const decoder = decoderWith(async () => ({
       ...parsed,
       latestTag: '1.0.0',

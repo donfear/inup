@@ -110,8 +110,8 @@ describe('report-schema.json', () => {
         const special: Json = {
           // Every version is deprecated, so the newest is on offer all the same.
           fine: versions({
-            deprecations: [{ text: 'use better', versions: ['2.0.0', '1.5.0', '1.0.0'] }],
-            engines: [{ text: '>=99', versions: ['2.0.0'] }],
+            deprecations: [{ text: 'use better', runs: [[0, 3]] }],
+            engines: [{ text: '>=99', runs: [[0, 1]] }],
           }),
           young: versions({
             latestVersion: '1.6.0',
@@ -133,7 +133,7 @@ describe('report-schema.json', () => {
           tagged: versions({
             latestTag: '1.5.0',
             publishTimes: { '2.0.0': fresh, '1.5.0': old, '1.0.0': old },
-            deprecations: [{ text: 'broken build', versions: ['1.5.0'] }],
+            deprecations: [{ text: 'broken build', runs: [[1, 2]] }],
           }),
           missing: { latestVersion: 'unknown', allVersions: [] },
         }

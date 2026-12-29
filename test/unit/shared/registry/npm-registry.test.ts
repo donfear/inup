@@ -172,8 +172,8 @@ describe('npm-registry', () => {
     const result = await fetchPackageVersions(['demo-pkg'])
 
     expect(result.get('demo-pkg')).toMatchObject({
-      deprecations: [{ text: 'use other-pkg', versions: ['1.0.0'] }],
-      engines: [{ text: '>=99', versions: ['1.0.0'] }],
+      deprecations: [{ text: 'use other-pkg', runs: [[0, 1]] }],
+      engines: [{ text: '>=99', runs: [[0, 1]] }],
     })
   })
 
@@ -1380,8 +1380,8 @@ describe('npm-registry', () => {
           outcome({
             dataJson: JSON.stringify({
               ...data,
-              deprecations: [{ text: 'gone\x1b]52;c;ZXZpbA==\x07\x9b', versions: ['2.0.0'] }],
-              engines: [{ text: '>=99\x1b[2J', versions: ['2.0.0'] }],
+              deprecations: [{ text: 'gone\x1b]52;c;ZXZpbA==\x07\x9b', runs: [[0, 1]] }],
+              engines: [{ text: '>=99\x1b[2J', runs: [[0, 1]] }],
             }),
           })
         )

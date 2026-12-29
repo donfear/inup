@@ -124,9 +124,9 @@ describe('prereleasesFor()', () => {
       '1.0.0-canary-0363bc2b-20261115',
       '1.0.0-beta.1',
     ]
-    expect(
-      prereleasesFor(installed, ['2.0.0-beta.1', '1.0.1-canary.1', ...older, 'not a version'])
-    ).toEqual({ own: older, elsewhere: [] })
+    const others = ['2.0.0-beta.1', '1.0.1-canary.1', ...older, '0.9.0-beta.1', '0.1.0-0']
+    expect(prereleasesFor(installed, others)).toEqual({ own: older, elsewhere: [] })
+    expect(prereleasesFor(installed, [])).toEqual({ own: [], elsewhere: [] })
   })
 
   it('has twice as much to do for twice as many versions', () => {
@@ -145,7 +145,14 @@ describe('prereleasesFor()', () => {
     expect(looks(400) / looks(200)).toBeLessThan(2.5)
   })
 
-  it('takes a channel for what it is called, whatever that is', () => {
-    expect(newer('constructor.1', 'constructor.2', 'z.1')).toEqual(['constructor.2'])
-  })
+  it.each(['constructor', 'toString', 'hasOwnProperty', '--proto--'])(
+    'takes a channel for what it is called, also %s',
+    (word) => {
+      expect(prereleases(`${word}.1`, [`${word}.2`, 'zz.1'])).toEqual({
+        newer: [`${word}.2`],
+        elsewhere: ['zz.1'],
+      })
+      expect(newer(word, 'zz')).toEqual([])
+    }
+  )
 })

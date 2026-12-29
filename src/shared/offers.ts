@@ -4,8 +4,10 @@ import type { NotOffered, PackageInfo } from './types/domain'
 import {
   findRangeTargetVersion,
   highestOverallVersion,
+  notedVersions,
   type OfferedVersions,
   type ParsedVersions,
+  placeOf,
 } from './versions'
 
 export interface Offers {
@@ -43,39 +45,35 @@ export function selectOffers(
   const { own: prereleases, elsewhere } = isPrerelease
     ? prereleasesFor(installed, published)
     : { own: [], elsewhere: [] }
-  const leftOut = new Set<string>()
+  const newerOf = (versions: string[]) =>
+    versions.slice(
+      0,
+      placeOf(versions, (version) => version.compare(installed) <= 0)
+    )
   // The newest first: these prereleases are all older than any newer stable version.
-  const newer: string[] = []
-  for (const versions of [parsed.allVersions, prereleases]) {
-    for (const version of versions) {
-      const order = semver.parse(version)?.compare(installed)
-      // `010.0.0` is a version to nobody.
-      if (order === undefined) leftOut.add(version)
-      else if (order > 0) newer.push(version)
-      // A list can have thousands, and the newest are first.
-      else break
-    }
-  }
+  const newer = [...newerOf(parsed.allVersions), ...newerOf(prereleases)]
 
   const { latestTag } = parsed
   const tag = latestTag !== undefined && semver.lte(installed, latestTag) ? latestTag : undefined
-  const end = tag === undefined ? 0 : newer.findIndex((version) => semver.lte(version, tag))
-  const above = newer.slice(0, end === -1 ? undefined : end)
-  const within = newer.slice(above.length)
+  const end = tag === undefined ? 0 : placeOf(newer, (version) => version.compare(tag) <= 0)
+  const [above, within] = [newer.slice(0, end), newer.slice(end)]
 
-  const messages = new Map(
-    parsed.deprecations?.flatMap(({ text, versions }) => versions.map((one) => [one, text]))
-  )
+  const messages = deprecationsOf(parsed)
   const isFine = (version: string) => !messages.has(version)
-  const isPublished = [...parsed.allVersions, ...published].includes(installed.version)
-  const firstFine =
-    isPublished && isFine(installed.version) ? installed.version : within.filter(isFine).at(-1)
-  const deprecated = within.filter(
-    (version) => !isFine(version) && firstFine !== undefined && semver.gt(version, firstFine)
-  )
+  let deprecated: string[] = []
+  let isAllDeprecated = false
+  if (messages.size > 0) {
+    // Those that come after one that isn't deprecated, from the version in use on.
+    const isInUseFine =
+      isFine(installed.version) && notedVersions(parsed).includes(installed.version)
+    const firstFine = isInUseFine ? within.length : within.map(isFine).lastIndexOf(true)
+    isAllDeprecated = firstFine < 0
+    deprecated = within.slice(0, Math.max(firstFine, 0)).filter((version) => !isFine(version))
+  }
 
-  for (const version of [...above, ...deprecated]) leftOut.add(version)
-  const rest = (versions: string[]) => versions.filter((version) => !leftOut.has(version))
+  const leftOut = new Set([...above, ...deprecated])
+  const rest = (versions: string[]) =>
+    leftOut.size > 0 ? versions.filter((version) => !leftOut.has(version)) : versions
   const [allVersions, prereleaseVersions] = [rest(parsed.allVersions), rest(prereleases)]
 
   const notOffered: NotOffered[] = []
@@ -99,7 +97,7 @@ export function selectOffers(
   ) {
     const message = messages.get(tagged)
     const isStableNewer = allVersions.length > 0 && semver.gt(allVersions[0], installed)
-    if (isPrerelease && !isStableNewer && (!message || firstFine === undefined)) {
+    if (isPrerelease && !isStableNewer && (!message || isAllDeprecated)) {
       taggedPrerelease = tagged
     } else {
       notOffered.push({
@@ -139,12 +137,26 @@ export function selectOffers(
     })
   }
 
+  const { deprecations: _, engines: __, ...others } = parsed
   return {
-    data: { ...parsed, latestVersion, allVersions, prereleaseVersions, taggedPrerelease },
+    data: { ...others, latestVersion, allVersions, prereleaseVersions, taggedPrerelease },
     deprecated,
     notOffered,
     newerVersions,
   }
+}
+
+/** The message of every deprecated version. Most packages have none. */
+function deprecationsOf(parsed: ParsedVersions): Map<string, string> {
+  if (!parsed.deprecations) return new Map()
+  const all = notedVersions(parsed)
+  return new Map(
+    parsed.deprecations.flatMap(({ text, runs }) =>
+      runs.flatMap(([from, to]) =>
+        all.slice(from, to).map((version): [string, string] => [version, text])
+      )
+    )
+  )
 }
 
 /** Why a version is not offered, in the words of a report. */

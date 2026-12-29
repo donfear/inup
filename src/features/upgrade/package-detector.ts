@@ -637,8 +637,8 @@ export class PackageDetector {
           // release notes say what breaks.
           allVersions: [...skipped, ...candidateVersions],
           skippedVersions: skipped,
-          deprecated: noteOn(gated.deprecations, effectiveLatest),
-          enginesNode: noteOn(gated.engines, effectiveLatest),
+          deprecated: noteOn(packageData, 'deprecations', effectiveLatest),
+          enginesNode: noteOn(packageData, 'engines', effectiveLatest),
           notOffered,
           newerVersions: () => this.withPolicies(dep.name, installed, offers),
           heldByCooldown: held,

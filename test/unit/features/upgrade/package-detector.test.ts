@@ -2118,10 +2118,10 @@ describe('PackageDetector release-age cooldown', () => {
         latestVersion: '1.2.0',
         allVersions: ['1.2.0', '1.1.0'],
         deprecations: [
-          { text: 'use something else', versions: ['1.2.0'] },
-          { text: 'use 1.2', versions: ['1.1.0'] },
+          { text: 'use something else', runs: [[0, 1]] },
+          { text: 'use 1.2', runs: [[1, 2]] },
         ],
-        engines: [{ text: '>=22', versions: ['1.2.0'] }],
+        engines: [{ text: '>=22', runs: [[0, 1]] }],
         publishTimes: { '1.2.0': minutesAgo(5), '1.1.0': minutesAgo(20_000) },
       },
     })

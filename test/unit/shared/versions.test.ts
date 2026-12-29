@@ -52,7 +52,7 @@ describe('version utils', () => {
       expect(result.allVersions).toEqual(['1.0.0'])
     })
 
-    it('has every deprecation message and Node.js range once, with its versions', () => {
+    it('has every deprecation message and Node.js range once, with the places of its versions', () => {
       const engines = (node: unknown) => ({ engines: { node } })
       const raw = JSON.stringify({
         versions: {
@@ -61,23 +61,85 @@ describe('version utils', () => {
           '2.0.0': { deprecated: '  ', ...engines('>=18') },
           '2.1.0': { deprecated: false, ...engines(18) },
           '2.2.0': null,
+          '2.3.0': { deprecated: 'use 2.x' },
           '3.0.0-beta.1': { deprecated: true, ...engines('>=20') },
           'not-a-version': { deprecated: 'x', ...engines('x') },
         },
       })
 
       const result = parseVersions(raw)
+      expect(result.allVersions).toEqual(['2.3.0', '2.2.0', '2.1.0', '2.0.0', '1.1.0', '1.0.0'])
+      // From the first to before the second, with the prereleases after the stable versions.
       expect(result.deprecations).toEqual([
-        { text: 'use 2.x', versions: ['1.1.0', '1.0.0'] },
-        { text: 'This version is deprecated.', versions: ['3.0.0-beta.1'] },
+        {
+          text: 'use 2.x',
+          runs: [
+            [0, 1],
+            [4, 6],
+          ],
+        },
+        { text: 'This version is deprecated.', runs: [[6, 7]] },
       ])
       // Not those of prereleases: there can be thousands, and hardly anybody is offered one.
       expect(result.engines).toEqual([
-        { text: '>=18', versions: ['2.0.0'] },
-        { text: '>=14', versions: ['1.1.0', '1.0.0'] },
+        { text: '>=18', runs: [[3, 4]] },
+        { text: '>=14', runs: [[4, 6]] },
       ])
-      expect(noteOn(result.deprecations, '1.0.0')).toBe('use 2.x')
-      expect(noteOn(result.engines, '2.1.0')).toBeUndefined()
+      const said = (version: string) => [
+        noteOn(result, 'deprecations', version),
+        noteOn(result, 'engines', version),
+      ]
+      expect(said('2.3.0')).toEqual(['use 2.x', undefined])
+      expect(said('2.2.0')).toEqual([undefined, undefined])
+      expect(said('2.0.0')).toEqual([undefined, '>=18'])
+      expect(said('1.1.0')).toEqual(['use 2.x', '>=14'])
+      expect(said('1.0.0')).toEqual(['use 2.x', '>=14'])
+      expect(said('3.0.0-beta.1')).toEqual(['This version is deprecated.', undefined])
+      expect(said('4.0.0')).toEqual([undefined, undefined])
+    })
+
+    it('takes no more room for a thousand versions that say the same than for one', () => {
+      const versions = Array.from({ length: 1000 }, (_, i) => [
+        `1.${i}.0`,
+        { engines: { node: '>=14' }, deprecated: 'use 2.x' },
+      ])
+      const { deprecations, engines } = parseVersions(
+        JSON.stringify({ versions: Object.fromEntries(versions) })
+      )
+      expect(deprecations).toEqual([{ text: 'use 2.x', runs: [[0, 1000]] }])
+      expect(engines).toEqual([{ text: '>=14', runs: [[0, 1000]] }])
+    })
+
+    it('has only versions that every package manager can read', () => {
+      const most = '1.0.9007199254740991'
+      const keys = ['010.0.0', '2.00.0', '2.0.01', '1.0.9007199254740992', `3.${'9'.repeat(20)}.0`]
+      const raw = JSON.stringify({
+        versions: Object.fromEntries([...keys, most, '1.0.0', '0.0.0'].map((one) => [one, {}])),
+      })
+      expect(parseVersions(raw)).toMatchObject({
+        latestVersion: most,
+        allVersions: [most, '1.0.0', '0.0.0'],
+        prereleaseVersions: [],
+      })
+      expect(parseVersions('{"versions":{"01.0.0":{}}}').latestVersion).toBe('unknown')
+    })
+
+    it('takes words that every object knows for the channels, versions or tags they are', () => {
+      const words = ['constructor', 'toString', 'hasOwnProperty', 'valueOf']
+      const raw = `{"dist-tags":{"latest":"1.0.0-toString.1","__proto__":"1.0.0"},"versions":{${[
+        ...words.map((word) => `1.0.0-${word}.1`),
+        ...words,
+        '__proto__',
+      ]
+        .map((key) => `"${key}":{"deprecated":"${key}"}`)
+        .join()}}}`
+      const result = parseVersions(raw)
+      expect(result.prereleaseVersions).toEqual(
+        ['valueOf', 'toString', 'hasOwnProperty', 'constructor'].map((word) => `1.0.0-${word}.1`)
+      )
+      expect(result.latestTag).toBe('1.0.0-toString.1')
+      expect(noteOn(result, 'deprecations', '1.0.0-constructor.1')).toBe('1.0.0-constructor.1')
+      expect(noteOn(result, 'deprecations', 'constructor')).toBeUndefined()
     })
 
     it('leaves the notes undefined when no version has one', () => {
@@ -87,7 +149,7 @@ describe('version utils', () => {
       expect(result.latestVersion).toBe('1.1.0')
       expect(result.deprecations).toBeUndefined()
       expect(result.engines).toBeUndefined()
-      expect(noteOn(result.engines, '1.1.0')).toBeUndefined()
+      expect(noteOn(result, 'engines', '1.1.0')).toBeUndefined()
       // The abbreviated packument has no `time` field.
       expect(result.publishTimes).toBeUndefined()
     })
@@ -206,9 +268,9 @@ describe('version utils', () => {
       const result = parseVersions(raw)
       expect(result.latestVersion).toBe('1.0.0-rc.2')
       expect(result.allVersions).toEqual([])
-      expect(noteOn(result.deprecations, '1.0.0-rc.2')).toBe('rc line abandoned')
+      expect(noteOn(result, 'deprecations', '1.0.0-rc.2')).toBe('rc line abandoned')
       // There is nothing else to run, so here the Node.js ranges of prereleases count.
-      expect(noteOn(result.engines, '1.0.0-rc.2')).toBe('>=22')
+      expect(noteOn(result, 'engines', '1.0.0-rc.2')).toBe('>=22')
     })
   })
 

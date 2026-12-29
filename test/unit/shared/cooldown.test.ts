@@ -103,7 +103,7 @@ describe('applyReleaseAgeCooldown', () => {
     expect(decision.data).toBe(data)
   })
 
-  it('keeps the latest, and what is said about it, when only a version below it was withheld', () => {
+  it('keeps the latest when only a version below it was withheld', () => {
     const data = parsed({
       latestVersion: '2.0.0',
       allVersions: ['2.0.0', '1.0.5', '1.0.0'],
@@ -112,14 +112,12 @@ describe('applyReleaseAgeCooldown', () => {
         '1.0.5': minutesAgo(5), // a fresh backport, not the latest
         '1.0.0': minutesAgo(20_000),
       },
-      deprecations: [{ text: 'use something else', versions: ['2.0.0'] }],
     })
 
     const decision = run(data)
 
     expect(decision.data.latestVersion).toBe('2.0.0')
     expect(decision.data.allVersions).toEqual(['2.0.0', '1.0.0'])
-    expect(decision.data.deprecations).toBe(data.deprecations)
   })
 
   it('falls back to the installed version when every release is too young', () => {

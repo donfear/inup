@@ -28,7 +28,7 @@ pub struct ParsedVersions {
 #[napi(object)]
 pub struct VersionNote {
   pub text: String,
-  pub versions: Vec<String>,
+  pub runs: Vec<Vec<u32>>,
 }
 
 impl From<inup_core::Parsed> for ParsedVersions {
@@ -45,7 +45,10 @@ impl From<inup_core::Parsed> for ParsedVersions {
 }
 
 fn version_notes(notes: Vec<inup_core::Note>) -> Vec<VersionNote> {
-  let into_js = |inup_core::Note { text, versions }| VersionNote { text, versions };
+  let into_js = |inup_core::Note { text, runs }| VersionNote {
+    text,
+    runs: runs.into_iter().map(Vec::from).collect(),
+  };
   notes.into_iter().map(into_js).collect()
 }
 

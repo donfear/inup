@@ -38,8 +38,8 @@ const expected = {
   allVersions: ['1.10.0', '1.2.0', '1.0.0'],
   prereleaseVersions: ['2.0.0-rc.1', '2.0.0-beta.2'],
   latestTag: '1.2.0',
-  deprecations: [{ text: 'use 2.x', versions: ['1.10.0'] }],
-  engines: [{ text: '>=18', versions: ['1.10.0'] }],
+  deprecations: [{ text: 'use 2.x', runs: [[0, 1]] }],
+  engines: [{ text: '>=18', runs: [[0, 1]] }],
 }
 
 function listen(handler) {

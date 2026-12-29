@@ -37,11 +37,12 @@ pub struct Parsed {
   pub engines: Option<Vec<Note>>,
 }
 
-/// Mirrors `VersionNote` in src/shared/versions.ts.
+/// Mirrors `VersionNote` in src/shared/versions.ts: places in `all_versions`
+/// with `prerelease_versions` after it, from the first to before the second.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Note {
   pub text: String,
-  pub versions: Vec<String>,
+  pub runs: Vec<[u32; 2]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -126,7 +127,7 @@ mod tests {
       deprecations: None,
       engines: Some(vec![Note {
         text: ">=20".into(),
-        versions: vec!["2.0.0".into()],
+        runs: vec![[0, 1]],
       }]),
     }
   }
@@ -172,7 +173,7 @@ mod tests {
     let mut data = expected();
     data.deprecations = Some(vec![Note {
       text: "use \"b\"\n\u{1}\u{2028}/\u{7f}\u{e9}".into(),
-      versions: vec!["1.0.0".into()],
+      runs: vec![[1, 2]],
     }]);
     // Node: JSON.stringify({ etag: 'W/"1"', data }) — control chars become
     // \u00XX, U+2028 / DEL / non-ASCII / slash stay literal.
@@ -180,7 +181,7 @@ mod tests {
       r#"{"etag":"W/\"1\"","data":{"latestVersion":"2.0.0","allVersions":["2.0.0","1.0.0"],"#,
       r#""prereleaseVersions":[],"latestTag":"1.0.0","deprecations":[{"text":"use \"b\"\n"#,
       "\\u0001\u{2028}/\u{7f}\u{e9}",
-      r#"","versions":["1.0.0"]}],"engines":[{"text":">=20","versions":["2.0.0"]}]}}"#,
+      r#"","runs":[[1,2]]}],"engines":[{"text":">=20","runs":[[0,1]]}]}}"#,
     ]
     .concat();
     assert_eq!(cache_entry_json("W/\"1\"", &data), want);

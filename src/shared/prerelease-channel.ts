@@ -1,4 +1,5 @@
 import * as semver from 'semver'
+import { placeOf } from './versions'
 
 /** Which words follow another in the life of a release. All others are channels of their own. */
 const NEXT_STAGES = new Map([
@@ -71,10 +72,15 @@ export interface Prereleases {
  * `prereleases` has the newest first.
  */
 export function prereleasesFor(installed: semver.SemVer, prereleases: string[]): Prereleases {
-  const line = prereleases.flatMap((version) => {
-    const parsed = semver.parse(version)
-    return parsed?.compareMain(installed) === 0 ? [{ version, parsed, parts: partsOf(parsed) }] : []
-  })
+  const line = prereleases
+    .slice(
+      placeOf(prereleases, (version) => version.compareMain(installed) <= 0),
+      placeOf(prereleases, (version) => version.compareMain(installed) < 0)
+    )
+    .map((version) => {
+      const parsed = new semver.SemVer(version)
+      return { version, parsed, parts: partsOf(parsed) }
+    })
   const from = partsOf(installed)
   const hashPlaces = new Set(
     line.flatMap(({ parts }) => parts.flatMap((part, index) => (isHash(part) ? [index] : [])))

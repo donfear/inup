@@ -1,5 +1,5 @@
 import semver from 'semver'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { describeNotOffered, notOfferedLines, selectOffers } from '../../../src/shared/offers'
 import { type ParsedVersions, parseVersions } from '../../../src/shared/versions'
 import { makePackageInfo } from '../../fixtures/package-info-factory'
@@ -97,6 +97,21 @@ describe('selectOffers()', () => {
       ])
       // For somebody on that channel it is an update like any other.
       expect(offersFor('2.0.0-beta.1', parsed)).toMatchObject({ latest: '2.0.0-rc.1' })
+    })
+
+    it('is no prerelease because it is on a version that is in no list', () => {
+      // Build metadata makes it another version than 1.1.0, which no package manager offers.
+      const parsed = published(['1.0.0', '1.1.0', '1.1.0+build.5', '1.2.0'], {
+        tag: '1.1.0+build.5',
+      })
+      expect(offersFor('^1.0.0', parsed)).toMatchObject({
+        latest: '1.1.0',
+        notOffered: [above('1.2.0', '1.1.0+build.5')],
+      })
+      expect(offersFor('^1.1.0', parsed).notOffered).toEqual([above('1.2.0', '1.1.0+build.5')])
+      const only = published(['1.0.0', '1.1.0+build.5'], { tag: '1.1.0+build.5' })
+      expect(offersFor('^1.0.0', only)).toMatchObject({ latest: '1.0.0', notOffered: [] })
+      expect(offersFor('1.0.0-beta.1', only)).toMatchObject({ latest: '1.0.0', notOffered: [] })
     })
 
     it('leaves nothing above the version in use, when that is all there is', () => {
@@ -327,19 +342,34 @@ describe('selectOffers()', () => {
     ])
   })
 
-  it('leaves out versions that no package manager can read', () => {
-    const parsed = published(['1.0.0', '1.1.0', '010.0.0'])
-    expect(offersFor('^1.0.0', parsed)).toMatchObject({
-      latest: '1.1.0',
-      stable: ['1.1.0', '1.0.0'],
-    })
+  it('has hardly more to do for thousands of versions', () => {
+    // A monorepo declares the same package in many ways, and this runs for each of them.
+    const steps = (count: number) => {
+      const parsed = published(Array.from({ length: count }, (_, i) => `1.${i}.0`))
+      const counted = [
+        vi.spyOn(semver.SemVer.prototype, 'format'),
+        vi.spyOn(Map.prototype, 'has'),
+        vi.spyOn(Set.prototype, 'has'),
+      ]
+      try {
+        expect(offersFor('^1.0.0', parsed).stable).toBe(parsed.allVersions)
+        return counted.reduce((sum, { mock }) => sum + mock.calls.length, 0)
+      } finally {
+        for (const one of counted) one.mockRestore()
+      }
+    }
+    expect(steps(100)).toBeGreaterThan(0)
+    expect(steps(3200)).toBeLessThan(2 * steps(100))
   })
 
-  it('keeps the publish times', () => {
+  it('keeps the publish times, but not the notes, which count places in all versions', () => {
     const publishTimes = { '1.0.0': '2026-01-01T00:00:00.000Z' }
-    const parsed = { ...published(['1.0.0']), publishTimes }
+    const gone = { '1.0.0': 'broken' }
+    const parsed = { ...published(['1.0.0'], { gone }), publishTimes }
     const { data } = selectOffers(parsed, semver.parse('1.0.0') as semver.SemVer, '1.0.0')
     expect(data.publishTimes).toBe(publishTimes)
+    expect(data).not.toHaveProperty('deprecations')
+    expect(data).not.toHaveProperty('engines')
   })
 })
 

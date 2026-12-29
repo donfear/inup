@@ -8,15 +8,19 @@ export function toComparableVersion(version: string): string | null {
   return coerced ? coerced.version : null
 }
 
-/** What the manifests of some versions say, once for all that say the same. */
+/**
+ * What the manifests of some versions say, once for all that say the same. Every run reads this for
+ * every package, and a range stays the same for hundreds of versions: so these are places, from the
+ * first to before the second, in `allVersions` with `prereleaseVersions` after it.
+ */
 export interface VersionNote {
   text: string
-  versions: string[]
+  runs: Array<[from: number, to: number]>
 }
 
 export interface ParsedVersions {
   latestVersion: string
-  /** The stable versions, sorted descending. */
+  /** The stable versions, sorted descending. From `parseVersions` semver can read all of them. */
   allVersions: string[]
   // Prerelease versions (any tag: alpha/beta/rc/preview/…), sorted descending.
   // Optional so callers tolerate data from sources that never carried it
@@ -27,7 +31,7 @@ export interface ParsedVersions {
    * when there is no such tag, or it names a version that isn't there.
    */
   latestTag?: string
-  /** npm deprecation messages, of all versions in the lists above. */
+  /** npm deprecation messages, of all versions in the lists above. See `noteOn`. */
   deprecations?: VersionNote[]
   /** `engines.node` ranges of the stable versions, or of the prereleases when there are no others. */
   engines?: VersionNote[]
@@ -40,8 +44,11 @@ export interface ParsedVersions {
   publishTimes?: Record<string, string>
 }
 
-/** The versions that somebody may be offered: see `selectOffers`. */
-export interface OfferedVersions extends ParsedVersions {
+/**
+ * The versions that somebody may be offered: see `selectOffers`. Without the notes, whose places are
+ * those of all versions.
+ */
+export interface OfferedVersions extends Omit<ParsedVersions, 'deprecations' | 'engines'> {
   /**
    * For somebody on a prerelease: the one that the latest tag is on, when that is of another version
    * or channel, and there is no newer stable version. Only the latest goes there, never the range.
@@ -59,11 +66,12 @@ export function parseVersions(raw: string): ParsedVersions {
   const versionKeys = Object.keys(versions)
   // Stable versions only — prereleases are kept in their own list so they are
   // never offered to users on a stable version. The strict x.y.z shape also
-  // keeps build-metadata variants (1.0.0+build) out of the stable pool.
+  // keeps build-metadata variants (1.0.0+build) out of the stable pool, and
+  // versions that no package manager can read (010.0.0).
   const stableKeys: string[] = []
   const otherKeys: string[] = []
   for (const key of versionKeys) {
-    if (/^[0-9]+\.[0-9]+\.[0-9]+$/.test(key)) stableKeys.push(key)
+    if (/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(key)) stableKeys.push(key)
     else otherKeys.push(key)
   }
   const allVersions = sortStableDescending(stableKeys)
@@ -131,32 +139,62 @@ function collectNotes(
   versions: string[],
   textOf: (version: string) => string | undefined
 ): VersionNote[] | undefined {
-  const byText = new Map<string, string[]>()
-  for (const version of versions) {
+  const byText = new Map<string, VersionNote['runs']>()
+  versions.forEach((version, place) => {
     const text = textOf(version)
-    if (text === undefined) continue
-    const same = byText.get(text)
-    if (same) same.push(version)
-    else byText.set(text, [version])
-  }
+    if (text === undefined) return
+    const runs = byText.get(text)
+    const last = runs?.at(-1)
+    if (last?.[1] === place) last[1]++
+    else if (runs) runs.push([place, place + 1])
+    else byText.set(text, [[place, place + 1]])
+  })
   if (byText.size === 0) return undefined
-  return Array.from(byText, ([text, noted]) => ({ text, versions: noted }))
+  return Array.from(byText, ([text, runs]) => ({ text, runs }))
 }
 
-/** What `notes` say about one version. */
-export function noteOn(notes: VersionNote[] | undefined, version: string): string | undefined {
-  return notes?.find((note) => note.versions.includes(version))?.text
+/** The versions that the places in a note count, in that order. */
+export function notedVersions({ allVersions, prereleaseVersions = [] }: ParsedVersions): string[] {
+  return [...allVersions, ...prereleaseVersions]
+}
+
+/** What the notes say about one version. `parsed` has to have all versions, as `parseVersions` does. */
+export function noteOn(
+  parsed: ParsedVersions,
+  about: 'deprecations' | 'engines',
+  version: string
+): string | undefined {
+  const notes = parsed[about]
+  if (!notes) return undefined
+  const place = notedVersions(parsed).indexOf(version)
+  return notes.find(({ runs }) => runs.some(([from, to]) => from <= place && place < to))?.text
+}
+
+/**
+ * Where in `versions`, the newest first, those begin that `isPast` holds for, as it does for all that
+ * are older than one of them. A list can have thousands, and this reads a dozen.
+ */
+export function placeOf(versions: string[], isPast: (version: semver.SemVer) => boolean): number {
+  let [from, to] = [0, versions.length]
+  while (from < to) {
+    const middle = (from + to) >> 1
+    if (isPast(new semver.SemVer(versions[middle]))) to = middle
+    else from = middle + 1
+  }
+  return from
 }
 
 // A packument can list thousands of versions, and `sort(semver.rcompare)` parses both sides of
 // every comparison — n·log n parses where n will do. These sorts parse each version once and
 // order exactly as `sort(semver.rcompare)` does, ties included (Array#sort is stable).
 
-/** Strict `x.y.z` versions, newest first. */
+/** Strict `x.y.z` versions, newest first, without those that semver has no numbers for. */
 function sortStableDescending(versions: string[]): string[] {
-  const parsed = versions.map((version) => {
+  const parsed = versions.flatMap((version) => {
     const [major, minor, patch] = version.split('.').map(Number)
-    return { version, major, minor, patch }
+    // An unsafe integer is one from 2^53 on, and semver stops there too.
+    const isReadable = [major, minor, patch].every(Number.isSafeInteger)
+    return isReadable ? [{ version, major, minor, patch }] : []
   })
   parsed.sort((a, b) => b.major - a.major || b.minor - a.minor || b.patch - a.patch)
   return parsed.map((entry) => entry.version)

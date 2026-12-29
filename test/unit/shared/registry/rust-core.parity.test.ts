@@ -81,6 +81,45 @@ const packuments: Record<string, unknown> = {
       '1.0.0': { deprecated: '   ', engines: { node: String.fromCharCode(0xa0) } },
     },
   },
+  unreadableVersions: {
+    versions: Object.fromEntries(
+      [
+        ...['010.0.0', '2.00.0', '2.0.01', '1.0.9007199254740992', '1.0.90071992547409910'],
+        ...['1.0.9007199254740991', '0.0.0', '1.0.0', '00.0.0-beta.1'],
+      ].map((version) => [version, { deprecated: version, engines: { node: version } }])
+    ),
+  },
+  unreadableVersionsOnly: { versions: { '010.0.0': {} } },
+  interleavedNotes: {
+    versions: Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [
+        `1.${i}.0${i % 7 ? '' : '-rc.1'}`,
+        {
+          ...(i % 3 ? { deprecated: `use ${i % 2}` } : {}),
+          ...(i % 5 ? { engines: { node: `>=${i % 4}` } } : {}),
+        },
+      ])
+    ),
+  },
+  // JSON text, because an object literal takes `__proto__` for something else.
+  namesOfObjectMembers: JSON.parse(
+    `{"dist-tags":{"latest":"1.0.0-toString.1","__proto__":"1.0.0"},"versions":{${[
+      '1.0.0-constructor.1',
+      '1.0.0-toString.1',
+      '1.0.0-hasOwnProperty.1',
+      '1.0.0-__proto__.1',
+      'constructor',
+      'toString',
+      'hasOwnProperty',
+      '__proto__',
+    ]
+      .map((key) => `"${key}":{"deprecated":"${key}","engines":{"node":"${key}","__proto__":1}}`)
+      .join()}}}`
+  ),
+  tagNamedLikeAnObjectMember: {
+    'dist-tags': { latest: 'constructor' },
+    versions: { '1.0.0': {} },
+  },
   unicode: {
     versions: {
       '1.2.3': { deprecated: `use "y" ${String.fromCodePoint(0x2028, 0x1f600, 0x1)}` },
