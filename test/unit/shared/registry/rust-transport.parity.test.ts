@@ -218,6 +218,39 @@ describe.skipIf(!built && !required)('native transport parity', () => {
     expect(outcome).toMatchObject({ kind: 'fallback', errorClass: 'tls' })
   })
 
+  // The address of a registry may hold a token, and `Referer` would repeat it at the next host.
+  it('follows a redirect to another origin without the token and the address', async () => {
+    const other = createServer((req, res) => {
+      seen.set(`other${req.url}`, req.headers)
+      res.writeHead(200).end(body)
+    })
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
+    const elsewhere = `http://127.0.0.1:${(other.address() as AddressInfo).port}`
+    routes.set('/s3cret/moved', (res) =>
+      res.writeHead(307, { location: `${elsewhere}/demo` }).end()
+    )
+
+    const outcome = await fetchPath('/s3cret/moved', { authorization: 'Bearer token' })
+    other.closeAllConnections()
+    await new Promise((resolve) => other.close(resolve))
+
+    expect(outcome.kind).toBe('success')
+    expect(seen.get('/s3cret/moved')?.authorization).toBe('Bearer token')
+    expect(seen.get('other/demo')?.authorization).toBeUndefined()
+    expect(seen.get('other/demo')?.referer).toBeUndefined()
+  })
+
+  it('leaves the address out of what it says about a failure', async () => {
+    for (const url of [
+      `${base.replace('http:', 'https:')}/s3cret/demo`,
+      'http://127.0.0.1:9/s3cret/demo',
+    ]) {
+      const outcome = await transport.fetch({ url, cacheFile: null })
+      expect(outcome.error).toBeTruthy()
+      expect(outcome.error).not.toContain('s3cret')
+    }
+  })
+
   it('resolves as cancelled when the signal aborts mid-download', async () => {
     routes.set('/slow', (res) => {
       res.writeHead(200)

@@ -87,6 +87,7 @@ impl FetchOutcome {
     }
   }
 
+  /// A reqwest error goes in as `without_url()`: the address may hold a token, and this is logged.
   fn failed(kind: &str, class: &str, error: impl ToString, started: Instant) -> Self {
     FetchOutcome {
       error_class: Some(class.to_owned()),
@@ -105,6 +106,8 @@ fn client() -> std::result::Result<&'static reqwest::Client, String> {
         .http1_only()
         // The JS transport ignores proxy env vars; stay identical.
         .no_proxy()
+        // `Referer` would repeat the address, which may hold a token, at the host a redirect names.
+        .referer(false)
         .connect_timeout(CONNECT_TIMEOUT)
         .pool_idle_timeout(KEEP_ALIVE)
         .pool_max_idle_per_host(POOL_CONNECTIONS)
@@ -220,7 +223,7 @@ async fn run(request: FetchRequest, started: Instant) -> FetchOutcome {
       } else {
         "transient"
       };
-      return FetchOutcome::failed(kind, class, error, started);
+      return FetchOutcome::failed(kind, class, error.without_url(), started);
     }
     Ok(Ok(response)) => response,
   };
@@ -280,7 +283,10 @@ async fn run(request: FetchRequest, started: Instant) -> FetchOutcome {
         body.extend_from_slice(&chunk);
       }
       Ok(None) => break,
-      Err(error) => return FetchOutcome::failed("transient", error_class(&error), error, started),
+      Err(error) => {
+        let class = error_class(&error);
+        return FetchOutcome::failed("transient", class, error.without_url(), started);
+      }
     }
   }
   let bytes = body.len() as f64;
@@ -346,4 +352,84 @@ pub fn cancel_fetch(request_id: u32) {
 #[napi]
 pub fn take_received_bytes() -> f64 {
   RECEIVED_BYTES.swap(0, Ordering::Relaxed) as f64
+}
+
+#[cfg(test)]
+mod tests {
+  use std::io::{BufRead, BufReader, Write};
+  use std::net::TcpListener;
+  use std::thread;
+  use std::time::Instant;
+
+  use super::{run, FetchOutcome, FetchRequest};
+
+  /// Answers one request with `response` and hands back what was sent, in lower case.
+  fn serve(response: String) -> (u16, thread::JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let request = thread::spawn(move || {
+      let (mut stream, _) = listener.accept().unwrap();
+      let mut reader = BufReader::new(stream.try_clone().unwrap());
+      let mut head = String::new();
+      while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap() > 0 {}
+      stream.write_all(response.as_bytes()).unwrap();
+      head.to_lowercase()
+    });
+    (port, request)
+  }
+
+  fn fetch(url: String) -> FetchOutcome {
+    let request = FetchRequest {
+      url,
+      authorization: Some("Bearer made-up".into()),
+      cache_file: None,
+      request_id: None,
+      headers_timeout_ms: Some(5_000),
+    };
+    tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .unwrap()
+      .block_on(run(request, Instant::now()))
+  }
+
+  #[test]
+  fn a_redirect_gets_neither_the_token_nor_the_address_it_came_from() {
+    let body = r#"{"versions":{"1.0.0":{}}}"#;
+    let (other, at_other) = serve(format!(
+      "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+      body.len()
+    ));
+    let (own, at_own) = serve(format!(
+      "HTTP/1.1 307 Temporary Redirect\r\nlocation: http://127.0.0.1:{other}/demo\r\n\
+       content-length: 0\r\nconnection: close\r\n\r\n"
+    ));
+
+    let outcome = fetch(format!("http://127.0.0.1:{own}/s3cret/demo"));
+
+    assert_eq!(outcome.kind, "success", "{:?}", outcome.error);
+    assert!(at_own
+      .join()
+      .unwrap()
+      .contains("authorization: bearer made-up"));
+    let followed = at_other.join().unwrap();
+    assert!(followed.starts_with("get /demo "), "{followed}");
+    assert!(!followed.contains("made-up"), "{followed}");
+    assert!(!followed.contains("s3cret"), "{followed}");
+  }
+
+  #[test]
+  fn a_failure_does_not_name_the_address() {
+    // Nothing listens on the port: it was free a moment ago.
+    let port = TcpListener::bind("127.0.0.1:0")
+      .unwrap()
+      .local_addr()
+      .unwrap()
+      .port();
+
+    let outcome = fetch(format!("http://127.0.0.1:{port}/s3cret/demo"));
+
+    let error = outcome.error.unwrap();
+    assert!(!error.contains("s3cret"), "{error}");
+  }
 }
