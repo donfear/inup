@@ -2,10 +2,7 @@ import semver from 'semver'
 import type { Advisory, LabPackage, Release } from './registry.mts'
 
 export type DependencyType =
-  | 'dependencies'
-  | 'devDependencies'
-  | 'peerDependencies'
-  | 'optionalDependencies'
+  'dependencies' | 'devDependencies' | 'peerDependencies' | 'optionalDependencies'
 
 /** A row the picker has to show. Worked out here from semver's rules, not with inup's code. */
 export interface ExpectedRow {
