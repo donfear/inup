@@ -219,6 +219,27 @@ describe('VerifiedUpgrade', () => {
     expect(lines.some((line) => line.includes('Reverted 1 that fail it: a'))).toBe(true)
   })
 
+  it('puts back every byte of a lockfile that is not text, whatever installing again does', async () => {
+    const bytes = Buffer.from([0x23, 0xff, 0x00, 0xfe, 0x0a])
+    writeFileSync(lockfile, bytes)
+    breaking.add('a')
+    upgrader.reinstall.mockImplementation(async () => {
+      installed.clear()
+      writeFileSync(lockfile, 'lock after installing again')
+    })
+    await verified().run([choice('a')])
+    expect(readFileSync(lockfile)).toEqual(bytes)
+
+    rmSync(lockfile)
+    upgrader.reinstall.mockImplementation(async () => {
+      writeFileSync(lockfile, 'half a lockfile')
+      throw new Error('no network')
+    })
+    await expect(verified().run([choice('a')])).rejects.toThrow('no network')
+    expect(existsSync(lockfile)).toBe(false)
+    expect(readFileSync(manifest, 'utf-8')).toBe('before')
+  })
+
   describe('when an install fails', () => {
     /** The names it fails with. */
     const failWith = (...names: string[]) =>
@@ -261,6 +282,20 @@ describe('VerifiedUpgrade', () => {
       expect(lines().join()).not.toContain('that fail it')
       expect(readFileSync(manifest, 'utf-8')).toBe('before')
     })
+  })
+
+  it('decides what is installed before the command can leave files behind', async () => {
+    const order: string[] = []
+    upgrader.filesWrittenBy.mockImplementation(() => {
+      order.push('decide')
+      return [manifest]
+    })
+    spawnSyncMock.mockImplementation(() => {
+      order.push('command')
+      return { status: 0 }
+    })
+    await verified().run([choice('a')])
+    expect(order[0]).toBe('decide')
   })
 
   it('refuses to start when the command already fails', async () => {

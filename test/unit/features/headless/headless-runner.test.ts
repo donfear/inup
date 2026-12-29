@@ -10,6 +10,12 @@ const mocks = vi.hoisted(() => ({
   hasPackageJson: vi.fn(),
   fetchVulnerabilities: vi.fn(),
   upgradePackages: vi.fn(async (choices: unknown[]) => choices),
+  installPlaces: {
+    reachOf: vi.fn((directory: string) => ({ directory, root: directory })),
+    whyNotInstalled: vi.fn((dir: string) =>
+      dir.startsWith('/repo/templates') ? 'neverInstalled' : undefined
+    ),
+  },
   upgraderCtor: vi.fn(),
   verifiedCtor: vi.fn(),
   verifiedRun: vi.fn(),
@@ -39,6 +45,7 @@ vi.mock('../../../../src/features/upgrade/package-detector', () => ({
     getCooldownDiagnostics = mocks.getCooldownDiagnostics
     getUnreadableManifests = mocks.getUnreadableManifests
     getIgnoredPackages = mocks.getIgnoredPackages
+    installPlaces = mocks.installPlaces
   },
 }))
 
@@ -57,7 +64,6 @@ vi.mock('../../../../src/shared/package-manager', () => ({
       const name = options?.packageManager ?? 'npm'
       return { name, displayName: name }
     }),
-    findProjectRoot: (dir: string) => dir,
   },
 }))
 
@@ -854,7 +860,10 @@ describe('HeadlessRunner.run', () => {
 
       const printed = await run({ apply: true }, { global: true })
 
-      expect(mocks.upgraderCtor.mock.calls.at(-1)?.[1]).toEqual({ quiet: true, global: true })
+      expect(mocks.upgraderCtor.mock.calls.at(-1)?.[1]).toMatchObject({
+        quiet: true,
+        global: true,
+      })
       expect(printed).toHaveLength(1)
       expect(printed[0]).toContain('Upgraded 1 package in 1 file and installed.')
       expect(printed[0]).toContain('`inup -g NAMES ')
@@ -1446,9 +1455,69 @@ describe('HeadlessRunner.run', () => {
 
       // The upgrader is constructed with quiet:true so it keeps stdout clean (own logs + install
       // child's stdout go to stderr). This is the contract that protects the --json document.
-      expect(mocks.upgraderCtor).toHaveBeenCalledWith(expect.anything(), { quiet: true })
+      expect(mocks.upgraderCtor).toHaveBeenCalledWith(expect.anything(), {
+        quiet: true,
+        places: mocks.installPlaces,
+        cwd: '/repo',
+      })
 
       logSpy.mockRestore()
+    })
+
+    describe('of a project that inup does not install', () => {
+      const inTemplate = (pkg: object, name = 'a') => ({
+        ...pkg,
+        // The other tests share these packages, and a run marks what it upgrades.
+        applied: undefined,
+        packageJsonPath: `/repo/templates/${name}/package.json`,
+      })
+      const printed = async (options: object) => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+        await new HeadlessRunner({ cwd: '/repo' }).run(options)
+        return String(log.mock.calls.at(-1)?.[0])
+      }
+      const a = { packageJsonPath: '/repo/templates/a/package.json', reason: 'neverInstalled' }
+
+      beforeEach(() => {
+        mocks.scanResult.mockImplementation(async () => [
+          { ...OUTDATED },
+          // Only a peer range, which is never written, and a major that this run doesn't take.
+          inTemplate(LODASH_PEER, 'b'),
+          inTemplate(MAJOR_ONLY, 'c'),
+          inTemplate(OUTDATED),
+          inTemplate(MINOR_ONLY),
+        ])
+      })
+
+      it('lists the files that were written in the JSON report', async () => {
+        const report = JSON.parse(await printed({ apply: true, json: true }))
+        expect(report.notInstalled).toEqual([a])
+        expect(JSON.parse(await printed({ json: true }))).not.toHaveProperty('notInstalled')
+      })
+
+      it('lists them in the order of the files, as the other lists do', async () => {
+        mocks.scanResult.mockImplementation(async () => [
+          inTemplate(OUTDATED, 'a-b'),
+          inTemplate(MINOR_ONLY),
+        ])
+        const report = JSON.parse(await printed({ apply: true, json: true }))
+        expect(report.notInstalled).toEqual([
+          a,
+          { ...a, packageJsonPath: '/repo/templates/a-b/package.json' },
+        ])
+      })
+
+      it('lists none that --verify put back', async () => {
+        mocks.upgradePackages.mockResolvedValueOnce([])
+        const report = JSON.parse(await printed({ apply: true, json: true }))
+        expect(report.notInstalled).toEqual([])
+      })
+
+      it('tells an agent beforehand', async () => {
+        expect(await printed({ agent: true })).toContain(
+          'templates and fixtures: templates/a/package.json, templates/c/package.json. To'
+        )
+      })
     })
 
     it('--apply without --json runs the upgrader in non-quiet mode', async () => {
@@ -1456,7 +1525,11 @@ describe('HeadlessRunner.run', () => {
 
       await new HeadlessRunner({ cwd: '/repo' }).run({ apply: true, target: 'minor' })
 
-      expect(mocks.upgraderCtor).toHaveBeenCalledWith(expect.anything(), { quiet: false })
+      expect(mocks.upgraderCtor).toHaveBeenCalledWith(expect.anything(), {
+        quiet: false,
+        places: mocks.installPlaces,
+        cwd: '/repo',
+      })
     })
 
     it('defaults to target=minor when --apply is given without a target', async () => {

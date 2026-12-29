@@ -18,8 +18,11 @@ import {
   readPackageJson,
 } from '../../shared/fs'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
+import { InstallPlaces } from '../../shared/install-places'
+import { listNames, MAX_LISTED } from '../../shared/list-names'
 import { compareManifestPaths } from '../../shared/manifest-order'
 import { type Offers, selectOffers } from '../../shared/offers'
+import { PackageManagerDetector } from '../../shared/package-manager'
 import { comparePackageNames } from '../../shared/package-names'
 import { isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
 import { PnpmPatches } from '../../shared/pnpm-patches'
@@ -73,8 +76,6 @@ interface PreparedDependencies {
   localPackageNames: Set<string>
   declaredVersions: Array<{ name: string; version: string }>
 }
-
-const MAX_LISTED = 5
 
 /** The lines of a warning's list: a few entries and a count, as there can be hundreds. */
 function listSome(entries: string[]): string {
@@ -148,7 +149,9 @@ export class PackageDetector {
   private readonly concurrency?: number
   private readonly networkProfile: NetworkProfile | null
   /** pnpm patches pinned to a version: read once per project, stamped on every declaration. */
-  private readonly patches = new PnpmPatches()
+  private readonly patches: PnpmPatches
+  /** Where each project is installed. The whole run asks here, so every part of it hears the same. */
+  readonly installPlaces: InstallPlaces
   /** The package.json files the last scan found but could not read, sorted by path. */
   private unreadableManifests: UnreadableManifest[] = []
   /** Names the last scan left out because of the ignore list. */
@@ -161,6 +164,12 @@ export class PackageDetector {
     // Registry lookups for this run (fetches, the audit, changelogs, the native core download)
     // read the npm config of the scanned project, as its package manager would when run from there.
     useNpmConfigFrom(this.cwd, options?.packageManager)
+    const packageManager = PackageManagerDetector.resolve(options, { quiet: true })
+    this.installPlaces = new InstallPlaces(packageManager, {
+      cwd: this.cwd,
+      forAll: options?.packageManager !== undefined,
+    })
+    this.patches = new PnpmPatches(this.installPlaces)
     this.excludePatterns = options?.excludePatterns || []
     this.configExclude = options?.configExclude
     this.scanDirs = options?.scanDirs || []
@@ -463,8 +472,11 @@ export class PackageDetector {
     let folded = Promise.resolve()
     const unreadable: UnreadableManifest[] = []
     const onPackageJson = (packageJsonPath: string) => {
-      const read = collectDependenciesAsync(packageJsonPath, localPackageNames, (reason) =>
-        unreadable.push({ packageJsonPath, reason })
+      const read = collectDependenciesAsync(
+        packageJsonPath,
+        localPackageNames,
+        (reason) => unreadable.push({ packageJsonPath, reason }),
+        (manifest) => this.patches.scanned(dirname(packageJsonPath), manifest)
       )
       folded = folded.then(async () => {
         const deps = await read
@@ -880,6 +892,7 @@ export class PackageDetector {
     onPackageJson: (packageJsonPath: string) => void
   ): Promise<string[]> {
     const skippedPackageDirs = new Set<string>()
+    const linksOutside: string[] = []
     try {
       let timeoutId: NodeJS.Timeout | undefined
 
@@ -904,6 +917,7 @@ export class PackageDetector {
               scanDirs: this.scanDirs,
               configExclude: this.configExclude,
               onSkippedPackageDir: (relativePath) => skippedPackageDirs.add(relativePath),
+              onLinkOutside: (relativePath) => linksOutside.push(relativePath),
               onPackageJson,
             }
           ),
@@ -915,6 +929,7 @@ export class PackageDetector {
           }),
         ])
         this.warnSkippedPackageDirs(skippedPackageDirs, onEvent)
+        this.warnLinksOutside(linksOutside, onEvent)
         return files
       } finally {
         if (timeoutId) {
@@ -950,6 +965,17 @@ export class PackageDetector {
           } matching the default ignore list:\n` +
           listSome(list) +
           `\n   Add the directory name(s) to "scanDirs" in the config file to include them.`,
+      },
+    })
+  }
+
+  /** Names the links the scan did not follow, or a linked project would just be missing. */
+  private warnLinksOutside(links: string[], onEvent: StreamOutdatedPackagesCallback): void {
+    if (links.length === 0) return
+    onEvent({
+      type: 'warning',
+      payload: {
+        message: `⚠️  Not checked, because the link leads out of ${this.cwd}: ${listNames(links)}`,
       },
     })
   }

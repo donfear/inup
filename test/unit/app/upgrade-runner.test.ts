@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   selectPackagesToUpgradeProgressive: vi.fn(),
   confirmUpgrade: vi.fn(),
   upgradePackages: vi.fn(),
+  upgraderCtor: vi.fn(),
   verifiedCtor: vi.fn(),
   verifiedRun: vi.fn(),
   clearProgress: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('../../../src/features/upgrade/package-detector', () => ({
     getOutdatedPackagesOnly = mocks.getOutdatedPackagesOnly
     hasPackageJson = mocks.hasPackageJson
     getCooldownDiagnostics = mocks.getCooldownDiagnostics
+    installPlaces = 'the places of the scan'
   },
 }))
 
@@ -59,6 +61,9 @@ vi.mock('../../../src/app/interactive-ui', () => ({
 
 vi.mock('../../../src/features/upgrade/upgrader', () => ({
   PackageUpgrader: class {
+    constructor(...args: unknown[]) {
+      mocks.upgraderCtor(...args)
+    }
     upgradePackages = mocks.upgradePackages
   },
 }))
@@ -970,6 +975,12 @@ describe('UpgradeRunner terminal handoff', () => {
     expect(mocks.upgradePackages).not.toHaveBeenCalled()
     expect(mocks.verifiedCtor.mock.calls[0][1]).toEqual({ command: 'npm test', cwd })
     expect(mocks.verifiedRun).toHaveBeenCalledWith([choice])
+  })
+
+  it('tells the upgrader where it is started, and where the scan has the projects installed', () => {
+    new UpgradeRunner({ cwd: '/repo/templates/a' })
+    const [, options] = mocks.upgraderCtor.mock.calls[0]
+    expect(options).toEqual({ cwd: '/repo/templates/a', places: 'the places of the scan' })
   })
 
   it('exits 2 (error) when no package.json is found', async () => {

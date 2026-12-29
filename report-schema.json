@@ -191,6 +191,32 @@
       },
       "description": "The declared packages that the ignore list leaves out, by name: neither their updates nor their vulnerabilities were looked up."
     },
+    "notInstalled": {
+      "type": "array",
+      "description": "With --apply: the files inup wrote versions in without running an install for them.",
+      "items": {
+        "type": "object",
+        "description": "One file.",
+        "required": [
+          "packageJsonPath",
+          "reason"
+        ],
+        "properties": {
+          "packageJsonPath": {
+            "type": "string",
+            "description": "Absolute path of the file. The pnpm-workspace.yaml for catalog entries."
+          },
+          "reason": {
+            "enum": [
+              "neverInstalled",
+              "membershipUnknown",
+              "refusedByYarn"
+            ],
+            "description": "neverInstalled: the project lies inside a workspace that does not list it, and has neither a lockfile nor a node_modules directory, like a template. membershipUnknown: the same, but the workspace has a lockfile that does not name its projects (yarn.lock of Yarn 1, bun.lockb), so it may be one of them after all. refusedByYarn: Yarn 2 and newer install a project below another one only when a workspace lists it or it has a yarn.lock."
+          }
+        }
+      }
+    },
     "cooldown": {
       "type": "object",
       "description": "The release-age cooldown in effect. Absent when there is none.",
@@ -344,7 +370,7 @@
         },
         "installed": {
           "type": "string",
-          "description": "The version that is installed for this manifest when the run ended: the one in node_modules or, with Yarn Plug'n'Play, in yarn.lock. overrides and resolutions can make it another one than the range asks for. Only for vulnerable packages. For a catalog entry, the version that every scanned package.json using it has. Absent when it isn't installed, not everywhere the same, or can't be told. Never taken from outside of the project's own root."
+          "description": "The version that is installed for this manifest when the run ended: the one in node_modules or, with Yarn Plug'n'Play, in yarn.lock. overrides and resolutions can make it another one than the range asks for. Only for vulnerable packages. For a catalog entry, the version that every scanned package.json using it has. Absent when it isn't installed, not everywhere the same, or can't be told. Never taken from above the directory the project is installed in."
         },
         "advisoriesByVersion": {
           "$ref": "#/definitions/advisoriesByVersion"

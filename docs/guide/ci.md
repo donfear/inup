@@ -43,7 +43,16 @@ With `--verify "npm test"`, or [`verify`](configuration.md#verify) in the config
 
 It honors [the config file](configuration.md) exactly as the report does — a package the config excludes is never written. With `--apply --json`, the install output goes to stderr so stdout stays pure JSON.
 
-The install runs once in each project that changed: in its workspace root, or in the project's own directory when it isn't part of a workspace. If an install fails or the package manager isn't installed, `--apply` exits `2` and names each directory with the command to run there. The version bumps stay written.
+The install runs once in each project that changed, with [that project's package manager](faq.md#how-does-inup-know-which-package-manager-to-use):
+
+- A member of a workspace is installed at the workspace root, also when the workspace lists it by a link. A lockfile left in the member's own folder changes nothing. When several workspaces list it, each is installed.
+- What the lockfile of a workspace names is installed at its root as well, whatever the patterns in `workspaces` or `pnpm-workspace.yaml` seem to say: a folder that is a dependency (`file:` or `portal:`), or one that Bun 1.3 keeps as a member although a `!` pattern excludes it.
+- A project that no workspace lists is installed in its own folder, also when it lies inside a workspace, such as `examples/demo`. Yarn 1 ignores `!` in `workspaces`, so there an excluded package is installed at the workspace root, and in its own folder too when that has a lockfile.
+- A project inside a workspace that doesn't list it, whose lockfile doesn't name it, and with neither a lockfile nor a `node_modules` folder of its own, was never installed: a template or a fixture. inup writes the new versions there but runs no install, so it adds no files to your repository. The same goes for the packages of a workspace within the workspace that has no lockfile. One line names those projects, and the `--json` report has them in [`notInstalled`](json-schema.md#notinstalled). To leave their versions alone too, add them to [`exclude`](configuration.md#exclude); to have one installed, start inup in its folder.
+- `yarn.lock` of Yarn 1 and `bun.lockb` don't name the projects of a workspace. There inup goes by the links that the package manager made in the root's `node_modules`. Where they don't show a project either, it isn't installed, and inup says that the workspace doesn't seem to list it (`membershipUnknown` in `notInstalled`): if it is part of the workspace after all, run the install at the root.
+- Yarn 2 and newer refuse to install a project inside another one unless it is a member of its workspace or has a `yarn.lock` of its own. inup writes the new versions, skips the install and says so, in `notInstalled` too, also when it is started in that folder. An empty `yarn.lock` there is enough to have it installed.
+
+If an install fails or the package manager isn't installed, `--apply` exits `2` and names each directory with the command to run there. The version bumps stay written.
 
 When there is nothing it can write, `--apply` prints the report and says what keeps each package as it is: the `--target`, a peer range or a pnpm patch.
 

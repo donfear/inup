@@ -41,10 +41,13 @@ npx inup@latest --apply --verify "npm test" --agent              # all of them
 npx inup@latest undici zod --apply --verify "npm test" --agent   # only these
 ```
 
-`--apply` writes the manifests and runs the project's install. `--verify` runs a command before and
-after, and puts back each upgrade it fails with. Pick one that passes today and is quick: when it
-fails, inup tries the packages one by one. If the tests are slow, verify with the type check and run
-the tests once at the end.
+`--apply` writes the manifests and runs the install of each project they belong to. Templates and
+fixtures that were never installed get the versions only. The report names them under "Versions only,
+no install", and they need no install from you either.
+
+`--verify` runs a command before and after, and puts back each upgrade it fails with. Pick one that
+passes today and is quick: when it fails, inup tries the packages one by one. If the tests are slow,
+verify with the type check and run the tests once at the end.
 
 Without `--verify`, run the build and the tests yourself afterwards.
 

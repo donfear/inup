@@ -1,3 +1,4 @@
+import type { NotInstalledReason } from '../../shared/install-places'
 import type { CooldownHold, DependencyType, HeldVersion, NotOffered } from '../../shared/types'
 import type { HeadlessVulnerability, VersionAdvisory } from '../audit'
 import type { ReleaseHistory } from '../changelog'
@@ -102,6 +103,18 @@ export interface HeadlessFailedLookup {
   catalog?: string // pnpm catalog the range is defined in ('default' or a named catalog)
 }
 
+/** A file that inup writes versions in, but runs no install for. */
+export interface HeadlessNotInstalled {
+  packageJsonPath: string // pnpm-workspace.yaml for catalog entries
+  /**
+   * 'neverInstalled': no workspace lists the project, and it has neither a lockfile nor a
+   * node_modules folder, like a template. 'membershipUnknown': the same, but the lockfile of the
+   * workspace doesn't name its projects, so it may be one of them. 'refusedByYarn': Yarn 2 and newer install a project below
+   * another one only when a workspace lists it or it has a yarn.lock.
+   */
+  reason: NotInstalledReason
+}
+
 export interface HeadlessReportEntry {
   name: string
   current: string // Raw specifier from package.json (with ^/~ prefix)
@@ -153,6 +166,7 @@ export interface HeadlessReport {
   unaudited: HeadlessAuditFailure[] // One entry per registry that failed
   unreadable: UnreadableManifest[] // One entry per file, with the reason
   ignored: string[] // Declared packages the ignore list left out: nothing about them was looked up
+  notInstalled?: HeadlessNotInstalled[] // Present only with --apply: the files it wrote without an install. For an agent always, with those it would write
   cooldown?: HeadlessCooldownStatus // Present only when a release-age cooldown was configured
   changelogs?: ReleaseHistory[] // Present only with --changelog: one entry per outdated package
 }

@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -32,6 +32,7 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 
 import { PackageUpgrader } from '../../../../src/features/upgrade/upgrader'
+import { InstallPlaces } from '../../../../src/shared/install-places'
 import type { PackageManagerInfo, PackageUpgradeChoice } from '../../../../src/shared/types'
 import { diskFull } from '../../../helpers/disk-full'
 
@@ -943,6 +944,205 @@ catalogs:
       } finally {
         logSpy.mockRestore()
       }
+    })
+
+    describe('in projects with other package managers', () => {
+      let log: ReturnType<typeof vi.spyOn>
+      const ran = () =>
+        spawnSyncMock.mock.calls.map(([command, { cwd }]) => `${command} in ${basename(cwd)}`)
+
+      beforeEach(() => {
+        log = vi.spyOn(console, 'log').mockImplementation(() => {})
+      })
+      afterEach(() => log.mockRestore())
+
+      const project = (name: string, lockfile: string, content = '') => {
+        const manifest = writeFixture(join(testDir, name))
+        writeFileSync(join(testDir, name, lockfile), content)
+        return makeChoice(manifest)
+      }
+
+      it('uses that of each project, or what the scan went by', async () => {
+        const choices = [project('a', 'yarn.lock'), project('b', 'bun.lock')]
+        await new PackageUpgrader(makePackageManager()).upgradePackages(choices)
+        expect(ran()).toEqual(['yarn install --no-immutable in a', 'bun install in b'])
+
+        spawnSyncMock.mockClear()
+        const places = new InstallPlaces(makePackageManager(), { forAll: true })
+        await new PackageUpgrader(makePackageManager(), { places }).upgradePackages(choices)
+        expect(ran()).toEqual(['npm --version in a', 'npm --version in b'])
+      })
+
+      it('installs a workspace before the folder that has a lockfile of its own as well', async () => {
+        const root = writeFixture(testDir)
+        writeFileSync(root, '{"workspaces":["packages/*","!packages/old"]}')
+        writeFileSync(join(testDir, 'yarn.lock'), '# yarn lockfile v1\n')
+        const excluded = project('packages/old', 'yarn.lock', '# yarn lockfile v1\n')
+        await new PackageUpgrader(makePackageManager()).upgradePackages([excluded])
+        const yarn = 'yarn install --no-immutable in'
+        expect(ran()).toEqual([`${yarn} ${basename(testDir)}`, `${yarn} old`])
+      })
+
+      it('names each command with its folders, and asks for the one that is missing', async () => {
+        const choices = [
+          project('a', 'yarn.lock'),
+          project('b', 'bun.lock'),
+          project('c', 'yarn.lock'),
+        ]
+        spawnSyncMock.mockReturnValue({ status: 127, signal: null })
+        execSyncMock.mockImplementation((command: string) => {
+          if (command === 'bun --version') throw new Error('bun: command not found')
+        })
+        const { message } = await new PackageUpgrader(makePackageManager())
+          .upgradePackages(choices)
+          .catch((e) => e)
+        const yarn = 'yarn install --no-immutable'
+        expect(message).toBe(
+          [
+            `Upgrades were written, but the install did not finish, so the lockfile is out of date. Run \`${yarn}\` in:`,
+            `  ${join(testDir, 'a')} (${yarn} exited with code 127)`,
+            `  ${join(testDir, 'c')} (${yarn} exited with code 127)`,
+            'Run `bun install` in:',
+            `  ${join(testDir, 'b')} (bun is not installed)`,
+          ].join('\n')
+        )
+      })
+
+      it('starts none where Yarn would refuse to, and says what to do', async () => {
+        const root = project('repo', 'yarn.lock', '__metadata:\n  version: 8\n')
+        const inside = makeChoice(writeFixture(join(testDir, 'repo', 'tools', 'x')))
+        await new PackageUpgrader(makePackageManager()).upgradePackages([root, inside])
+        expect(ran()).toEqual(['yarn install --no-immutable in repo'])
+        const lines = log.mock.calls.map(([line]: unknown[]) => String(line))
+        expect(lines.filter((line: string) => line.includes('No install in'))).toEqual([
+          expect.stringMatching(/tools.x: .*create an empty yarn\.lock in it\.$/),
+        ])
+      })
+
+      it('leaves out what was never installed, and says so in one line for the run', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        const member = makeChoice(writeFixture(join(testDir, 'packages', 'a')))
+        const templates = ['g', 'f', 'e', 'd', 'c', 'b'].map((name) =>
+          makeChoice(writeFixture(join(testDir, 'templates', name)))
+        )
+        const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir })
+        const choices = [...templates, member]
+        expect(upgrader.filesWrittenBy(choices)).toEqual([
+          ...choices.map((choice) => choice.packageJsonPath),
+          join(testDir, 'package-lock.json'),
+        ])
+
+        const said = () =>
+          log.mock.calls.flat().filter((line) => /not installed/i.test(String(line)))
+        await upgrader.upgradePackages(choices)
+        expect(ran()).toEqual([`npm --version in ${basename(testDir)}`])
+        const names = ['b', 'c', 'd', 'e', 'f'].map((name) => `templates/${name}`).join(', ')
+        expect(said().map((line) => stripVTControlCharacters(String(line)).trim())).toEqual([
+          `ℹ️  Not installed: 6 projects that were never installed before (${names} and 1 more)`,
+        ])
+        expect(readFileSync(templates[0].packageJsonPath, 'utf-8')).toContain('^4.17.21')
+
+        // Whatever was left there in the meantime.
+        writeFileSync(join(testDir, 'templates', 'b', 'package-lock.json'), '{}')
+        await upgrader.reinstall(choices)
+        await upgrader.upgradePackages([templates[5]])
+        expect(ran()).toHaveLength(2)
+        expect(said()).toHaveLength(1)
+      })
+
+      it('names them in the order of the files, as the reports do', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        const templates = ['a-b', 'a/x'].map((name) =>
+          makeChoice(writeFixture(join(testDir, 'templates', name)))
+        )
+        const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir })
+        await upgrader.upgradePackages(templates)
+        const said = log.mock.calls.flat().map(String).join('\n')
+        expect(said).toContain('(templates/a/x, templates/a-b)')
+      })
+
+      it('does not call a project never installed where the lockfile cannot tell', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        writeFileSync(join(testDir, 'yarn.lock'), '# yarn lockfile v1\n')
+        const templates = ['b', 'a'].map((name) =>
+          makeChoice(writeFixture(join(testDir, 'templates', name)))
+        )
+        const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir })
+        await upgrader.upgradePackages(templates)
+        await upgrader.reinstall(templates)
+
+        expect(ran()).toEqual([])
+        const said = log.mock.calls
+          .flat()
+          .filter((line) => /not installed|never/i.test(String(line)))
+        expect(said.map((line) => stripVTControlCharacters(String(line)).trim())).toEqual([
+          "ℹ️  Not installed: 2 projects that the workspace doesn't seem to list (templates/a, templates/b). Its lockfile doesn't name its projects: if one of these is part of it, run the install at the workspace's root.",
+        ])
+      })
+
+      it('starts npm in a member of a workspace that is a member itself', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        const inner = join(testDir, 'packages', 'inner')
+        const members = ['b', 'a'].map((name) => makeChoice(writeFixture(join(inner, 'lib', name))))
+        writeFileSync(join(inner, 'package.json'), '{"workspaces":["lib/*"]}')
+        writeFileSync(join(inner, 'package-lock.json'), '{}')
+        const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir })
+        spawnSyncMock.mockReturnValue({ status: 1, signal: null })
+
+        // In packages/inner, npm installs the workspace above it.
+        expect(upgrader.filesWrittenBy(members)).toContain(join(inner, 'package-lock.json'))
+        const { message } = await upgrader.upgradePackages(members).catch((e) => e)
+        expect(ran()).toEqual(['npm install in b'])
+        expect(message).toContain(`${join(inner, 'lib', 'b')} (npm install exited`)
+      })
+
+      it('names the projects and not their workspace when that was never installed', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        const inner = makeChoice(writeFixture(join(testDir, 'packages', 'inner')))
+        const member = makeChoice(writeFixture(join(testDir, 'packages', 'inner', 'lib', 'a')))
+        const manifest = JSON.parse(readFileSync(inner.packageJsonPath, 'utf-8'))
+        writeFileSync(inner.packageJsonPath, JSON.stringify({ ...manifest, workspaces: ['lib/*'] }))
+        const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir })
+        await upgrader.upgradePackages([member, inner])
+        expect(ran()).toEqual([`npm --version in ${basename(testDir)}`])
+        expect(log.mock.calls.join('\n')).toContain(
+          'Not installed: 1 project that was never installed before (packages/inner/lib/a)'
+        )
+      })
+
+      it('says it on stderr in quiet mode, also when an install fails', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        const member = makeChoice(writeFixture(join(testDir, 'packages', 'a')))
+        const template = makeChoice(writeFixture(join(testDir, 'template')))
+        spawnSyncMock.mockReturnValue({ status: 1, signal: null })
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+          const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir, quiet: true })
+          const { message } = await upgrader.upgradePackages([member, template]).catch((e) => e)
+          expect(message).toContain('the install did not finish')
+          expect(message).not.toContain('template')
+          expect(error.mock.calls.join('\n')).toContain(
+            'Not installed: 1 project that was never installed before (template)'
+          )
+          expect(log).not.toHaveBeenCalled()
+        } finally {
+          error.mockRestore()
+        }
+      })
+
+      it('counts every lockfile that is there among the files it can write', () => {
+        writeFileSync(join(testDir, 'pnpm-workspace.yaml'), 'packages: [packages/*]')
+        const member = project(join('packages', 'a'), 'pnpm-lock.yaml')
+        const oldBun = project('b', 'bun.lockb')
+        expect(new PackageUpgrader(makePackageManager()).filesWrittenBy([member, oldBun])).toEqual([
+          member.packageJsonPath,
+          oldBun.packageJsonPath,
+          join(testDir, 'b', 'bun.lock'),
+          join(testDir, 'b', 'bun.lockb'),
+          join(testDir, 'packages', 'a', 'pnpm-lock.yaml'),
+          join(testDir, 'pnpm-lock.yaml'),
+        ])
+      })
     })
 
     it('names every file an upgrade can write: the manifests and each install root lockfile', () => {
