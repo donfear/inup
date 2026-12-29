@@ -6,6 +6,7 @@ import { InstalledVersions } from '../../shared/installed-versions'
 import { compareManifestPaths } from '../../shared/manifest-order'
 import { PackageManagerDetector } from '../../shared/package-manager'
 import { findBlockingPatch } from '../../shared/pnpm-patches'
+import { registryRefusals } from '../../shared/registry/registry-config'
 import { ConsoleUtils } from '../../shared/terminal'
 import type { PackageInfo, PackageUpgradeChoice, UpgradeOptions } from '../../shared/types'
 import { applyVersionPrefix, findHighestPatchVersion } from '../../shared/versions'
@@ -209,6 +210,7 @@ export class HeadlessRunner {
                 global: this.options?.global ?? false,
                 apply: options.apply ?? false,
                 verify: this.options?.verify,
+                refused: registryRefusals(failed),
               })
         )
       } else if (plain) {

@@ -1,7 +1,6 @@
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import semver from 'semver'
 import { debugLog } from './debug-logger'
-import { findUp } from './fs/find-up'
 import { readOptionalText } from './fs/io'
 import type { InstallPlaces } from './install-places'
 import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
@@ -25,6 +24,7 @@ interface PnpmManifest {
  */
 export class PnpmPatches {
   private readonly byDir = new Map<string, PatchSelectors>()
+  private readonly namesByDir = new Map<string, ReadonlySet<string>>()
   /** The `patchedDependencies` in each package.json that the scan has read. */
   private readonly inManifests = new Map<string, unknown>()
 
@@ -38,13 +38,25 @@ export class PnpmPatches {
   /** The version selectors `name`'s patches are pinned to, for the project in `startDir`. */
   pinsFor(startDir: string, name: string): string[] | undefined {
     // Where a project is installed takes a while to find out, and hardly any package has a patch.
-    const isPinned = findUp(startDir, (dir) => this.selectorsIn(dir).has(name) || undefined)
-    if (!isPinned) return undefined
+    if (!this.namesFrom(startDir).has(name)) return undefined
     const pins = this.places
       .of(startDir)
       .filter(({ packageManager }) => packageManager.name === 'pnpm')
       .flatMap(({ dir }) => this.selectorsIn(dir).get(name) ?? [])
     return pins.length > 0 ? pins : undefined
+  }
+
+  /** The packages with a pinned patch in `dir` or in a folder above it. */
+  private namesFrom(dir: string): ReadonlySet<string> {
+    let names = this.namesByDir.get(dir)
+    if (!names) {
+      const own = this.selectorsIn(dir)
+      const parent = dirname(resolve(dir))
+      names = parent === dir ? new Set() : this.namesFrom(parent)
+      if (own.size > 0) names = new Set([...own.keys(), ...names])
+      this.namesByDir.set(dir, names)
+    }
+    return names
   }
 
   private selectorsIn(dir: string): PatchSelectors {

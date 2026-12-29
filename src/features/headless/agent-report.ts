@@ -3,6 +3,7 @@ import { formatAge } from '../../shared/duration'
 import { checkNodeEngineCompatibility } from '../../shared/engines'
 import { describeNotOffered } from '../../shared/offers'
 import { isPackageName } from '../../shared/package-names'
+import type { RegistryRefusal } from '../../shared/registry/registry-config'
 import { shellArgument } from '../../shared/shell-argument'
 import { longestBacktickRun, writeOutLongRuns } from '../../shared/untrusted-text'
 import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
@@ -27,6 +28,8 @@ export interface AgentReportContext {
   apply: boolean
   /** The command every upgrade had to keep passing. */
   verify?: string
+  /** The failed lookups that nobody was asked about, because of the config. */
+  refused?: RegistryRefusal[]
 }
 
 // Up to this many packages, a report has everything about each: the files that declare it and all
@@ -121,7 +124,7 @@ export function renderAgentReport(
     section('Peer ranges, which inup never writes', rowLines(rows.filter((row) => row.peer))),
     section(...cooldownLines(report)),
     section('Newer versions that inup does not offer', notOfferedLines(report)),
-    section('Not checked', uncheckedLines(report, rows)),
+    section('Not checked', uncheckedLines(report, rows, context.refused)),
     ...(report.changelogs ?? []).map(renderHistory),
   ]
   return sections.filter(Boolean).join('\n\n')
@@ -449,12 +452,16 @@ function noInstallLines({ notInstalled = [] }: HeadlessReport): string[] {
   ]
 }
 
+/** `a, b and c` */
+const inWords = (parts: string[]) =>
+  parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+
 function headline(
   report: HeadlessReport,
   own: Row[],
   { apply, verify, only }: AgentReportContext
 ): string[] {
-  const { summary, outdated } = report
+  const { summary, outdated, failed, ignored } = report
   const lines: string[] = []
   if (apply) {
     const upgraded = new Set(writtenIn(report).map((entry) => entry.name)).size
@@ -485,8 +492,36 @@ function headline(
   // `total` counts declarations, as in the JSON: a package once per manifest.
   const scanned = `Scanned ${summary.total} declared ${summary.total === 1 ? 'dependency' : 'dependencies'}`
   const scope = only.length > 0 ? ` for ${only.join(', ')}` : ''
+  // What nobody looked at may have updates, so how much that is goes into the sentence about them.
+  const nothingKnown = summary.failed > 0 && failed.length === summary.total
+  const onlyOne = nothingKnown && summary.failed === 1
+  const unchecked =
+    nothingKnown && !onlyOne
+      ? `none of the ${summary.failed} packages could be checked`
+      : `${onlyOne ? 'the package' : packages(summary.failed)} could not be checked`
+  const { unreadable } = summary
+  const gaps = inWords([
+    ...(summary.failed > 0 ? [`${unchecked}${own.length > 0 ? ' for updates' : ''}`] : []),
+    ...(unreadable > 0
+      ? [`${unreadable} package.json file${unreadable === 1 ? '' : 's'} could not be read`]
+      : []),
+    ...(ignored.length > 0
+      ? [`${ignored.length} ignored package${ignored.length === 1 ? ' was' : 's were'} not checked`]
+      : []),
+  ])
   if (own.length === 0) {
-    lines.push(apply ? `No updates left${scope}.` : `${scanned}${scope}: no updates.`)
+    if (!gaps) {
+      lines.push(apply ? `No updates left${scope}.` : `${scanned}${scope}: no updates.`)
+    } else if (nothingKnown) {
+      lines.push(
+        apply
+          ? `Updates${scope} unknown: ${gaps}.`
+          : `${scanned}${scope}: updates unknown, ${gaps}.`
+      )
+    } else {
+      const none = apply ? `No updates left${scope}` : `${scanned}${scope}: no updates found`
+      lines.push(`${none}, but ${gaps}.`)
+    }
   } else {
     const beyond = names(own.filter((row) => row.beyond && !row.breaks))
     const counts = [
@@ -500,7 +535,10 @@ function headline(
       const vulnerable = names(own.filter((row) => row.advisories.length > 0))
       counts.push(`vulnerable: ${vulnerable}${unknown}`)
     }
-    lines.push(`${apply ? 'Left to do' : scanned}${scope}. Packages ${counts.join(', ')}.`)
+    const besides = gaps ? `; ${gaps}` : ''
+    lines.push(
+      `${apply ? 'Left to do' : scanned}${scope}. Packages ${counts.join(', ')}${besides}.`
+    )
   }
   if (summary.vulnerable === null) lines.push('Vulnerabilities were not checked.')
   else if (own.length === 0 && summary.auditFailed > 0) {
@@ -545,10 +583,10 @@ function nextSteps(
   own: Row[],
   detailed: boolean,
   report: HeadlessReport,
-  { verify, global }: AgentReportContext,
+  { verify, global, refused = [] }: AgentReportContext,
   args: CommandArguments
 ): string[] {
-  const { summary, changelogs } = report
+  const { summary, changelogs, failed } = report
   const inup = global ? 'inup -g' : 'inup'
   const named = `${inup} ${NAMES}`
   const all = args.only === undefined ? named : `${inup} ${args.only}`.trim()
@@ -627,6 +665,22 @@ function nextSteps(
   if (own.some(({ entry }) => entry.installedInCooldown && !entry.vulnerability?.heldFix)) {
     steps.push(
       '- Where a vulnerable version came out within the cooldown, tell the user first. inup never goes back to an older version, so whether to do that is for them to decide.'
+    )
+  }
+  const notAsked = new Set(refused.flatMap((one) => one.packages))
+  if (notAsked.size > 0) {
+    steps.push(
+      '- Where a config file or a variable is why a package was not looked up, fix what "Not checked" names, then run inup again.'
+    )
+  }
+  if (failed.some(({ name }) => !notAsked.has(name))) {
+    steps.push(
+      '- Where a registry lookup failed, run inup again. If it fails again, tell the user: the registry may be down, not have the package, or refuse access, which a warning on stderr says.'
+    )
+  }
+  if (summary.unreadable > 0) {
+    steps.push(
+      '- Fix each package.json that could not be read, then run inup again. One that is broken on purpose, such as a test fixture, can be left out with "exclude" in the config file.'
     )
   }
   if (steps.some((step) => step.startsWith('- `inup'))) {
@@ -716,7 +770,8 @@ function notOfferedLines({ notOffered }: HeadlessReport): string[] {
 
 function uncheckedLines(
   { failed, unaudited, unreadable, ignored }: HeadlessReport,
-  rows: Row[]
+  rows: Row[],
+  refused: RegistryRefusal[] = []
 ): string[] {
   const line = (what: string, all: string[]) =>
     all.length > 0 ? [`- ${what}: ${listSome(all)}`] : []
@@ -728,11 +783,13 @@ function uncheckedLines(
       (entry.vulnerability?.fixUnknown ||
         [...installed, compatible, beyond].some((version) => version && !known.has(version)))
   )
+  const notAsked = new Set(refused.flatMap((one) => one.packages))
   return [
     ...line(
       'Updates unknown, the registry lookup failed',
-      failed.map(({ name }) => name)
+      failed.flatMap(({ name }) => (notAsked.has(name) ? [] : name))
     ),
+    ...refused.flatMap((one) => line(`Updates unknown, ${one.configIssue}`, one.packages)),
     ...unaudited.flatMap(({ registry, reason, packages }) => {
       const who = registry ? `, ${registry} did not answer the advisory request` : ''
       return line(`Vulnerabilities unknown${who} (${reason})`, packages)

@@ -5,6 +5,7 @@ import type { PackageManager } from '../types'
 import { readNpmConfig } from './npm-config'
 import {
   basicAuth,
+  calledOf,
   ENVIRONMENT,
   foldersFrom,
   type NpmConfigSources,
@@ -29,6 +30,8 @@ import {
 export interface RegistryTarget {
   /** Origin the HTTP pool connects to, e.g. `https://registry.company.com`. */
   origin: string
+  /** What to print instead of the origin, where a variable gave it. */
+  shown?: string
   /** Registry URL path prefix ('' for npmjs; Artifactory-style registries nest under one). */
   pathPrefix: string
   /** `authorization` header value (`Bearer …` / `Basic …`) when credentials are configured. */
@@ -100,6 +103,21 @@ export function npmConfigIssues(): string[] {
   return [...loadConfig().issues].sort()
 }
 
+/** Packages that are not looked up, under the issue of the npm config that is why. */
+export interface RegistryRefusal {
+  configIssue: string
+  packages: string[]
+}
+
+export function registryRefusals(packageNames: string[]): RegistryRefusal[] {
+  const refused = new Map<string, string[]>()
+  for (const name of packageNames) {
+    const { issue } = agreedRegistry(scopeOfPackage(name), loadConfig())
+    if (issue) refused.set(issue, [...(refused.get(issue) ?? []), name])
+  }
+  return Array.from(refused, ([configIssue, packages]) => ({ configIssue, packages }))
+}
+
 /** The registry that serves `packageName`, or null when the npm config leaves that open. */
 export function registryTargetFor(
   packageName: string,
@@ -125,17 +143,18 @@ type Registry =
       login?: string
       key: string
       source?: string
+      shown?: string
       issue?: undefined
     }
-  | { url?: undefined; login?: undefined; issue: string }
+  | { url?: undefined; login?: undefined; shown?: undefined; issue: string }
 
 const packagesOf = (key: string): string =>
   key === 'registry'
     ? 'packages without a registry of their own scope'
     : `${key.slice(0, -':registry'.length)} packages`
 
-const unreadableIssue = ({ name, unreadable }: NpmrcSource): string =>
-  `could not read ${name} (${unreadable}), so packages whose registry it may name are not looked up`
+const unreadableIssue = (source: NpmrcSource): string =>
+  `could not read ${calledOf(source)} (${source.unreadable}), so packages whose registry it may name are not looked up`
 
 const unsetVariable = (name: string): string => `uses \${${name}}, which is not set`
 
@@ -162,20 +181,26 @@ function namedRegistry(sources: NpmrcSource[], scope: string | undefined): Regis
       const setting = source.settings.get(key)
       if (setting) {
         const problem = setting.missing ? unsetVariable(setting.missing) : badAddress(setting.value)
-        return problem
-          ? {
-              issue: `${key} in ${source.name} ${problem}, so ${packagesOf(key)} are not looked up`,
-            }
-          : {
-              url: directoryUrl(setting.value),
-              login: loginIn(setting.value),
-              key,
-              source: source.name,
-            }
+        if (problem) {
+          return {
+            issue: `${key} in ${calledOf(source)} ${problem}, so ${packagesOf(key)} are not looked up`,
+          }
+        }
+        const url = directoryUrl(setting.value)
+        const isTold = setting.written === undefined || saysOrigin(setting.written, url)
+        return {
+          url,
+          login: loginIn(setting.value),
+          key,
+          source: calledOf(source),
+          shown: isTold
+            ? undefined
+            : `the registry that ${key} in ${calledOf(source)} takes from a variable`,
+        }
       }
       if (source.scopeMissing && key !== 'registry') {
         return {
-          issue: `a scope in ${source.name} ${unsetVariable(source.scopeMissing)}, so scoped packages without a registry of their own are not looked up`,
+          issue: `a scope in ${calledOf(source)} ${unsetVariable(source.scopeMissing)}, so scoped packages without a registry of their own are not looked up`,
         }
       }
     }
@@ -190,6 +215,10 @@ function badAddress(address: string): string | null {
   const isWeb = URL.canParse(address) && /^https?:$/.test(new URL(address).protocol)
   return isWeb ? null : 'is not a web address'
 }
+
+/** Whether the origin of `url` stands in the address as written, so that printing it tells no more. */
+const saysOrigin = (written: string, url: URL): boolean =>
+  URL.canParse(written) && new URL(written).origin === url.origin
 
 function directoryUrl(address: string): URL {
   const url = new URL(address)
@@ -304,7 +333,7 @@ function groupsKnownTo(holder: NpmrcSource, groups: NpmrcSource[][]): NpmrcSourc
 }
 
 function resolveTarget(scope: string | undefined, npmConfig: NpmConfig): RegistryTarget | null {
-  const { url, login, issue } = agreedRegistry(scope, npmConfig)
+  const { url, login, shown, issue } = agreedRegistry(scope, npmConfig)
   if (!url) {
     npmConfig.issues.add(issue)
     return null
@@ -312,6 +341,7 @@ function resolveTarget(scope: string | undefined, npmConfig: NpmConfig): Registr
 
   return {
     origin: url.origin,
+    ...(shown === undefined ? {} : { shown }),
     pathPrefix: url.pathname.replace(/\/$/, ''),
     authHeader: headerFor(url, scope, npmConfig.orders) ?? npmrcHeader(url, npmConfig) ?? login,
   }

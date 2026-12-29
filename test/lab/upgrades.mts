@@ -97,6 +97,18 @@ const SECTIONS: DependencyType[] = [
 ]
 const isMember = ({ dir }: Manifest) => dir.startsWith('packages/')
 const hasWorkspace = (one: UpgradeCase) => one.manifests.some(isMember) || one.catalogs.length > 0
+
+/**
+ * npm, Yarn and Bun link a member whose version fits, so the registry has no say. pnpm has to be
+ * told to, which the lab never does.
+ */
+const isLocal = (one: UpgradeCase, manifest: Manifest, { name, spec }: Declaration) =>
+  !manifest.own &&
+  one.manager !== 'pnpm' &&
+  one.manifests.some(
+    (other) =>
+      isMember(other) && other.is?.name === name && semver.satisfies(other.is.version, spec)
+  )
 const pathOf = ({ dir }: Manifest) => posix.join(dir, 'package.json')
 const catalogOf = (spec: string) => (spec === 'catalog:' ? 'default' : spec.slice(8))
 const matches = (name: string, patterns: string[] = []) =>
@@ -158,13 +170,6 @@ export function changesOf(one: UpgradeCase): Change[] {
   const scanned = one.manifests.filter(
     (manifest) => !manifest.linked && (!one.from || manifest.dir === one.from)
   )
-  // npm, Yarn and Bun link a member whose version fits. pnpm does so only for `workspace:`.
-  const isLocal = ({ name, spec }: Declaration) =>
-    one.manager !== 'pnpm' &&
-    one.manifests.some(
-      (other) =>
-        isMember(other) && other.is?.name === name && semver.satisfies(other.is.version, spec)
-    )
   const changes: Change[] = []
   const add = (change: Omit<Change, 'to'>) => {
     // The patches of a workspace are for its members.
@@ -176,7 +181,7 @@ export function changesOf(one: UpgradeCase): Change[] {
   for (const manifest of scanned) {
     for (const declaration of manifest.declares) {
       const { type, name, spec } = declaration
-      if (!manifest.own && isLocal(declaration)) continue
+      if (isLocal(one, manifest, declaration)) continue
       // A peer range says what the package supports. Raising it is a person's decision.
       if (type !== 'peerDependencies') add({ file: pathOf(manifest), type, name, from: spec })
     }
@@ -401,10 +406,12 @@ function compare(
 
 /** Declared ranges inup does not handle that newer versions are outside of. */
 function outdatedButSkipped(one: UpgradeCase): string[] {
-  return one.manifests.flatMap(({ declares, linked }) =>
-    declares
-      .filter(({ name, spec, type }) => {
-        if (linked || type === 'peerDependencies') return false
+  return one.manifests.flatMap((manifest) =>
+    manifest.declares
+      .filter((declaration) => {
+        const { name, spec, type } = declaration
+        if (manifest.linked || type === 'peerDependencies') return false
+        if (isLocal(one, manifest, declaration)) return false
         const known = Object.keys(one.packages[name] ?? {})
         if (spec.startsWith('catalog:')) {
           return !one.catalogs.some(

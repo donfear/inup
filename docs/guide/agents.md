@@ -32,7 +32,7 @@ To update npm dependencies, run `npx inup@latest --agent` and follow the steps i
 
 ## What the agent sees
 
-`inup --agent` prints a short Markdown report. It has one line per package, vulnerable ones first, and ends no matter how big the repo is. The commands to run next are in it, so an agent that has never heard of inup can use it.
+`inup --agent` prints a short Markdown report, vulnerable packages first. With up to ten packages to report, each comes with the files that declare it and all its advisories. With more, each has one line, and a section stops after 200 and says how many more there are. The commands to run next are in the report, so an agent that has never heard of inup can use it.
 
 ```
 # inup report
@@ -67,7 +67,7 @@ Scanned 212 declared dependencies. Packages with a compatible update: 9, with a 
 | `inup --apply --verify "npm test" --agent` | The same, and puts back each upgrade that the tests fail with or that can't be installed. Shows the end of the tests' output when they fail, and nothing when they pass. |
 | `inup vite --apply --target latest --agent` | Writes one breaking update. |
 
-Vulnerable packages come sorted by what fixes them: a compatible update, a breaking one, a version that the cooldown or `ignoreMajor` holds back, one that inup [doesn't offer](ci.md#which-versions-are-offered), or nothing yet. The last three are in the report even when there is nothing to upgrade, and a vulnerable version that came out within the cooldown is marked as a possible bad release. inup asks the registry about the installed version and about each version it offers, so "not affected" and "fixes it" are answers, not guesses. What the registry didn't answer, and what your config ignores, is listed under "Not checked".
+Vulnerable packages come sorted by what fixes them: a compatible update, a breaking one, a version that the cooldown or `ignoreMajor` holds back, one that inup [doesn't offer](ci.md#which-versions-are-offered), or nothing yet. The last three are in the report even when there is nothing to upgrade, and a vulnerable version that came out within the cooldown is marked as a possible bad release. inup asks the registry about the installed version and about each version it offers, so "not affected" and "fixes it" are answers, not guesses. What inup couldn't check is listed under "Not checked", with the reason when the config keeps it from asking a registry. Where updates are unknown, a `package.json` couldn't be read or your config ignores a package, the first lines of the report say how many they are. A line that begins with "Vulnerabilities" is only about the advisory check: the updates of those packages can still be known.
 
 Exit codes are the same as for [every other run](cli.md#exit-codes): 0 when it worked, 2 when it failed, with the reason on stderr. The report is all there is on stdout.
 

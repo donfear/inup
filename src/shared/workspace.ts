@@ -1,10 +1,15 @@
+import { readdir } from 'node:fs/promises'
 import { dirname, join, posix, relative, sep } from 'node:path'
 import { findUp } from './fs/find-up'
 import { needTable, readOptionalFile, type UnreadableFileError } from './fs/io'
-import { isWithin } from './fs/paths'
+import type { Link } from './fs/links'
+import { isWithin, realFolder } from './fs/paths'
+import { compareManifestPaths } from './manifest-order'
 import { yarnVersion } from './package-manager-version'
 import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 import type { PackageManager } from './types'
+
+const FOLDERS_AT_ONCE = 8
 
 /*
  * Whose workspace a project belongs to. This decides whose `.npmrc` counts and where the install runs,
@@ -166,6 +171,71 @@ export function findWorkspacesAround(
 
 const strings = (globs: unknown): string[] =>
   Array.isArray(globs) ? globs.filter((glob) => typeof glob === 'string') : []
+
+/**
+ * The folders of the members that the workspace in `root` lists, sorted. Among them can be some
+ * without a package.json, where nothing further down is looked for. pnpm and Yarn 2 and newer
+ * count the root as one. The list alone decides: what a scan leaves out is a member all the same.
+ * `onLinks` gets the links in all folders that were read for it, but for those behind another link.
+ */
+export async function findMembers(
+  root: string,
+  packageManager: PackageManager,
+  read = readOptionalFile,
+  onLinks?: (links: Link[]) => void
+): Promise<string[]> {
+  const list = packageManager === 'pnpm' ? pnpmList(root, read) : manifestList(root, read)
+  const globs = strings(list?.globs)
+  if (globs.length === 0) return []
+  // Yarn 1 asks the registry for a dependency with the name of its root. A Yarn of no known version
+  // counts as a newer one, so the name stays.
+  const countsRoot =
+    packageManager === 'pnpm' || (packageManager === 'yarn' && yarnVersion(root, read) !== 1)
+  const found = new Set(countsRoot ? [root] : [])
+  const named = globs.join()
+  const links: Link[] = []
+  const followed = new Set<string>()
+  /** Adds the members right below `folder`, and returns the folders that can have more of them. */
+  const look = async ({ path: folder, link }: ProjectPath): Promise<ProjectPath[]> => {
+    const below: ProjectPath[] = []
+    const entries = await readdir(folder, { withFileTypes: true }).catch(() => null)
+    if (!entries) return below
+    // A Mac and Windows find it in any case.
+    const isPackage = entries.some(({ name }) => name.toLowerCase() === 'package.json')
+    if (!isPackage && folder !== root) found.delete(folder)
+    for (const entry of entries) {
+      const { name } = entry
+      if (name === 'node_modules' || (name[0] === '.' && !named.includes(name))) continue
+      const path = join(folder, name)
+      let through = link
+      if (entry.isSymbolicLink()) {
+        const target = realFolder(path)
+        if (!link) links.push({ path, target })
+        if (followed.has(target) || isWithin(target, folder)) continue
+        followed.add(target)
+        through = path
+      } else if (!entry.isDirectory()) {
+        continue
+      }
+      if (lists(globs, root, { path, link: through }, packageManager, read)) found.add(path)
+      const inRoot = relative(root, path).split(sep).join('/')
+      if (canHoldMembers(inRoot, globs)) below.push({ path, link: through })
+    }
+    return below
+  }
+  // A few at a time. `**` leads to every folder of a repository, build output included: with all of
+  // them at once, the picker doesn't react to a key until the last one is read.
+  const folders: ProjectPath[] = [{ path: root }]
+  for (let next = 0; next < folders.length; ) {
+    const batch = folders.slice(next, next + FOLDERS_AT_ONCE)
+    next += batch.length
+    for (const below of await Promise.all(batch.map(look))) {
+      for (const folder of below) folders.push(folder)
+    }
+  }
+  onLinks?.(links)
+  return [...found].sort(compareManifestPaths)
+}
 
 /**
  * Whether the globs of the workspace in `root` include `member`. An exclusion wins wherever it stands,

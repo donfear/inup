@@ -31,6 +31,7 @@ vi.mock('../../../../src/shared/fs', () => {
   return {
     findPackageJson: mocks.findPackageJson,
     readPackageJson: mocks.readPackageJson,
+    manifestReader: () => () => Promise.reject(new Error('no manifest')),
     findAllPackageJsonFilesAsync: (...args: any[]) =>
       Promise.resolve(mocks.findAllPackageJsonFilesAsync(...args)).then((files: string[]) => {
         firstManifest = files[0]

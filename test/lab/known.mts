@@ -47,6 +47,11 @@ export const KNOWN: Known[] = [
     ...{ ...root('1.0.0'), manager: 'pnpm', packageManager: 'pnpm@12.21.0' },
     ...{ patches: ['pkg@1.0.0'], patchesInManifest: true },
   }),
+  known('not-upgraded', 'patches count where pnpm 11 and newer no longer read them, in a catalog', {
+    ...{ ...root('catalog:'), manager: 'pnpm', packageManager: 'pnpm@12.21.0' },
+    ...{ patches: ['pkg@1.0.0'], patchesInManifest: true },
+    catalogs: [{ catalog: 'default', name: 'pkg', spec: '^1.0.0' }],
+  }),
   known('wrong-version', 'the day that pnpm and Yarn wait by themselves is not counted', {
     ...{ manager: 'yarn', packageManager: 'yarn@4.19.0' },
     packages: { pkg: { '1.0.0': 400, '1.1.0': 400, '1.2.0': 0 } },
@@ -54,12 +59,6 @@ export const KNOWN: Known[] = [
   known('should-have-stayed', 'the day that pnpm and Yarn wait by themselves is not counted', {
     ...{ manager: 'yarn', packageManager: 'yarn@4.19.0' },
     packages: { pkg: { '1.0.0': 400, '1.1.0': 0 } },
-  }),
-  known('should-have-stayed', 'a member that others depend on by version is looked up', {
-    manifests: [
-      { dir: '', declares: uses() },
-      { dir: 'packages/one', declares: [], is: { name: 'pkg', version: '1.0.0' } },
-    ],
   }),
 ]
 

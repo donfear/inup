@@ -33,8 +33,12 @@ export function findLinks(top: string, enters: (folder: string) => boolean = () 
       else if (entry.isDirectory() && enters(path)) folders.push(path)
     }
   }
-  return links.sort((a, b) => a.path.localeCompare(b.path, 'en'))
+  return sortedLinks(links)
 }
+
+/** In the order of their paths: a disk answers in any order it likes. */
+export const sortedLinks = (links: Link[]): Link[] =>
+  [...links].sort((a, b) => a.path.localeCompare(b.path, 'en'))
 
 function entriesOf(folder: string): Dirent[] {
   try {

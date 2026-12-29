@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
@@ -69,6 +69,12 @@ describe('the picker with nothing to pick', () => {
     mocks.fetchPackageVersions.mockImplementation(
       async (names: string[], opts: { onPackageReady?: (result: unknown) => void }) => {
         for (const packageName of names) {
+          // What the registry client hands back once every retry has failed.
+          if (packageName === 'lost') {
+            const data = { latestVersion: 'unknown', allVersions: [] }
+            opts.onPackageReady?.({ packageName, data })
+            continue
+          }
           const latestVersion = packageName === 'request' ? '2.88.2' : '1.0.0'
           const data = {
             latestVersion,
@@ -105,6 +111,31 @@ describe('the picker with nothing to pick', () => {
   it('says when nobody could be asked', async () => {
     expect(await lastWords({ request: '^2.88.2' }, { status: () => 503 })).toContain(
       '1 package(s) could not be checked for known vulnerabilities — the audit failed.'
+    )
+  }, 30_000)
+
+  it.each([
+    [{ current: '^1.0.0' }, 'No updates found, but 1 package.json file(s) could not be read.'],
+    [
+      { current: '^1.0.0', lost: '^1.0.0' },
+      'No updates found, but 1 package(s) could not be checked and 1 package.json file(s) could not be read.',
+    ],
+  ])(
+    'is not "up to date" with a package.json that cannot be read: %j',
+    async (declared, words) => {
+      mkdirSync(join(root, 'packages', 'a'), { recursive: true })
+      writeFileSync(join(root, 'packages', 'a', 'package.json'), '{ "name": "a", }\n')
+      const printed = await lastWords(declared)
+
+      expect(printed).not.toContain('up to date')
+      expect(printed).toContain(words)
+    },
+    30_000
+  )
+
+  it('says that it is the lookup where nothing else was left unchecked', async () => {
+    expect(await lastWords({ current: '^1.0.0', lost: '^1.0.0' })).toBe(
+      '⚠️  No updates found, but 1 package(s) could not be checked — the registry lookup failed.'
     )
   }, 30_000)
 

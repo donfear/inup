@@ -19,9 +19,9 @@ hand misses workspaces and catalogs.
 npx inup@latest --agent
 ```
 
-This changes nothing. It prints one line per package, vulnerable ones first, and the commands to run
-next, where `NAMES` stands for package names. Add names to look at a few packages only:
-`npx inup@latest react "@babel/*" --agent`.
+This changes nothing. It prints what is outdated or vulnerable, vulnerable packages first, and the
+commands to run next, where `NAMES` stands for package names. Add names to look at a few packages
+only: `npx inup@latest react "@babel/*" --agent`.
 
 Match the work to the request. "Fix the vulnerabilities" is not "update everything": name the
 vulnerable packages in the commands below, and only those are updated. A package can be listed as
@@ -94,7 +94,8 @@ takes every breaking update in the repo at once: only do that when asked to.
   asked. One exception: a pnpm catalog entry that is a peer range in one package and a regular
   dependency in another is upgraded, and a warning on stderr names the packages whose peer range moved.
   Tell the user which.
-- **Not checked** is not up to date. Say which packages inup could not check, and why.
+- **Not checked** is not up to date: while anything is listed there, don't say that everything is
+  current. Say which packages inup could not check, and why.
 
 ## What to tell the user
 

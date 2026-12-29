@@ -118,7 +118,7 @@ export async function startRegistry(
 }
 
 /** A package with nothing but its package.json in it. */
-function tarball(name, version) {
+export function tarball(name, version) {
   const body = Buffer.from(JSON.stringify({ name, version }))
   const octal = (value, length) => `${value.toString(8).padStart(length - 1, '0')}\0`
   const header = Buffer.alloc(512)

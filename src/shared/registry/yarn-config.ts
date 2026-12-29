@@ -1,6 +1,5 @@
 import { join } from 'node:path'
 import { NPM_REGISTRY_URL } from '../config'
-import { expandVariables } from '../expand-variables'
 import { needTable, needText, UnreadableFileError } from '../fs/io'
 import { parseYaml } from '../pnpm-catalogs'
 import {
@@ -9,6 +8,7 @@ import {
   credentialIn,
   ENVIRONMENT,
   environmentSettings,
+  filledSetting,
   foldersFrom,
   homeFolders,
   type NpmrcSource,
@@ -57,7 +57,7 @@ function yarnSource(name: string, data: unknown): NpmrcSource {
   const add = (entry: Record<string, unknown>, key: string, scope?: string) => {
     const { npmRegistryServer: server } = entry
     if (server !== undefined) {
-      settings.set(key, expandVariables(text(server, 'npmRegistryServer')))
+      settings.set(key, filledSetting(text(server, 'npmRegistryServer')))
     }
     // Yarn would send a token that stands alone to a registry that another file names. The user can
     // write it for that registry instead, in npmRegistries.

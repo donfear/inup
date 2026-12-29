@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { takeEarlyHint } from '../../../src/shared/cooldown'
 
 const baseSummary = { total: 0, outdated: 0, major: 0, vulnerable: 0 }
 
@@ -606,6 +607,19 @@ describe('render-pr-body release-age cooldown section', () => {
     }
   })
 
+  it('does not quote the inup config file as if it were the name of a file', async () => {
+    const source = 'the inup config file'
+    const body = await renderPrBody({
+      schemaVersion: 2,
+      summary: { ...baseSummary, total: 12, heldByCooldown: 1 },
+      outdated: [],
+      heldByCooldown: [hold()],
+      cooldown: { minimumReleaseAge: 10080, source, publishTimesAvailable: true },
+    })
+
+    expect(body).toContain('release-age cooldown (7d, from the inup config file)')
+  })
+
   it('warns about a fresh vulnerable version that nothing fixes, and claims no fix', async () => {
     const vulnerability = {
       count: 1,
@@ -719,7 +733,7 @@ describe('render-pr-body release-age cooldown section', () => {
         '> The release-age cooldown (7d, from `pnpm-workspace.yaml`) holds back the fix for a known vulnerability.'
       )
       const line =
-        '> - `@acme/vuln` `^1.0.0` → **`1.0.1`** — 1 advisory(ies), highest 🟣 critical, published 1h ago, 6d left. To take it now: `add "@acme/vuln@1.0.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`.'
+        '> - `@acme/vuln` `^1.0.0` → **`1.0.1`** — 1 advisory(ies), highest 🟣 critical, published 1h ago, 6d left. To take it now: add `@acme/vuln@1.0.1` to `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`.'
       expect(body.split(line)).toHaveLength(2)
       expect(body.indexOf('[!CAUTION]')).toBeLessThan(body.indexOf('### ⏳ Held'))
       // The table has the others: what the warning says is not repeated there.
@@ -727,6 +741,71 @@ describe('render-pr-body release-age cooldown section', () => {
       expect(body).toContain(
         '| `axios` | `1.9.0` | 30m ago | 23h | 1 | 🔴 not fixed by any upgrade |'
       )
+    })
+
+    // Made with the function that writes it, so that the two can't come to differ.
+    const npm = { key: 'min-release-age-exclude', file: '~/.npmrc', takesVersions: false }
+    const yarn = { key: 'npmPreapprovedPackages', file: '.yarnrc.yml', takesVersions: true }
+    const bun = { key: 'minimumReleaseAgeExcludes', file: '~/.bunfig.toml', takesVersions: true }
+    const own = {
+      key: 'minimumReleaseAgeExclude',
+      file: 'the inup config file',
+      takesVersions: true,
+    }
+    it.each([
+      [
+        "npm's list",
+        takeEarlyHint('ws', { version: '8.23.0', ageMinutes: 60 }, npm),
+        'add `ws` to `min-release-age-exclude` in `~/.npmrc`',
+      ],
+      [
+        "Yarn's list",
+        takeEarlyHint('ws', { version: '8.23.0', ageMinutes: 60 }, yarn),
+        'add `ws@8.23.0` to `npmPreapprovedPackages` in `.yarnrc.yml`',
+      ],
+      [
+        "Bun's list",
+        takeEarlyHint('@a/ws', { version: '8.23.0', ageMinutes: 60 }, bun),
+        'add `@a/ws@8.23.0` to `minimumReleaseAgeExcludes` in `~/.bunfig.toml`',
+      ],
+      [
+        'the list of the inup config',
+        takeEarlyHint('ws', { version: '8.23.0', ageMinutes: 60 }, own),
+        'add `ws@8.23.0` to `minimumReleaseAgeExclude` in the inup config file',
+      ],
+      [
+        'two lists',
+        takeEarlyHint('ws', { version: '8.23.0', ageMinutes: 60 }, own, {
+          minutes: 1440,
+          exclude: [],
+          excludeSetting: npm,
+        }),
+        'add `ws@8.23.0` to `minimumReleaseAgeExclude` in the inup config file and `ws` to `min-release-age-exclude` in `~/.npmrc`',
+      ],
+      [
+        'a sentence that goes on, which is quoted whole',
+        'add "ws" to key in .npmrc, then install',
+        '`add "ws" to key in .npmrc, then install`',
+      ],
+      [
+        'a sentence that starts with other words, which is quoted whole',
+        'first add "ws" to key in .npmrc',
+        '`first add "ws" to key in .npmrc`',
+      ],
+      [
+        'a sentence of another kind, which is quoted whole',
+        'ask `whoever` runs the registry',
+        '``ask `whoever` runs the registry``',
+      ],
+    ])('says in words how to take it, with code for the names: %s', async (_, takeEarly, said) => {
+      const found = { ...vulnerability, heldFix: { ...vulnerability.heldFix, takeEarly } }
+      const body = await renderPrBody({
+        schemaVersion: 2,
+        summary: { ...baseSummary, total: 1, heldByCooldown: 1 },
+        outdated: [],
+        heldByCooldown: [held({ vulnerability: found })],
+      })
+      expect(body).toContain(` To take it now: ${said}.\n`)
     })
 
     it('says how many it fixes, and leaves the wait off once it is over', async () => {
@@ -759,7 +838,7 @@ describe('render-pr-body release-age cooldown section', () => {
         ' — 1 advisory(ies), fixes 1, has 2 of its own, highest 🟣 critical, published 1h ago, 6d left.'
       )
       expect(body).toContain(
-        'in pnpm-workspace.yaml`. **`3.0.0`** fixes it, but `ignoreMajor` and the cooldown hold it back.\n'
+        'in `pnpm-workspace.yaml`. **`3.0.0`** fixes it, but `ignoreMajor` and the cooldown hold it back.\n'
       )
     })
 

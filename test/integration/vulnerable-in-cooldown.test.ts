@@ -76,7 +76,8 @@ describe('vulnerable packages without an update, under a release-age cooldown', 
     // What the GitHub Action makes of it.
     const body = render(report)
     for (const name of ['fresh', 'waiting', 'stuck']) {
-      expect(body.match(new RegExp(`\`${name}\``, 'g')), name).toHaveLength(1)
+      // How to take a held version names it as well: "add `waiting` to …".
+      expect(body.match(new RegExp(`(?<!add )\`${name}\``, 'g')), name).toHaveLength(1)
     }
     expect(body.match(/\[!CAUTION\]/g)).toHaveLength(2)
     expect(body).toContain('**3** with a known vulnerability (**3** without an upgrade).')
@@ -86,7 +87,7 @@ describe('vulnerable packages without an update, under a release-age cooldown', 
     setUp()
     const { stdout } = await cli.inup(['--agent'])
 
-    expect(stdout).toContain('vulnerable: 3.')
+    expect(stdout).toContain('vulnerable: 3; 1 ignored package was not checked.')
     const none = sectionOf(stdout, 'Vulnerable: no update fixes everything')
     expect(none).toMatch(
       /^- fresh \^2\.0\.0: high, 1 advisory; there is no newer version; the declared version came out 2d ago, within the release-age cooldown, so it may be a bad release/m

@@ -157,7 +157,7 @@ inup --json | jq -r '.vulnerableWithoutUpdate[]
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `registry` | `string \| null` | Its scheme, host and port, such as `https://npm.example.com`. Never the path or credentials, because either may hold a token. `null` when the npm config names no usable registry for the packages. |
+| `registry` | `string \| null` | Its scheme, host and port, such as `https://npm.example.com`. Never the path or credentials, because either may hold a token. Where a variable of the npm config gave the address, words that name the setting and its file instead, so that no report prints what the variable holds. `null` when the npm config names no usable registry for the packages. |
 | `reason` | `string` | What went wrong, such as `API returned HTTP 503`. |
 | `packages` | `string[]` | The names of the packages that were not checked. |
 
@@ -241,7 +241,9 @@ Like `heldByCooldown`, the array carries one entry per location and `summary.fai
 | `packageJsonPath` | `string` | File the range is declared in — `pnpm-workspace.yaml` for catalog entries. |
 | `catalog` | `string?` | Present only for pnpm catalog entries: the catalog name. |
 
-A failed lookup for one of the repo's own packages — a name matching the `name` of any `package.json` inup scanned — is not listed: a workspace package referenced by a version range rather than `workspace:` is often private and never published, so the registry not having it is expected. Local packages the registry does have are checked like any other.
+A dependency that your package manager links to a package of the workspace is not looked up and appears nowhere in the report. One whose range fits a private package of the workspace but is not linked, or one where that can't be told, is in `failed`, because its name is not sent to a registry ([which ones are linked](faq.md#what-about-dependencies-between-the-packages-of-my-workspace)).
+
+Any other dependency with the name of one of the repo's own packages (the `name` of any `package.json` inup scanned) is looked up. If that fails, it is not listed: such a package is often private and never published, so the registry not having it is expected.
 
 ## `UnreadableManifest`
 

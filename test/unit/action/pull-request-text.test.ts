@@ -146,6 +146,37 @@ describe('text from strangers in the pull request', () => {
     }
   })
 
+  // The sentence about taking a held version early is not quoted whole: it has words of its own and
+  // names between them. Here a stranger writes each name, and more around them.
+  it('is quoted in the sentence about taking a held version early', () => {
+    const bodyWith = (takeEarly: string) => {
+      // A copy: the reports share the held fix.
+      const report = structuredClone(fullReport())
+      const [held] = report.vulnerableWithoutUpdate.flatMap(
+        (one) => one.vulnerability.heldFix ?? []
+      )
+      held.takeEarly = takeEarly
+      const body = render(report, { root: '/repo' })
+      expect(body).toContain(' To take it now: ')
+      return body
+    }
+    for (const [attack, text] of Object.entries(ATTACKS)) {
+      const [name, word] = [text.replaceAll('"', ''), text.replace(/[\s"]/g, '')]
+      for (const takeEarly of [
+        `add "${name}" to key in ${word}`,
+        `add "a" to ${MARK} in file and "${name}" to ${MARK} in ${word}`,
+        `add "a" to key in ${word} and "b" to key in the inup config file`,
+        `add "a" to key in file, then ${text}`,
+        `add "a" to key in file and ${text}`,
+        `add "a" to ${text} in file`,
+        `add "a" to key in ${text}`,
+        `${text} add "a" to key in file`,
+      ]) {
+        expect(strangersIn(bodyWith(takeEarly)), `${attack}: ${takeEarly}`).toEqual([])
+      }
+    }
+  })
+
   it('is quoted when the text is cut short, too', () => {
     const [text] = Object.values(ATTACKS)
     const all = textsIn(fullReport()).reduce(

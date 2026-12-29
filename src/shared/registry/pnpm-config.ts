@@ -1,17 +1,19 @@
 import { join } from 'node:path'
 import semver from 'semver'
-import { type ExpandedText, expandVariables } from '../expand-variables'
 import { asTable, needTable, needText, UnreadableFileError } from '../fs/io'
 import { parseYaml } from '../pnpm-catalogs'
+import { singleLine } from '../terminal/text'
 import {
   type Credential,
   credentialIn,
   ENVIRONMENT,
   environmentSettings,
+  filledSetting,
   homeFolders,
   type NpmrcSource,
   npmrcSource,
   readSource,
+  type Setting,
   sourceFrom,
   unreadableSource,
 } from './npmrc'
@@ -27,7 +29,7 @@ const keyOf = (scope: string): string =>
 export const pnpmSource = (
   name: string,
   data: Record<string, unknown>,
-  read: (text: string) => ExpandedText = (value) => ({ value })
+  read: (text: string) => Setting = (value) => ({ value })
 ): NpmrcSource =>
   sourceFrom(name, () => {
     const settings: NpmrcSource['settings'] = new Map()
@@ -135,7 +137,7 @@ export interface PnpmGlobals {
    * The file that takes the place of `~/.npmrc`. Without one it is the one that npm would read.
    * `onlyByVersion`: nothing names it, it is what this version reads instead of that one.
    */
-  userFile?: { path: string; fromVariable: boolean; onlyByVersion?: boolean }
+  userFile?: { path: string; shown?: string; fromVariable: boolean; onlyByVersion?: boolean }
 }
 
 /**
@@ -182,7 +184,7 @@ export function readPnpmGlobals(
       registry: reads('yamlRegistry') ? data.registry : undefined,
       registries: reads('yamlRegistries') ? data.registries : undefined,
     }
-    return pnpmSource(name, counted, expandVariables)
+    return pnpmSource(name, counted, filledSetting)
   })
   const auth = reads('auth')
     ? yaml
@@ -190,15 +192,21 @@ export function readPnpmGlobals(
         .map(({ name, data }) => pnpmAuthSource(name, data._auth))
     : []
 
-  const fromYaml = yaml
-    .map(({ data }) => data.npmrcAuthFile)
-    .find((path) => typeof path === 'string')
+  const naming = yaml.find(({ data }) => typeof data.npmrcAuthFile === 'string')
+  const fromYaml = naming?.data.npmrcAuthFile as string | undefined
   const named = reads('upperCase')
     ? (variable('pnpm', 'npmrc_auth_file') ?? variable('pnpm', 'userconfig'))
     : undefined
   let userFile: PnpmGlobals['userFile']
   if (named) userFile = { path: named, fromVariable: true }
-  else if (fromYaml) userFile = { path: expandVariables(fromYaml).value, fromVariable: false }
+  else if (naming && fromYaml) {
+    const { value, written } = filledSetting(fromYaml)
+    const shown =
+      written === undefined
+        ? undefined
+        : `the file named by npmrcAuthFile=${singleLine(written)} in ${naming.name}`
+    userFile = { path: value, shown, fromVariable: false }
+  }
   // Before 11.0.6 pnpm took no file from any variable, `npm_config_userconfig` included.
   else if (!reads('upperCase')) {
     userFile = { path: '~/.npmrc', fromVariable: false, onlyByVersion: true }
