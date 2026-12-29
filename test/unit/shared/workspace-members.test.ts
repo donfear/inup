@@ -396,6 +396,21 @@ describe('WorkspaceMembers', () => {
     expect((await use('examples/one', 'ui', '^1.0.0')).result).toBe('registry')
   })
 
+  it.each([
+    ['has no member at all', 'tools'],
+    ['has other members', 'tools/packages/app'],
+  ])('keeps it below a workspace inside its folder that %s', async (_, folder) => {
+    manifest('packages/ui', { name: 'ui', version: '1.0.0', private: true })
+    manifest('tools', { workspaces: ['packages/*'] })
+    if (folder !== 'tools') manifest(folder, {})
+    const members = new WorkspaceMembers(new InstallPlaces(NPM, { cwd: root }), root)
+
+    await members.load(root, true)
+    await members.load(join(root, folder), folder === 'tools')
+
+    expect(members.use(join(root, folder, 'package.json'), 'ui', '^1.0.0')).toBe('withheld')
+  })
+
   it('knows a member only in its own workspace', async () => {
     manifest('packages/ui', { name: 'ui', version: '1.0.0' })
     manifest('examples/one', {})
