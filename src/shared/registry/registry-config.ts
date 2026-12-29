@@ -100,6 +100,21 @@ export function npmConfigIssues(): string[] {
   return [...loadConfig().issues].sort()
 }
 
+/** Packages that are not looked up, under the issue of the npm config that is why. */
+export interface RegistryRefusal {
+  configIssue: string
+  packages: string[]
+}
+
+export function registryRefusals(packageNames: string[]): RegistryRefusal[] {
+  const refused = new Map<string, string[]>()
+  for (const name of packageNames) {
+    const { issue } = agreedRegistry(scopeOfPackage(name), loadConfig())
+    if (issue) refused.set(issue, [...(refused.get(issue) ?? []), name])
+  }
+  return Array.from(refused, ([configIssue, packages]) => ({ configIssue, packages }))
+}
+
 /** The registry that serves `packageName`, or null when the npm config leaves that open. */
 export function registryTargetFor(
   packageName: string,

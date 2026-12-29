@@ -850,6 +850,81 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
     )
   })
 
+  describe('when something could not be checked', () => {
+    const current = pkg('zod', { isOutdated: false })
+    const lost = (name: string) => makePackageInfo({ name, isOutdated: false, lookupFailed: true })
+    const skipped = (names: string[], all: PackageInfo[], unreadable = 0) =>
+      render(
+        [],
+        {},
+        {
+          all,
+          ignored: names,
+          unreadable: Array.from({ length: unreadable }, (_, i) => ({
+            packageJsonPath: `/repo/${i}/package.json`,
+            reason: 'broken',
+          })),
+        }
+      ).split('\n\n')[1]
+
+    it('says how much in the sentence about the updates', () => {
+      expect(skipped([], [current], 2)).toBe(
+        'Scanned 1 declared dependency: no updates found, but 2 package.json files could not be read.'
+      )
+      expect(skipped(['a'], [current, lost('b')])).toBe(
+        'Scanned 2 declared dependencies: no updates found, but 1 package could not be checked and 1 ignored package was not checked.'
+      )
+      expect(skipped(['a', 'b'], [], 1)).toBe(
+        'Scanned 0 declared dependencies: no updates found, but 1 package.json file could not be read and 2 ignored packages were not checked.'
+      )
+    })
+
+    it('counts a package once, however many manifests declare it', () => {
+      const other = { ...lost('a'), packageJsonPath: '/repo/b/package.json' }
+      expect(skipped([], [lost('a'), other])).toBe(
+        'Scanned 2 declared dependencies: updates unknown, the package could not be checked.'
+      )
+    })
+
+    it('keeps the filter of the run in that sentence', () => {
+      const all = [current, lost('lost')]
+      expect(render([], { only: ['zod', 'lost'] }, { all })).toContain(
+        'Scanned 2 declared dependencies for zod, lost: no updates found, but 1 package could not be checked.\n'
+      )
+      expect(render([], { only: ['zod', 'lost'], apply: true }, { all })).toContain(
+        'Nothing was written.\nNo updates left for zod, lost, but 1 package could not be checked.'
+      )
+      expect(render([], { only: ['lost'], apply: true }, { all: [lost('lost')] })).toContain(
+        'Nothing was written.\nUpdates for lost unknown: the package could not be checked.'
+      )
+    })
+
+    it('lists apart what was not looked up because of the config, under each reason', () => {
+      const all = ['a', 'b', 'c', 'd'].map(lost)
+      const refused = [
+        { configIssue: 'registry in /repo/.npmrc is empty', packages: ['a', 'c'] },
+        { configIssue: 'could not read /repo/bunfig.toml (it is not valid TOML)', packages: ['b'] },
+      ]
+      const report = render([], { refused }, { all })
+
+      expect(section(report, 'Not checked')).toEqual([
+        '- Updates unknown, the registry lookup failed: d',
+        '- Updates unknown, `registry in /repo/.npmrc is empty`: a, c',
+        '- Updates unknown, `could not read /repo/bunfig.toml (it is not valid TOML)`: b',
+      ])
+      expect(section(report, 'Next steps')).toHaveLength(2)
+    })
+
+    it('asks to run it again only for what the registry did not answer', () => {
+      const refused = [{ configIssue: 'registry in /repo/.npmrc is empty', packages: ['a'] }]
+      const steps = section(render([], { refused }, { all: [lost('a')] }), 'Next steps')
+
+      expect(steps).toEqual([
+        '- Where a config file or a variable is why a package was not looked up, fix what "Not checked" names, then run inup again.',
+      ])
+    })
+  })
+
   describe('commands', () => {
     const commands = (context: Partial<AgentReportContext>) =>
       section(render([makePackageInfo()], context), 'Next steps')?.flatMap(

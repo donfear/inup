@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 import {
   clearRegistryTargetCache,
   npmConfigIssues,
+  registryRefusals,
   registryTargetFor,
   scopeOfPackage,
   useNpmConfigFrom,
@@ -182,6 +183,31 @@ describe('registry-config', () => {
       // from one injected config into the next.
       expect(withOverride?.origin).toBe('https://registry.example.com')
       expect(withDifferentOverride?.origin).toBe('https://other.example.com')
+    })
+  })
+
+  describe('registryRefusals', () => {
+    it('groups the names that are not looked up under the warning that says why', () => {
+      const project = join(root, 'refusing')
+      mkdirSync(project)
+      writeFileSync(join(project, 'package.json'), '{}')
+      writeFileSync(join(project, '.npmrc'), '@a:registry=nowhere\n@b:registry=\n')
+      useNpmConfigFrom(project)
+      const names = ['@a/one', 'plain', '@b/two', '@a/three']
+      for (const name of names) registryTargetFor(name)
+
+      const file = join(project, '.npmrc')
+      expect(registryRefusals(names)).toEqual([
+        {
+          configIssue: `@a:registry in ${file} is not a web address, so @a packages are not looked up`,
+          packages: ['@a/one', '@a/three'],
+        },
+        {
+          configIssue: `@b:registry in ${file} is empty, so @b packages are not looked up`,
+          packages: ['@b/two'],
+        },
+      ])
+      expect(npmConfigIssues()).toEqual(registryRefusals(names).map((one) => one.configIssue))
     })
   })
 

@@ -61,6 +61,8 @@ const FIELDS: Record<string, (text: string, root: string) => string | undefined>
   name: identity,
   only: identity,
   packages: identity,
+  // A sentence of inup's own around names of files and variables: all of it stays as it is.
+  configIssue: identity,
   ignored: identity,
   catalog: identity,
   heldByPatch: identity,

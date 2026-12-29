@@ -30,6 +30,7 @@ const context = (): AgentReportContext => ({
   global: false,
   apply: false,
   verify: 'npm test',
+  refused: [{ configIssue: 'registry in .npmrc is empty', packages: ['zod'] }],
 })
 
 /** Repositories of both sizes, looked at and upgraded. */
