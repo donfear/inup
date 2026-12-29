@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { KNOWN, knownFailure } from '../../lab/known.mts'
 import {
   changesOf,
+  installsOf,
   mainFinding,
   randomUpgrade,
   render,
@@ -112,6 +113,15 @@ describe('changesOf', () => {
   })
 })
 
+describe('changesOf a repository with a pnpm patch', () => {
+  it('holds the package back in the workspace, not in a project beside it', () => {
+    const declares = [{ type: 'dependencies' as const, name: 'pkg', spec: '^1.2.3' }]
+    const manifests = ['', 'packages/one', 'examples/demo'].map((dir) => ({ dir, declares }))
+    const changes = changesOf(repository({ manager: 'pnpm', manifests, patches: ['pkg@1.2.3'] }))
+    expect(changes.map(({ file }) => file)).toEqual(['examples/demo/package.json'])
+  })
+})
+
 describe('render', () => {
   it('changes nothing but the versions, whatever the file looks like', () => {
     for (const layout of ['tabs', 'crlf', 'bom', 'one-line', 'no-final-newline'] as const) {
@@ -129,6 +139,41 @@ describe('render', () => {
   })
 })
 
+describe('installsOf', () => {
+  const declares = [{ type: 'dependencies' as const, name: 'pkg', spec: '^1.2.3' }]
+  const [root, member] = repository().manifests
+  const template = { dir: 'templates/app', declares }
+  const demo = (own: 'npm' | 'pnpm' | 'yarn') => ({ dir: 'examples/demo', declares, own })
+  const [NPM, PNPM, YARN] = [
+    ...['npm install', 'pnpm install --no-frozen-lockfile', 'yarn install --no-immutable'],
+  ]
+
+  it.each([
+    ['members once at the root', 'npm', [root, member], [`${NPM} in .`]],
+    ['no template in a workspace', 'npm', [root, member, template], [`${NPM} in .`]],
+    [
+      ...(['any nested project without a workspace', 'yarn', [root, template]] as const),
+      [`${YARN} in .`, `${YARN} in templates/app`],
+    ],
+    [
+      ...(['a project of its own with its own package manager', 'npm'] as const),
+      [root, member, demo('yarn')],
+      [`${NPM} in .`, `${YARN} in examples/demo`],
+    ],
+    [
+      ...(['one below a pnpm workspace as one outside of it', 'pnpm'] as const),
+      [root, member, demo('pnpm')],
+      [`${PNPM} --ignore-workspace in examples/demo`, `${PNPM} in .`],
+    ],
+    [
+      ...(['one of pnpm below another workspace', 'npm', [root, member, demo('pnpm')]] as const),
+      [`${NPM} in .`, `${PNPM} in examples/demo`],
+    ],
+  ] as const)('has %s', (_name, manager, manifests, installs) => {
+    expect(installsOf(repository({ manager, manifests: [...manifests] }))).toEqual(installs)
+  })
+})
+
 describe('randomUpgrade', () => {
   it('makes the same repository from the same seed, and all kinds from many', () => {
     expect(randomUpgrade(7)).toEqual(randomUpgrade(7))
@@ -139,7 +184,7 @@ describe('randomUpgrade', () => {
       ...['another package manager', 'bom', 'catalog', 'cooldownDays', 'crlf', 'decoys', 'from'],
       ...['ignore', 'ignoreMajor', 'json', 'latest', 'one-line', 'only', 'patch', 'patches'],
       ...['peerDependencies', 'picker', 'prerelease', 'project of its own', 'saveExact', 'symlink'],
-      ...['tabs', 'verify', 'failing install', 'workspace', 'below 1.0.0'],
+      ...['tabs', 'template', 'verify', 'failing install', 'workspace', 'below 1.0.0'],
     ]) {
       expect(seen).toContain(trait)
     }
@@ -217,10 +262,10 @@ describe('mainFinding', () => {
 
 describe('knownFailure', () => {
   it('goes by the check and by everything the entry names', () => {
-    const symlink = KNOWN.find(({ traits }) => traits.includes('symlink'))
-    expect(knownFailure('should-have-stayed', ['symlink', 'tabs'])).toBe(symlink)
-    expect(knownFailure('wrong-version', ['symlink'])).toBeUndefined()
-    expect(knownFailure('should-have-stayed', ['tabs'])).toBeUndefined()
+    const missing = KNOWN.find(({ traits }) => traits.includes('catalog'))
+    expect(knownFailure('silent-skip', ['catalog', 'tabs'])).toBe(missing)
+    expect(knownFailure('wrong-version', ['catalog'])).toBeUndefined()
+    expect(knownFailure('silent-skip', ['tabs'])).toBeUndefined()
   })
 
   it('has no entry that would explain too much', () => {

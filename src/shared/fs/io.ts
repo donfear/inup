@@ -168,7 +168,8 @@ export interface DeclaredDependency {
 export async function collectDependenciesAsync(
   packageJsonPath: string,
   localNames?: Set<string>,
-  onUnreadable?: (reason: string) => void
+  onUnreadable?: (reason: string) => void,
+  onManifest?: (manifest: PackageJson) => void
 ): Promise<DeclaredDependency[]> {
   let packageJson: PackageJson
   try {
@@ -178,6 +179,7 @@ export async function collectDependenciesAsync(
     return []
   }
 
+  onManifest?.(packageJson)
   if (typeof packageJson.name === 'string') localNames?.add(packageJson.name)
   const deps: DeclaredDependency[] = []
   const depTypes: Array<

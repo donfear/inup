@@ -3,6 +3,8 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { InstallPlaces } from '../../../src/shared/install-places'
+import { PackageManagerDetector } from '../../../src/shared/package-manager'
 import { findBlockingPatch, PnpmPatches } from '../../../src/shared/pnpm-patches'
 
 // A top-level import of yaml would run this factory as soon as pnpm-patches loads. The
@@ -15,7 +17,9 @@ vi.mock('yaml', async (importOriginal) => {
 
 // The two halves as callers combine them: read the pins, then test a target against them.
 class Patches {
-  private readonly patches = new PnpmPatches()
+  private readonly patches = new PnpmPatches(
+    new InstallPlaces(PackageManagerDetector.getInfo('pnpm'))
+  )
   findBlockingPatch(dir: string, name: string, version: string): string | null {
     return findBlockingPatch(name, this.patches.pinsFor(dir, name), version)
   }
@@ -50,11 +54,27 @@ describe('PnpmPatches', () => {
     expect(patches.findBlockingPatch(root, '@scope/pkg', '1.0.1')).toBe('@scope/pkg@1.0.0')
   })
 
-  it('finds the workspace root from a member directory', () => {
-    workspace('patchedDependencies:\n  next@16.3.5: patches/next.patch\n')
-    const member = join(root, 'apps', 'web')
-    mkdirSync(member, { recursive: true })
-    expect(new Patches().findBlockingPatch(member, 'next', '16.4.0')).toBe('next@16.3.5')
+  it('takes the patches of the workspace for its members only', () => {
+    workspace('packages: [apps/*]\npatchedDependencies:\n  next@16.3.5: patches/next.patch\n')
+    const patches = new Patches()
+    const project = (path: string, files: Record<string, unknown> = {}) => {
+      mkdirSync(join(root, path), { recursive: true })
+      for (const [name, content] of Object.entries(files)) {
+        writeFileSync(join(root, path, name), JSON.stringify(content))
+      }
+      return join(root, path)
+    }
+    expect(patches.findBlockingPatch(project('apps/web'), 'next', '16.4.0')).toBe('next@16.3.5')
+
+    // pnpm installs this one by itself, with the patches it names itself.
+    const pnpm = { patchedDependencies: { 'react@19.0.0': 'react.patch' } }
+    const example = project('examples/a', { 'package.json': { pnpm } })
+    expect(patches.findBlockingPatch(example, 'next', '16.4.0')).toBeNull()
+    expect(patches.findBlockingPatch(example, 'react', '19.1.0')).toBe('react@19.0.0')
+
+    // To npm the field of pnpm means nothing.
+    const npm = project('examples/b', { 'package.json': { pnpm }, 'package-lock.json': {} })
+    expect(patches.findBlockingPatch(npm, 'react', '19.1.0')).toBeNull()
   })
 
   it('lets a bump through when a range patch still covers the target', () => {
@@ -102,6 +122,32 @@ describe('PnpmPatches', () => {
     expect(new Patches().findBlockingPatch(root, 'react', '19.1.0')).toBe('react@19.0.0')
     expect(nodeRequire.cache[yamlPath]).toBeDefined()
     expect(yamlImports.count).toBe(0)
+  })
+
+  it('asks where a project is installed only for a package with a patch', () => {
+    // Finding that out walks the whole repository.
+    workspace('patchedDependencies:\n  next@16.3.5: patches/next.patch\n')
+    const places = { of: vi.fn(() => []) }
+    const patches = new PnpmPatches(places as unknown as InstallPlaces)
+    expect(patches.pinsFor(root, 'react')).toBeUndefined()
+    expect(places.of).not.toHaveBeenCalled()
+    expect(patches.pinsFor(root, 'next')).toBeUndefined()
+    expect(places.of).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes what the scan found in a package.json instead of reading it again', () => {
+    manifest({})
+    const patches = new PnpmPatches(new InstallPlaces(PackageManagerDetector.getInfo('pnpm')))
+    patches.scanned(root, { pnpm: { patchedDependencies: { 'next@16.3.5': 'next.patch' } } })
+    expect(patches.pinsFor(root, 'next')).toEqual(['16.3.5'])
+
+    // And the workspace file beside it is still read.
+    workspace('patchedDependencies:\n  react@19.0.0: patches/react.patch\n')
+    const none = new PnpmPatches(new InstallPlaces(PackageManagerDetector.getInfo('pnpm')))
+    manifest({ pnpm: { patchedDependencies: { 'next@16.3.5': 'next.patch' } } })
+    none.scanned(root, {})
+    expect(none.pinsFor(root, 'next')).toBeUndefined()
+    expect(none.pinsFor(root, 'react')).toEqual(['19.0.0'])
   })
 
   it('reads each directory once', () => {

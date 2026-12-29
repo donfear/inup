@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -119,14 +119,6 @@ describe('Package Manager Integration Tests', () => {
       expect(pm.installCommand).toBe('pnpm install')
       expect(pm.workspaceFile).toBe('pnpm-workspace.yaml')
     })
-
-    it('should detect pnpm workspace configuration', () => {
-      createTestPackage(testDir)
-      writeFileSync(join(testDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*')
-
-      const root = PackageManagerDetector.findWorkspaceRoot(testDir, 'pnpm')
-      expect(root).toBe(testDir)
-    })
   })
 
   describe('bun', () => {
@@ -161,46 +153,6 @@ describe('Package Manager Integration Tests', () => {
       const pm = PackageManagerDetector.detect(testDir)
       expect(pm.name).toBe('bun')
       expect(pm.installCommand).toBe('bun install')
-    })
-  })
-
-  describe('workspace detection', () => {
-    it('should detect npm/yarn workspaces from package.json', () => {
-      writeFileSync(
-        join(testDir, 'package.json'),
-        JSON.stringify({
-          name: 'monorepo',
-          version: '1.0.0',
-          workspaces: ['packages/*'],
-        })
-      )
-
-      const pkgDir = join(testDir, 'packages', 'pkg-a')
-      mkdirSync(pkgDir, { recursive: true })
-      createTestPackage(pkgDir)
-
-      const root = PackageManagerDetector.findWorkspaceRoot(pkgDir, 'npm')
-      expect(root).toBe(testDir)
-    })
-
-    it('should detect yarn berry workspace format', () => {
-      writeFileSync(
-        join(testDir, 'package.json'),
-        JSON.stringify({
-          name: 'monorepo',
-          version: '1.0.0',
-          workspaces: {
-            packages: ['packages/*'],
-          },
-        })
-      )
-
-      const pkgDir = join(testDir, 'packages', 'pkg-a')
-      mkdirSync(pkgDir, { recursive: true })
-      createTestPackage(pkgDir)
-
-      const root = PackageManagerDetector.findWorkspaceRoot(pkgDir, 'yarn')
-      expect(root).toBe(testDir)
     })
   })
 })

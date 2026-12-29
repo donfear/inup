@@ -209,4 +209,15 @@ describe("the package manager's own release-age cooldown", () => {
     },
     20_000
   )
+
+  it('goes by the workspace in a member that keeps a lockfile of another kind', async () => {
+    write('pnpm-workspace.yaml', 'packages: ["packages/*"]\nminimumReleaseAge: 1440\n')
+    write('pnpm-lock.yaml', '')
+    write('packages/a/package.json', '{ "name": "a", "dependencies": { "react": "^1.0.0" } }')
+    write('packages/a/package-lock.json', '{}')
+
+    const report = await run({ dir: join(projectDir, 'packages/a') })
+    expect(latest(report)).toEqual({ react: '1.1.0' })
+    expect(report.cooldown.source).toBe('pnpm-workspace.yaml')
+  }, 20_000)
 })

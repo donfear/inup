@@ -246,6 +246,7 @@ describe('report-schema.json', () => {
 
     const scanned = await report()
     const noted = await report({ packages: ['fine'], changelog: true })
+    write('templates/new/package.json', { name: 'new', dependencies: { extra: '^1.0.0' } })
     const applied = await report({ apply: true, verify: 'npm test' })
     write('dark/package.json', { name: 'dark-side', dependencies: { dark: '^1.0.0' } })
     const dark = await report({ dir: join(root, 'dark') })
@@ -265,13 +266,17 @@ describe('report-schema.json', () => {
       ['@down/sdk', '^1.5.0'],
       ['breaks', 'npm test'],
       ['capped', '^1.5.0'],
+      ['extra', '^1.5.0'],
       ['fine', '^1.5.0'],
       ['patched', 'patched@1.0.0'],
       ['refused', 'npm test'],
       ['shared', '^1.5.0'],
       ['young', '^1.5.0'],
     ])
-    expect(applied.summary.applied).toBe(5)
+    expect(applied.summary.applied).toBe(6)
+    expect(applied.notInstalled).toEqual([
+      { packageJsonPath: join(root, 'templates/new/package.json'), reason: 'neverInstalled' },
+    ])
     expect(applied.unreadable).toEqual([
       {
         packageJsonPath: join(root, 'packages/bad/package.json'),

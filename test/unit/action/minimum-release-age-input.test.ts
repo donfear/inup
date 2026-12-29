@@ -71,7 +71,8 @@ describe('action.yml wiring', () => {
   })
 })
 
-describe.skipIf(!bashAvailable)('action.yml run step', () => {
+// Git Bash and its programs take their time on a busy Windows machine.
+describe.skipIf(!bashAvailable)('action.yml run step', { timeout: 30_000 }, () => {
   /** What the step prints and outputs after an inup that printed `report`. */
   const runStep = (report: string) => {
     const dir = mkdtempSync(join(tmpdir(), 'inup-action-'))
