@@ -118,6 +118,12 @@ export function httpRequest(origin: string, options: HttpRequestOptions): Promis
         resolve(httpRequest(origin, options))
       } else reject(error)
     })
+    // Every request closes, however it ends, and not every end is an `error` or a `response`: a
+    // `101 Switching Protocols` answer is neither. After one of those two this changes nothing.
+    request.on('close', () => {
+      clearTimeout(timer)
+      reject(new Error('the connection closed without an answer'))
+    })
     request.end(options.body)
   })
 }
