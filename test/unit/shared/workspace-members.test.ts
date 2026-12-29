@@ -201,6 +201,24 @@ describe('WorkspaceMembers', () => {
     ])
   })
 
+  it('lists what it did not look up in the order of the files', async () => {
+    rmSync(join(root, 'package-lock.json'))
+    manifest('.', { name: 'root', private: true, packageManager: 'pnpm@12.31.0' })
+    write('pnpm-workspace.yaml', 'packages: [packages/*]')
+    manifest('packages/ui', { name: 'ui', version: '1.0.0', private: true })
+    const pnpm = PackageManagerDetector.getInfo('pnpm')
+    const members = new WorkspaceMembers(new InstallPlaces(pnpm, { cwd: root }), root)
+    await members.load(root, true)
+
+    for (const folder of ['packages/b', 'packages/c', 'packages/a']) {
+      members.use(join(root, folder, 'package.json'), 'ui', '^1.0.0')
+    }
+
+    expect(members.notLookedUp.map((line) => line.split(': ')[0])).toEqual(
+      ['a', 'b', 'c'].map((one) => `\`ui\` ^1.0.0 in packages/${one}/package.json`)
+    )
+  })
+
   // `storybook` in `apps/storybook`, or an example folder called `jest`.
   describe('a package that declares its own name', () => {
     const own = async (version: string, packageManager = NPM) => {

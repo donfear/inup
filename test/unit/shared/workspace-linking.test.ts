@@ -106,6 +106,11 @@ describe('Yarn', () => {
 describe('Bun', () => {
   it.each<[string, boolean, Row]>([
     ['links by default', true, {}],
+    [
+      'by default with a bunfig.toml that says nothing of installs',
+      true,
+      { files: { 'work/bunfig.toml': 'telemetry = false\n' } },
+    ],
     ['off in bunfig.toml', false, { files: { 'work/bunfig.toml': BUNFIG_OFF } }],
     ['off in .npmrc', false, { files: { 'work/.npmrc': OFF } }],
     ['off in the .bunfig.toml of the user', false, { files: { 'home/.bunfig.toml': BUNFIG_OFF } }],
