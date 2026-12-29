@@ -126,6 +126,7 @@ Close it before `pnpm lab speed`: drawing takes processor time.
 | `wrong-write`, `install`, `silent-failure`, `wrong-confirmation`, `wrong-message`              | What happens around the picker                                                                                       |
 | `too-slow`                                                                                     | Time limits, about five times what a laptop needs. In CI they are only printed                                       |
 | `too-much-work`, `not-cached`                                                                  | More screen updates, bytes or downloads than the same thing needs today                                              |
+| `another-report`                                                                               | Two runs of one project that say different things: another disk, registry or language                                |
 | `died`, `stuck`                                                                                | A crash, or something that never came. Everything has a limit: 2 minutes for a scenario                              |
 | `left-the-machine`                                                                             | A connection to anywhere but the lab. It is refused                                                                  |
 
@@ -150,8 +151,9 @@ For upgrades:
 - What a real package manager makes of the result, and anything on Windows. The package managers are
   stand-ins that write down how they were called.
 - The native core. It connects without Node, so the lab keeps it off.
-- With random keys, anything after the confirmation: they never confirm. The `pick-and-install`
-  scenario and `pnpm lab upgrades` do. And only the `hostile` preset has emoji in its boxes.
+- With random keys, the confirmation and anything after it: they never confirm. The `confirmation`
+  and `pick-and-install` scenarios and `pnpm lab upgrades` do. And only the `hostile` preset has
+  emoji in its boxes.
 
 ## How it fits together
 

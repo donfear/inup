@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { checkAnnounced, checkFrame, checkLoading, checkRows } from '../../lab/checks.mts'
+import {
+  type Change,
+  checkAnnounced,
+  checkConfirmation,
+  checkFrame,
+  checkLoading,
+  checkQuestionShown,
+  checkRows,
+  confirmationOf,
+} from '../../lab/checks.mts'
 import { parseRow, readPicker } from '../../lab/picker.mts'
 import type { ExpectedRow } from '../../lab/presets.mts'
 import type { Paint } from '../../lab/terminal.mts'
@@ -160,41 +169,117 @@ describe('checkRows', () => {
   })
 })
 
-describe('checkAnnounced', () => {
-  // One package twice, with a version each: the confirmation names it once.
-  const changes = [
-    { name: 'pkg', to: '^1.9.0' },
-    { name: 'pkg', to: '^2.0.0' },
-    { name: '@acme/tool', to: '^3.0.0' },
-  ]
-  const said = (lines: string[], count = 2, confirmed = true) =>
-    checkAnnounced(
-      `${lines.join('\n')}\nSuccessfully upgraded ${count} package(s)`,
-      changes,
-      confirmed
-    )
-  const both = ['  • pkg → ^2.0.0 (major)', '  • @acme/tool → ^3.0.0 (major)']
-
-  it('accepts one line for every package and their number at the end', () => {
-    expect(said(both)).toEqual([])
-    expect(said([], 2, false)).toEqual([])
-    expect(checkAnnounced('', [], true)).toEqual([])
+describe('confirmationOf', () => {
+  const change = (from: string, to: string, over: Partial<Change> = {}): Change => ({
+    ...{ file: 'package.json', type: 'dependencies', name: 'pkg', from, to },
+    ...over,
   })
 
-  it('reports a version nobody picked, a package that is not named, and a wrong number', () => {
-    expect(said([both[0], '  • @acme/tool → ^1.0.0 (major)'])).toMatchObject([
-      {
-        check: 'wrong-confirmation',
-        detail: 'asks about @acme/tool → ^1.0.0, which was not picked',
-      },
+  it('needs one line for a package while all of it gets the same', () => {
+    expect(confirmationOf([change('^1.0.0', '^1.9.0')])).toEqual(['pkg → ^1.9.0 (range)'])
+    expect(confirmationOf([change('^1.0.0', '^2.0.0')])).toEqual(['pkg → ^2.0.0 (latest, major)'])
+    expect(confirmationOf([change('~1.0.0', '~1.9.0')])).toEqual(['pkg → ~1.9.0 (latest)'])
+    expect(confirmationOf([change('^0.1.0', '^0.2.0')])).toEqual(['pkg → ^0.2.0 (latest, major)'])
+    const twice = [change('^1.0.0', '^1.9.0'), change('^1.2.0', '^1.9.0', { file: 'a/b.json' })]
+    expect(confirmationOf(twice)).toEqual(['pkg → ^1.9.0 (range) (2 instances)'])
+  })
+
+  it('needs one for each row, with what tells them apart, when they get something different', () => {
+    const rows = [
+      change('^1.0.0', '^1.9.0'),
+      change('^1.0.0', '^2.0.0', { type: 'peerDependencies' }),
+      change('1.0.0', '2.0.0', { type: 'devDependencies' }),
+      change('1.0.0', '2.0.0', { type: 'devDependencies', file: 'a/package.json' }),
+      change('^1.0.0', '^2.0.0', { type: 'catalog', catalog: 'default' }),
+      change('^1.0.0', '^1.9.0', { type: 'catalog', catalog: 'old' }),
+    ]
+    expect(confirmationOf(rows)).toEqual([
+      'pkg ^1.0.0 → ^1.9.0 (range)',
+      'pkg ^1.0.0 → ^2.0.0 (latest, major, peer)',
+      'pkg 1.0.0 → 2.0.0 (latest, major, dev) (2 instances)',
+      'pkg ^1.0.0 → ^2.0.0 (latest, major, catalog)',
+      'pkg ^1.0.0 → ^1.9.0 (range, catalog:old)',
     ])
-    expect(said([both[0]])).toMatchObject([
-      { check: 'wrong-confirmation', detail: 'asks about 1 packages, 2 were picked' },
+  })
+})
+
+describe('checkAnnounced', () => {
+  const changes: Change[] = [
+    ['pkg', '^1.0.0', '^1.9.0', 'package.json'],
+    ['pkg', '^1.1.0', '^2.0.0', 'packages/one/package.json'],
+    ['@acme/tool', '^2.0.0', '^3.0.0', 'package.json'],
+  ].map(([name, from, to, file]) => ({ name, from, to, file, type: 'dependencies' }))
+  const all = [
+    '  • pkg ^1.0.0 → ^1.9.0 (range)',
+    '  • pkg ^1.1.0 → ^2.0.0 (latest,',
+    '    major)',
+    '  • @acme/tool → ^3.0.0 (latest, major)',
+  ]
+  const text = (list: string[], count = 2, files = '2 package.json') =>
+    [
+      ...['📋 Upgrade Summary', `${files} file(s) will be modified`, ''],
+      ...[`🚀 Ready to upgrade ${count} package(s):`, ...list],
+      ...[
+        'Press Enter/Y to proceed, N to go back',
+        '',
+        `Successfully upgraded ${count} package(s)`,
+      ],
+    ].join('\n')
+  const said = (...what: Parameters<typeof text>) => checkAnnounced(text(...what), changes, true)
+  const wrong = (detail: string) => [{ check: 'wrong-confirmation', detail }]
+
+  it('accepts a line for everything that is written, wrapped or not, and the right numbers', () => {
+    expect(said(all)).toEqual([])
+    expect(said([...all, '', 'Not included: 3 of 5 packages'])).toEqual([])
+    expect(checkAnnounced(text([]), changes, false)).toEqual([])
+    expect(checkAnnounced('', [], false)).toEqual([])
+  })
+
+  it('goes by the last question when there was more than one', () => {
+    const other = text(['  • other → 1.0.0 (range)'], 1, '1 package.json')
+    expect(checkConfirmation(`${other}\n${text(all)}`, changes)).toEqual([])
+    expect(checkConfirmation(`${text(all)}\n${other}`, changes)).not.toEqual([])
+  })
+
+  it('reports a line that is wrong, missing, doubled or too much', () => {
+    expect(said(all.with(0, '  • pkg ^1.0.0 → ^1.8.0 (range)'))).toEqual([
+      ...wrong('asks about "pkg ^1.0.0 → ^1.8.0 (range)", which was not picked'),
+      ...wrong('does not ask about "pkg ^1.0.0 → ^1.9.0 (range)"'),
     ])
-    expect(said(both, 3)).toMatchObject([
+    expect(said(all.slice(0, 3))).toEqual(
+      wrong('does not ask about "@acme/tool → ^3.0.0 (latest, major)"')
+    )
+    expect(said([...all, all[0]])).toEqual(wrong('asks about something twice'))
+    expect(said([...all, '  • other → 2.0.0 (range)'])).toEqual(
+      wrong('asks about "other → 2.0.0 (range)", which was not picked')
+    )
+  })
+
+  it('reports a wrong number of packages or files', () => {
+    expect(said(all, 3)).toEqual([
+      ...wrong('counts 3 packages, 2 were picked'),
       { check: 'wrong-message', detail: 'says that it upgraded 3 packages, it was 2' },
     ])
+    expect(said(all, 2, '3 package.json')).toEqual(
+      wrong('says that it modifies 3 package.json, it is 2 package.json')
+    )
     expect(checkAnnounced('', changes, false)).toMatchObject([{ check: 'wrong-message' }])
+  })
+})
+
+describe('checkQuestionShown', () => {
+  it('wants the top of the question on the screen, or how long the list is', () => {
+    const asked = ['  • a → 1.0.0 (range)', 'Press Enter/Y to proceed, N to go back']
+    expect(checkQuestionShown(['🚀 Ready to upgrade 1 package(s):', ...asked])).toEqual([])
+    // Also where a narrow window has broken the sentence.
+    expect(checkQuestionShown([...asked, '19 package(s) in', 'all. Scroll up.'])).toEqual([])
+    expect(checkQuestionShown([...asked, '19 package(s)', 'in all. Scroll up.'])).toEqual([])
+    expect(checkQuestionShown(asked)).toEqual([
+      {
+        check: 'wrong-confirmation',
+        detail: 'the top of the question has scrolled away, and nothing says so',
+      },
+    ])
   })
 })
 

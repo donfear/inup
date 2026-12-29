@@ -7,6 +7,7 @@ import {
   statSync,
 } from 'node:fs'
 import { join, relative } from 'node:path'
+import { compareManifestPaths } from '../manifest-order'
 import { isWithin } from './paths'
 
 /**
@@ -355,5 +356,6 @@ export async function findAllPackageJsonFilesAsync(
   schedule(rootDir, 0)
   await done
 
-  return packageJsonFiles
+  // Found in the order the disk answered.
+  return packageJsonFiles.sort(compareManifestPaths)
 }

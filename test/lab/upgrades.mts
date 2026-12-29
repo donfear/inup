@@ -9,7 +9,7 @@ import {
 import { dirname, join, posix, relative } from 'node:path'
 import semver from 'semver'
 import { LabApp } from './app.mts'
-import { checkAnnounced, checkOutside, type Finding } from './checks.mts'
+import { type Change, checkAnnounced, checkOutside, type Finding } from './checks.mts'
 import { type DependencyType, Random, targets } from './presets.mts'
 import { saveScreenshot } from './screenshot.mts'
 import { within } from './terminal.mts'
@@ -116,14 +116,6 @@ export function upgradeOf(one: UpgradeCase, name: string, spec: string): string 
   return one.saveExact ? to : operator + to
 }
 
-interface Change {
-  file: string
-  type: DependencyType | 'catalog'
-  name: string
-  from: string
-  to: string
-}
-
 /** Everything the run has to write. */
 export function changesOf(one: UpgradeCase): Change[] {
   const scanned = one.manifests.filter(
@@ -153,7 +145,7 @@ export function changesOf(one: UpgradeCase): Change[] {
           catalogOf(use.spec) === catalog
       )
     )
-    if (used) add({ file: 'pnpm-workspace.yaml', type: 'catalog', name, from: spec })
+    if (used) add({ file: 'pnpm-workspace.yaml', type: 'catalog', catalog, name, from: spec })
   }
   return changes
 }

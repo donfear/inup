@@ -1,5 +1,6 @@
 import { countHeldPackages, type Held, packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
+import { comparePackageNames } from '../../shared/package-names'
 import type { CooldownHold, HeldVersion, PackageInfo } from '../../shared/types'
 import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
 import {
@@ -220,7 +221,7 @@ export function buildHeadlessReport(
     unaudited: auditFailures.map(({ registry, packages, message }) => ({
       registry,
       reason: message,
-      packages: [...new Set(packages.map(({ name }) => name))].sort(),
+      packages: [...new Set(packages.map(({ name }) => name))].sort(comparePackageNames),
     })),
     unreadable,
     ignored,

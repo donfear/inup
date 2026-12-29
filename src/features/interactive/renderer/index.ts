@@ -49,8 +49,11 @@ export class UIRenderer {
     )
   }
 
-  renderConfirmation(choices: PackageUpgradeChoice[]): string {
-    return Confirmation.renderConfirmation(choices)
+  renderConfirmation(
+    choices: PackageUpgradeChoice[],
+    options?: Confirmation.ConfirmationOptions
+  ): string {
+    return Confirmation.renderConfirmation(choices, options)
   }
 
   renderPackageInfoLoading(

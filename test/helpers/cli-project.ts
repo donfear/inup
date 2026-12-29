@@ -7,6 +7,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { bundleCli } from '../../scripts/build-cli.mjs'
 import { type AdvisoryEndpointOptions, advisoryEndpoint, type Hole } from './advisory-endpoint'
+import { fractionOf } from './shuffled-disk.cjs'
 
 /** What the registry has of a package: its versions, newest first, each with its own metadata. */
 export type RegistryPackage = Record<string, { hoursOld?: number; [field: string]: unknown }>
@@ -14,7 +15,15 @@ export type RegistryPackage = Record<string, { hoursOld?: number; [field: string
 export interface RunOptions extends AdvisoryEndpointOptions {
   /** Relative to the project. */
   cwd?: string
+  env?: Record<string, string>
+  /**
+   * The disk and the registry answer in another order for every number: each file, folder, lookup
+   * and audit takes a time of its own.
+   */
+  answerOrder?: number
 }
+
+const SHUFFLED_DISK = join(__dirname, 'shuffled-disk.cjs')
 
 /**
  * npm for a project whose packages have no code: it "installs" the lowest version that each range
@@ -75,11 +84,17 @@ export async function createCliProject(
   const root = join(dir, 'project')
   const cli = await bundleCli({ outdir: join(dir, 'bin') })
   let advisories = advisoryEndpoint(holes)
+  let order: number | undefined
 
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []
     for await (const chunk of request) chunks.push(chunk)
     const path = decodeURIComponent(String(request.url).slice(1))
+    if (order !== undefined) {
+      const body = Buffer.concat(chunks).toString('base64')
+      const delay = fractionOf(`${order} ${path} ${body}`) * 40
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
     if (path.endsWith('/security/advisories/bulk')) {
       const raw = Buffer.concat(chunks)
       const body = String(raw[0] === 0x1f ? gunzipSync(raw) : raw)
@@ -148,15 +163,23 @@ export async function createCliProject(
     },
 
     /** `asked` has the body of each advisory request. */
-    async inup(args: string[], { cwd = '.', ...endpoint }: RunOptions = {}) {
+    async inup(args: string[], { cwd = '.', env = {}, answerOrder, ...endpoint }: RunOptions = {}) {
       advisories = advisoryEndpoint(holes, endpoint)
+      order = answerOrder
+      const disk: Record<string, string> =
+        answerOrder === undefined
+          ? {}
+          : {
+              NODE_OPTIONS: `--require=${JSON.stringify(SHUFFLED_DISK)}`,
+              TEST_DISK_ORDER: String(answerOrder),
+            }
       const home = join(dir, 'home')
       const homes = { HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home }
       const xdg = { XDG_CACHE_HOME: home, XDG_CONFIG_HOME: home }
       const PATH = [bin, process.env.PATH].join(delimiter)
       const child = spawn(process.execPath, [cli, ...args, '--no-native'], {
         cwd: join(root, cwd),
-        env: { ...process.env, ...homes, ...xdg, PATH, NO_COLOR: '1', CI: '1' },
+        env: { ...process.env, ...homes, ...xdg, ...disk, PATH, NO_COLOR: '1', CI: '1', ...env },
         stdio: ['ignore', 'pipe', 'pipe'],
       })
       const printed = { stdout: '', stderr: '' }

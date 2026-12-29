@@ -237,7 +237,8 @@ describe('inup --agent', () => {
       return { status: 0 }
     })
     const { outdated } = JSON.parse(await inup('zod', '--apply', '--json', '--audit'))
-    const [own, web] = outdated
+    // The entries of one package go by declared version, lowest first.
+    const [web, own] = outdated
     expect(web).toMatchObject({ current: '1.0.0', installed: '1.5.0' })
     // Looked up where there is something to say on it.
     expect(own).toMatchObject({ current: '^1.4.0', applied: '^1.5.0' })
