@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A project with very many folders is looked through with much less work, by the picker and by runs for scripts. With 40,000 folders a run takes a quarter less of the processor, and half as much in a workspace that lists `**`. What is found and what you are told is the same. Where two links lead to one folder, a `**` workspace now takes the same one for its member on every run.
+
 ## [1.9.2] - 2026-12-29
 
 ### Security

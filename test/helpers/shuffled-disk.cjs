@@ -1,4 +1,5 @@
 const { promises } = require('node:fs')
+const { syncBuiltinESMExports } = require('node:module')
 
 const SLOWEST_MS = 6
 
@@ -30,7 +31,12 @@ function shuffleDisk(seed) {
       return answer.sort((a, b) => place(a) - place(b))
     }
   }
-  return () => Object.assign(promises, originals)
+  // Also for who took a function by its name, as in `import { readdir } from 'node:fs/promises'`.
+  syncBuiltinESMExports()
+  return () => {
+    Object.assign(promises, originals)
+    syncBuiltinESMExports()
+  }
 }
 
 module.exports = { fractionOf, shuffleDisk }

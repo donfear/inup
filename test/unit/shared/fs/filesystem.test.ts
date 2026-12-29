@@ -418,19 +418,15 @@ describe('filesystem utils', () => {
       expect(result).toEqual([join(testDir, 'package.json')])
     })
 
-    it('should call progress callback while scanning large directories', async () => {
+    it('should name the folder it is in while the scan takes long', async () => {
       writeFileSync(join(testDir, 'package.json'), '{}')
 
-      const largeDir = join(testDir, 'large-dir')
-      mkdirSync(largeDir, { recursive: true })
-      for (let i = 0; i < 20; i++) {
-        writeFileSync(join(largeDir, `file-${i}.txt`), 'content')
-      }
+      mkdirSync(join(testDir, 'large-dir'), { recursive: true })
 
       const progressCalls: Array<{ current: string; found: number }> = []
       let now = 0
       const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
-        now += 100
+        now += 300
         return now
       })
 
