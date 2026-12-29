@@ -149,12 +149,15 @@ async function testManager(name, root, tarball) {
       },
     })
     await sh(workspace, pm.install)
-    const before = lockfileIn(workspace)
     await upgrade(workspace)
     const range = rangeIn(workspace, 'vendored/package.json', 'dependencies')
     check(isNew(range), `a folder that the workspace depends on is upgraded (${range})`)
-    check(lockfileIn(workspace) !== before, 'and the lockfile of the workspace with it')
     check(!existsSync(join(workspace, 'vendored', pm.lockfile)), 'it gets no lockfile of its own')
+    // Against a plain install and not the lockfile from before: Bun 1.3 does not write the new
+    // range of such a folder into it.
+    const written = lockfileIn(workspace)
+    await sh(workspace, pm.install)
+    check(lockfileIn(workspace) === written, 'the lockfile is what a plain install leaves')
     await sh(workspace, pm.frozen)
   }
 
