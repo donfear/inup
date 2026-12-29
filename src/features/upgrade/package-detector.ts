@@ -609,11 +609,12 @@ export class PackageDetector {
       debugLog.warn('PackageDetector', `no data returned for ${packageName} — marking unavailable`)
       // A failed lookup is flagged so reports can tell "could not check" apart from "up to
       // date": both carry isOutdated false, and only this one means nothing is known.
-      return dependencies.map((dep) =>
-        lookupFailed || this.withheld.has(dep)
+      return dependencies.map((dep) => {
+        if (this.withheld.has(dep)) return this.createWithheldPackageInfo(dep)
+        return lookupFailed
           ? { ...this.createFailedPackageInfo(dep), lookupFailed: true }
           : { ...this.createFailedPackageInfo(dep), unpublished: true }
-      )
+      })
     }
     const { latestVersion } = packageData
 
@@ -623,9 +624,7 @@ export class PackageDetector {
     const resolvedBySpecifier = new Map<string, PackageInfo>()
 
     return dependencies.map((dep) => {
-      if (this.withheld.has(dep)) {
-        return { ...this.createFailedPackageInfo(dep), lookupFailed: true }
-      }
+      if (this.withheld.has(dep)) return this.createWithheldPackageInfo(dep)
       const cached = resolvedBySpecifier.get(dep.version)
       if (cached) {
         return { ...cached, ...declarationFields(dep, this.patches) }
@@ -861,6 +860,15 @@ export class PackageDetector {
       hasRangeUpdate: false,
       hasMajorUpdate: false,
     }
+  }
+
+  /**
+   * A dependency whose name is kept from the registry: not checked. The name stands for the
+   * project's own package here, so what the registry says about it for another file is not about
+   * this one.
+   */
+  private createWithheldPackageInfo(dep: DependencyEntry): PackageInfo {
+    return { ...this.createFailedPackageInfo(dep), lookupFailed: true, unpublished: true }
   }
 
   private createProgressSnapshot(

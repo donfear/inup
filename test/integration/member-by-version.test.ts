@@ -1,7 +1,9 @@
-import { delimiter } from 'node:path'
+import { realpathSync } from 'node:fs'
+import { delimiter, relative, sep } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UpgradeRunner } from '../../src/app/upgrade-runner'
+import { PackageDetector } from '../../src/features/upgrade/package-detector'
 import { setEtagCacheEnabled } from '../../src/shared/http/etag-store'
 import { clearPackageCache } from '../../src/shared/registry/npm-registry'
 import { clearRegistryTargetCache } from '../../src/shared/registry/registry-config'
@@ -37,10 +39,14 @@ const APP = `{
 let cli: Awaited<ReturnType<typeof createCliProject>>
 
 beforeAll(async () => {
-  cli = await createCliProject({
-    ui: { '1.9.0': {}, '1.0.0': {} },
-    chalk: { '4.1.0': {}, '4.0.0': {} },
-  })
+  cli = await createCliProject(
+    {
+      ui: { '1.9.0': {}, '1.0.0': {} },
+      chalk: { '4.1.0': {}, '4.0.0': {} },
+    },
+    // Of the stranger's `ui` on the registry, not of the project's.
+    { ui: [{ ghsa: 'GHSA-made-up', severity: 'high', ranges: { 1: '<1.9.0' } }] }
+  )
   setEtagCacheEnabled(false)
 }, SLOW)
 
@@ -198,6 +204,36 @@ describe('a dependency on a member of the workspace, by version', () => {
     SLOW
   )
 
+  it.each(['aaa', 'zzz'])(
+    'gets no advisory of the registry package that %s/, another project, is told about',
+    async (other) => {
+      cli.reset({
+        'package.json': { name: 'top' },
+        [`${other}/package.json`]: { name: 'other', dependencies: { ui: '^1.0.0' } },
+        'sub/package.json': { name: 'sub', private: true, packageManager: 'pnpm@12.31.0' },
+        'sub/pnpm-workspace.yaml': 'packages: [packages/*]\n',
+        'sub/packages/ui/package.json': { name: 'ui', version: '1.0.0', private: true },
+        'sub/packages/app/package.json': { name: 'app', dependencies: { ui: '^1.0.0' } },
+      })
+      cli.write('sub/.npmrc', `registry=${cli.registry}/\n`)
+      cli.write(`${other}/.npmrc`, `registry=${cli.registry}/\n`)
+
+      const { stdout } = await cli.inup(['--json'])
+
+      const { outdated, vulnerableWithoutUpdate, failed } = JSON.parse(stdout)
+      const files = (entries: { packageJsonPath: string }[]) =>
+        entries.map((entry) =>
+          relative(realpathSync(cli.root), entry.packageJsonPath).split(sep).join('/')
+        )
+      // The dependency that does mean the registry's package keeps its advisory.
+      expect(outdated).toMatchObject([{ vulnerability: { highestSeverity: 'high' } }])
+      expect(files(outdated)).toEqual([`${other}/package.json`])
+      expect(files(failed)).toEqual(['sub/packages/app/package.json'])
+      expect(vulnerableWithoutUpdate).toEqual([])
+    },
+    SLOW
+  )
+
   it(
     'is left as it is by the picker, which selects everything else',
     async () => {
@@ -280,6 +316,65 @@ describe('a dependency on a member of the workspace, by version', () => {
       const { stderr } = await cli.inup(['ui', '--json'])
 
       expect(stderr).toContain('ui is a package of this workspace and linked')
+    },
+    SLOW
+  )
+})
+
+// The runs above are processes of their own, so this asks the detector here.
+describe('what the detector says of a member', () => {
+  async function load(options: { onlyPackages?: string[] } = {}) {
+    const restoreNpmConfig = isolateNpmConfig(cli.dir)
+    try {
+      clearPackageCache()
+      clearRegistryTargetCache()
+      const warnings: string[] = []
+      const detector = new PackageDetector({ cwd: cli.root, ...options })
+      const packages = await detector.streamOutdatedPackages((event) => {
+        if (event.type === 'warning') warnings.push(event.payload.message)
+      })
+      return { packages, warnings: warnings.join('\n') }
+    } finally {
+      restoreNpmConfig()
+      vi.unstubAllEnvs()
+    }
+  }
+
+  it(
+    'says that there is nothing to look up for one that is all that was named',
+    async () => {
+      const { packages, warnings } = await load({ onlyPackages: ['ui'] })
+
+      expect(packages).toEqual([])
+      expect(warnings).toContain('ui is a package of this workspace and linked')
+    },
+    SLOW
+  )
+
+  it(
+    "marks what was not looked up as the project's own, where the name is looked up elsewhere",
+    async () => {
+      cli.reset({
+        'package.json': { name: 'top', dependencies: { ui: '^1.0.0' } },
+        'sub/package.json': { name: 'sub', private: true, packageManager: 'pnpm@12.31.0' },
+        'sub/pnpm-workspace.yaml': 'packages: [packages/*]\n',
+        'sub/packages/ui/package.json': { name: 'ui', version: '1.0.0', private: true },
+        'sub/packages/app/package.json': { name: 'app', dependencies: { ui: '^1.0.0' } },
+      })
+      cli.write('sub/.npmrc', `registry=${cli.registry}/\n`)
+
+      const { packages } = await load()
+
+      expect(
+        packages.map(({ latestVersion, lookupFailed, unpublished }) => ({
+          latestVersion,
+          lookupFailed,
+          unpublished,
+        }))
+      ).toEqual([
+        { latestVersion: '1.9.0', lookupFailed: undefined, unpublished: undefined },
+        { latestVersion: 'unknown', lookupFailed: true, unpublished: true },
+      ])
     },
     SLOW
   )
