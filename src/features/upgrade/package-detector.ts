@@ -17,6 +17,7 @@ import {
   readPackageJson,
 } from '../../shared/fs'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
+import { compareManifestPaths } from '../../shared/manifest-order'
 import { comparePackageNames } from '../../shared/package-names'
 import { isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
 import { PnpmPatches } from '../../shared/pnpm-patches'
@@ -77,6 +78,32 @@ function listSome(entries: string[]): string {
   const lines = entries.slice(0, MAX_LISTED).map((entry) => `   - ${entry}`)
   if (entries.length > MAX_LISTED) lines.push(`   … and ${entries.length - MAX_LISTED} more`)
   return lines.join('\n')
+}
+
+// In the order of a package.json, which is also how much a change of each matters.
+const DEPENDENCY_TYPES = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+]
+
+const compareText = (a: string, b: string) => Number(a > b) - Number(a < b)
+
+/**
+ * The order of the declarations of one package, in the picker and in every report: the lowest
+ * version first. The scan finds them in the order the disk answers, which differs between runs.
+ */
+function compareDeclarations(a: DependencyEntry, b: DependencyEntry): number {
+  // Only specifiers that parse are grouped.
+  const [x, y] = [a, b].map((dep) => parseCurrentVersion(dep.version) as semver.SemVer)
+  return (
+    semver.compare(x, y) ||
+    compareText(a.version, b.version) ||
+    DEPENDENCY_TYPES.indexOf(a.type) - DEPENDENCY_TYPES.indexOf(b.type) ||
+    compareText(a.catalog ?? '', b.catalog ?? '') ||
+    compareManifestPaths(a.packageJsonPath, b.packageJsonPath)
+  )
 }
 
 /** The fields a PackageInfo carries over from where the dependency is declared. */
@@ -332,7 +359,7 @@ export class PackageDetector {
     // array without an optional-fallback branch.
     const seenCatalogEntries = new Map<
       string,
-      DependencyEntry & { catalogReferencedBy: string[] }
+      DependencyEntry & { catalogReferencedBy: string[]; typeFrom: string }
     >()
 
     const addDependency = (rawDep: DeclaredDependency): void => {
@@ -364,16 +391,22 @@ export class PackageDetector {
             existing.catalogReferencedBy.push(rawDep.packageJsonPath)
           }
           // --apply never writes a peer range. An entry that is also installed somewhere is not
-          // one, whichever package the scan met first.
-          if (existing.type === 'peerDependencies') {
+          // one: its kind is that of the first package, by place, that installs it.
+          if (
+            rawDep.type !== 'peerDependencies' &&
+            (existing.type === 'peerDependencies' ||
+              compareManifestPaths(rawDep.packageJsonPath, existing.typeFrom) < 0)
+          ) {
             existing.type = rawDep.type as DependencyEntry['type']
+            existing.typeFrom = rawDep.packageJsonPath
           }
           return
         }
-        const catalogEntry: DependencyEntry & { catalogReferencedBy: string[] } = {
+        const catalogEntry = {
           name: rawDep.name,
           version: resolution.range,
           type: rawDep.type as DependencyEntry['type'],
+          typeFrom: rawDep.packageJsonPath,
           packageJsonPath: catalogs.path,
           catalog: resolution.catalog,
           catalogEntries: catalogs.entriesOf(resolution.catalog),
@@ -422,8 +455,8 @@ export class PackageDetector {
     }
 
     // Each manifest is read the moment the scan finds it, and its packages go to the registry
-    // right away. Manifests are folded in the order they were found, as a finished list would
-    // be, so the first declaration still wins whichever read completes first.
+    // right away. Manifests are folded in the order they were found, which the disk decides:
+    // whatever keeps that order is sorted once the last one is in.
     let folded = Promise.resolve()
     const unreadable: UnreadableManifest[] = []
     const onPackageJson = (packageJsonPath: string) => {
@@ -470,8 +503,12 @@ export class PackageDetector {
       tDeps
     )
     performanceTracker.recordPhaseDuration('depCollection', Date.now() - tDeps)
+    for (const entry of seenCatalogEntries.values()) {
+      entry.catalogReferencedBy.sort(compareManifestPaths)
+    }
+    for (const group of dependenciesByName.values()) group.sort(compareDeclarations)
     this.unreadableManifests = unreadable.sort((a, b) =>
-      a.packageJsonPath.localeCompare(b.packageJsonPath)
+      compareManifestPaths(a.packageJsonPath, b.packageJsonPath)
     )
     this.warnUnreadableManifests(onEvent)
     this.ignoredNames = [...seenIgnored].sort(comparePackageNames)
@@ -501,7 +538,8 @@ export class PackageDetector {
     })
 
     const declaredVersions: Array<{ name: string; version: string }> = []
-    for (const [name, group] of dependenciesByName) {
+    for (const name of uniquePackages) {
+      const group = dependenciesByName.get(name) as DependencyEntry[]
       for (const version of new Set(group.map((dep) => dep.version))) {
         declaredVersions.push({ name, version })
       }
@@ -953,7 +991,7 @@ export class PackageDetector {
       entry.packages++
       byOrigin.set(origin, entry)
     }
-    const sorted = [...byOrigin].sort(([a], [b]) => a.localeCompare(b))
+    const sorted = [...byOrigin].sort(([a], [b]) => a.localeCompare(b, 'en'))
     for (const [origin, { statuses, packages }] of sorted) {
       const codes = [...statuses].sort((a, b) => a - b).join('/')
       onEvent({

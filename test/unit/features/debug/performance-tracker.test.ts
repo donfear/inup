@@ -89,12 +89,12 @@ describe('PerformanceTracker', () => {
     ])
   })
 
-  it('deduplicates failed packages', () => {
+  it('has each failed package once, in the order of the list', () => {
     tracker.recordFailedPackage('left-pad')
     tracker.recordFailedPackage('left-pad')
     tracker.recordFailedPackage('is-odd')
 
-    expect(tracker.snapshot().failedPackages).toEqual(['left-pad', 'is-odd'])
+    expect(tracker.snapshot().failedPackages).toEqual(['is-odd', 'left-pad'])
   })
 
   it('records the package manager', () => {

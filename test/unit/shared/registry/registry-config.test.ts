@@ -306,6 +306,21 @@ describe('registry-config', () => {
       ])
     })
 
+    it('has the issues in the same order, whichever scope was needed first', () => {
+      write(app, '@zeta:registry=nowhere', '@acme:registry=nowhere')
+      const said = (...names: string[]) => {
+        clearRegistryTargetCache()
+        useNpmConfigFrom(app)
+        for (const name of names) registryTargetFor(name)
+        return npmConfigIssues()
+      }
+
+      const issues = said('@zeta/a', '@acme/a')
+
+      expect(issues.map((issue) => issue.split(':')[0])).toEqual(['@acme', '@zeta'])
+      expect(said('@acme/a', '@zeta/a')).toEqual(issues)
+    })
+
     it('never repeats an address in a message, because it may hold a password', () => {
       write(app, 'registry=htp//someone:s3cret@npm.acme.example')
 

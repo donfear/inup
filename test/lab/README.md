@@ -125,6 +125,7 @@ Close it before `pnpm lab speed`: drawing takes processor time.
 | `wrong-write`, `install`, `silent-failure`, `wrong-confirmation`, `wrong-message`              | What happens around the picker                                                                                       |
 | `too-slow`                                                                                     | Time limits, about five times what a laptop needs. In CI they are only printed                                       |
 | `too-much-work`, `not-cached`                                                                  | More screen updates, bytes or downloads than the same thing needs today                                              |
+| `another-report`                                                                               | Two runs of one project that say different things: another disk, registry or language                                |
 | `died`, `stuck`                                                                                | A crash, or something that never came. Everything has a limit: 2 minutes for a scenario                              |
 | `left-the-machine`                                                                             | A connection to anywhere but the lab. It is refused                                                                  |
 

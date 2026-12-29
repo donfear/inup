@@ -637,6 +637,40 @@ export const SCENARIOS: Scenario[] = [
         false
       ),
   },
+  {
+    name: 'same-report',
+    about: 'the same project gives the same report, whatever answers first, in any language',
+    run: async (cli) => {
+      const starts: Pick<LaunchOptions, 'network' | 'diskOrder' | 'env'>[] = [
+        { diskOrder: 1 },
+        { diskOrder: 2, network: 'reverse', env: { LC_ALL: 'et_EE.UTF-8' } },
+        { diskOrder: 3, network: 'home', env: { LC_ALL: 'cs_CZ.UTF-8' } },
+      ]
+      const findings: Finding[] = []
+      const reports = new Map<string, string>()
+      for (const start of starts) {
+        const app = await LabApp.prepare({ preset: 'monorepo', cli, ...start })
+        try {
+          for (const flag of ['--json', '--agent', '--check']) {
+            const { stdout, stderr } = await app.headless([flag])
+            // Every start has a folder and a registry of its own.
+            const said = `${stdout}${stderr}`
+              .replaceAll(app.directory, '<project>')
+              .replaceAll(app.registry.origin, '<registry>')
+            const first = reports.get(flag) ?? said
+            reports.set(flag, first)
+            if (said !== first) {
+              const detail = firstDifference(flag, said, first)
+              findings.push({ check: 'another-report', detail })
+            }
+          }
+        } finally {
+          await app.close()
+        }
+      }
+      return { findings }
+    },
+  },
 ]
 
 const typeBadge = (type: string) =>
