@@ -8,7 +8,7 @@ export default defineConfig({
     // A busy computer needs more than the default 5 s for the tests that render hundreds of reports.
     testTimeout: 30_000,
     globalSetup: ['test/helpers/empty-home.ts'],
-    setupFiles: ['test/helpers/disable-color.ts', 'test/helpers/advisories-through-fetch.ts'],
+    setupFiles: ['test/helpers/disable-color.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'json-summary', 'html'],
