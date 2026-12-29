@@ -22,7 +22,7 @@ const isMark = (badge: string) => !['C', 'D', 'P', 'O'].includes(badge)
 
 /** Scoped packages first, then by name: the order the docs promise. */
 export function compareNames(a: string, b: string): number {
-  return Number(b.startsWith('@')) - Number(a.startsWith('@')) || a.localeCompare(b)
+  return Number(b.startsWith('@')) - Number(a.startsWith('@')) || a.localeCompare(b, 'en')
 }
 
 const JUNK = /\bundefined\b|\bNaN\b|\[object Object\]|\(node:\d+\)|^\s+at .+:\d+:\d+|\ufffd/m

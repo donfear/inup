@@ -96,7 +96,8 @@ function withIssues(sources: NpmConfigSources): NpmConfig {
  * were needed so far. Never holds a value from the config, which may be a credential.
  */
 export function npmConfigIssues(): string[] {
-  return [...loadConfig().issues]
+  // Sorted: a registry's address is judged when its first package is looked up.
+  return [...loadConfig().issues].sort()
 }
 
 /** The registry that serves `packageName`, or null when the npm config leaves that open. */
