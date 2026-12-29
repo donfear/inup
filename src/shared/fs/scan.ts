@@ -8,6 +8,7 @@ import {
 } from 'node:fs'
 import { join, relative } from 'node:path'
 import { compareManifestPaths } from '../manifest-order'
+import { type FolderReader, readFolder } from './folders'
 import { isPassedOver, type Link } from './links'
 import { isWithin } from './paths'
 
@@ -51,7 +52,23 @@ export interface PackageJsonScanOptions {
   onLink?: (link: Link) => void
   /** Called with each package.json path the moment it is found, before the scan has finished. */
   onPackageJson?: (packageJsonPath: string) => void
+  /** Lists a folder. Who walks the same tree too passes the same `sharedFolderReader`. */
+  readFolder?: FolderReader
 }
+
+/** A folder that is still to be listed. */
+interface Folder {
+  /** The way to it from the root that the scan was given. */
+  path: string
+  /** The same string where that is the same: there can be a hundred thousand of them. */
+  realPath: string
+  depth: number
+}
+
+type PendingLink = Pick<Folder, 'path' | 'depth'> & { isDirectory: boolean }
+
+/** What the names in `folder` follow, as `join` puts them together, but once for all of them. */
+const prefixOf = (folder: string) => join(folder, '_').slice(0, -1)
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -197,10 +214,16 @@ export async function findAllPackageJsonFilesAsync(
   const scanSet = buildScanSet(options.scanDirs)
 
   const isExcluded = buildExcludeTest(rootDir, excludePatterns, options.configExclude)
-  const realPathOf = (path: string) => fsPromises.realpath(path).catch(() => path)
+  const listFolder = options.readFolder ?? readFolder
+  const realPathOf = (path: string) => fsPromises.realpath(path).catch(() => null)
   const realRoot = await realPathOf(rootDir)
+  if (realRoot === null) return []
 
-  function reportProgress(currentDir: string, force: boolean = false): void {
+  // Every path the scan makes starts with it.
+  const rootPrefix = prefixOf(rootDir)
+  const inRoot = (path: string) => path.slice(rootPrefix.length)
+
+  function reportProgress(dir: string, force: boolean = false): void {
     if (!onProgress) return
 
     const now = Date.now()
@@ -209,14 +232,14 @@ export async function findAllPackageJsonFilesAsync(
     }
 
     lastProgressAt = now
-    const relativePath = relative(rootDir, currentDir) || '.'
-    onProgress(relativePath, packageJsonFiles.length)
+    onProgress((dir === rootDir ? '' : inRoot(dir)) || '.', packageJsonFiles.length)
   }
 
   // Not taken off the front: `shift` moves all that is left, which takes seconds for 40,000 folders.
-  const folders: Array<{ dir: string; depth: number }> = []
+  const folders: Folder[] = []
   let nextFolder = 0
-  const links: Array<{ path: string; depth: number; isDirectory: boolean }> = []
+  const links: PendingLink[] = []
+  let areLinksSorted = true
   let activeTasks = 0
   let failedError: unknown = null
   let resolveDone: (() => void) | null = null
@@ -234,8 +257,8 @@ export async function findAllPackageJsonFilesAsync(
     }
   }
 
-  function schedule(dir: string, depth: number): void {
-    folders.push({ dir, depth })
+  function schedule(folder: Folder): void {
+    folders.push(folder)
     pump()
   }
 
@@ -246,58 +269,58 @@ export async function findAllPackageJsonFilesAsync(
     options.onPackageJson?.(path)
   }
 
-  async function followLink(path: string, depth: number, isDirectory: boolean): Promise<void> {
+  async function followLink({ path, depth, isDirectory }: PendingLink): Promise<void> {
     const realPath = await realPathOf(path)
-    if (!isWithin(realRoot, realPath)) {
+    if (!isWithin(realRoot as string, realPath ?? path)) {
       if (!isDirectory || prunedDirHoldsPackage(path)) {
-        options.onLinkOutside?.(toPosixPath(relative(rootDir, path)))
+        options.onLinkOutside?.(toPosixPath(inRoot(path)))
       }
-    } else if (isDirectory) {
-      schedule(path, depth)
-    } else {
-      addPackageJson(path, realPath)
+    } else if (!isDirectory) {
+      addPackageJson(path, realPath ?? path)
+    } else if (realPath !== null) {
+      schedule({ path, realPath, depth })
     }
   }
 
-  async function processDirectory(dir: string, depth: number): Promise<void> {
-    if (depth > maxDepth) {
-      return
-    }
-
-    let realPath: string
-    try {
-      realPath = await fsPromises.realpath(dir)
-    } catch {
-      return
-    }
-
-    if (visitedPaths.has(realPath)) {
+  async function processDirectory({ path: dir, realPath, depth }: Folder): Promise<void> {
+    if (depth > maxDepth || visitedPaths.has(realPath)) {
       return
     }
     visitedPaths.add(realPath)
+
+    const entries = await listFolder(dir)
+    // A folder that can't be listed still counts. One that has no real path doesn't.
+    if (!entries && (await realPathOf(dir)) === null) {
+      return
+    }
 
     directoriesScanned++
     if (directoriesScanned % 10 === 0 || directoriesScanned === 1) {
       reportProgress(dir, true)
     }
-
-    let entries: Dirent[]
-    try {
-      entries = await fsPromises.readdir(dir, { withFileTypes: true })
-    } catch {
+    if (!entries) {
       return
     }
+    reportProgress(dir)
+
+    const prefix = prefixOf(dir)
+    // Of an entry that is no link, the real path follows from that of its folder: no need to ask.
+    const realPrefix = prefixOf(realPath)
+    const isOwnPath = realPrefix === prefix
 
     for (const entry of entries) {
-      reportProgress(dir)
-
       const file = entry.name
-      const fullPath = join(dir, file)
-      const relativePath = relative(rootDir, fullPath)
+      const isLink = entry.isSymbolicLink()
+      // Of all files only package.json matters.
+      if (!isLink && !entry.isDirectory() && file !== 'package.json') {
+        continue
+      }
+      const fullPath = prefix + file
+      const relativePath = inRoot(fullPath)
 
-      if (options.onLink && entry.isSymbolicLink() && !isPassedOver(file)) {
-        const path = join(realPath, file)
-        options.onLink({ path, target: await realPathOf(path) })
+      if (options.onLink && isLink && !isPassedOver(file)) {
+        const path = realPrefix + file
+        options.onLink({ path, target: (await realPathOf(path)) ?? path })
       }
 
       if (isExcluded(toPosixPath(relativePath))) {
@@ -306,7 +329,7 @@ export async function findAllPackageJsonFilesAsync(
 
       let target: Dirent | Stats
       try {
-        target = entry.isSymbolicLink() ? await fsPromises.stat(fullPath) : entry
+        target = isLink ? await fsPromises.stat(fullPath) : entry
       } catch {
         continue
       }
@@ -320,9 +343,14 @@ export async function findAllPackageJsonFilesAsync(
         continue
       }
 
-      if (entry.isSymbolicLink()) links.push({ path: fullPath, depth: depth + 1, isDirectory })
-      else if (isDirectory) schedule(fullPath, depth + 1)
-      else addPackageJson(fullPath, join(realPath, file))
+      if (isLink) {
+        links.push({ path: fullPath, depth: depth + 1, isDirectory })
+        areLinksSorted = false
+        continue
+      }
+      const real = isOwnPath ? fullPath : realPrefix + file
+      if (isDirectory) schedule({ path: fullPath, realPath: real, depth: depth + 1 })
+      else addPackageJson(fullPath, real)
     }
   }
 
@@ -332,12 +360,16 @@ export async function findAllPackageJsonFilesAsync(
    */
   function nextTask(): Promise<void> | undefined {
     if (nextFolder < folders.length) {
-      const { dir, depth } = folders[nextFolder++]
-      return processDirectory(dir, depth)
+      return processDirectory(folders[nextFolder++])
     }
     if (activeTasks > 0) return undefined
-    const link = links.sort((a, b) => a.path.localeCompare(b.path, 'en')).shift()
-    return link && followLink(link.path, link.depth, link.isDirectory)
+    // Only when there are new ones: a tree can have thousands.
+    if (!areLinksSorted) {
+      links.sort((a, b) => a.path.localeCompare(b.path, 'en'))
+      areLinksSorted = true
+    }
+    const link = links.shift()
+    return link && followLink(link)
   }
 
   function pump(): void {
@@ -368,7 +400,7 @@ export async function findAllPackageJsonFilesAsync(
     }
   }
 
-  schedule(rootDir, 0)
+  schedule({ path: rootDir, realPath: realRoot, depth: 0 })
   await done
 
   // Found in the order the disk answered.

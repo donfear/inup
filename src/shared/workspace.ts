@@ -1,6 +1,7 @@
-import { readdir } from 'node:fs/promises'
+import type { Dirent } from 'node:fs'
 import { dirname, join, posix, relative, sep } from 'node:path'
 import { findUp } from './fs/find-up'
+import { type FolderReader, isManifestName, readFolder } from './fs/folders'
 import { needTable, readOptionalFile, type UnreadableFileError } from './fs/io'
 import type { Link } from './fs/links'
 import { isWithin, realFolder } from './fs/paths'
@@ -192,16 +193,20 @@ const strings = (globs: unknown): string[] =>
  * without a package.json, where nothing further down is looked for. pnpm and Yarn 2 and newer
  * count the root as one. The list alone decides: what a scan leaves out is a member all the same.
  * `onLinks` gets the links in all folders that were read for it, but for those behind another link.
+ * Whoever walks the same tree too passes the same `sharedFolderReader`.
  */
 export async function findMembers(
   root: string,
   packageManager: PackageManager,
   read = readOptionalFile,
-  onLinks?: (links: Link[]) => void
+  onLinks?: (links: Link[]) => void,
+  listFolder: FolderReader = readFolder
 ): Promise<string[]> {
   const list = packageManager === 'pnpm' ? pnpmList(root, read) : manifestList(root, read)
   const globs = strings(list?.globs)
   if (globs.length === 0) return []
+  // The scan of the project walks here, too.
+  listFolder.keep?.()
   // Yarn 1 asks the registry for a dependency with the name of its root. A Yarn of no known version
   // counts as a newer one, so the name stays.
   const countsRoot =
@@ -210,31 +215,36 @@ export async function findMembers(
   const named = globs.join()
   const links: Link[] = []
   const followed = new Set<string>()
-  /** Adds the members right below `folder`, and returns the folders that can have more of them. */
-  const look = async ({ path: folder, link }: ProjectPath): Promise<ProjectPath[]> => {
+  // Every path below the root starts with it.
+  const rootPrefix = join(root, '_').slice(0, -1)
+  const addIfListed = ({ path, link }: ProjectPath) => {
+    if (lists(globs, root, { path, link }, packageManager, read)) found.add(path)
+  }
+  /** Looks through what is in `folder`, and returns the folders that can have more members. */
+  const look = (folder: ProjectPath, entries: Dirent[] | null): ProjectPath[] => {
     const below: ProjectPath[] = []
-    const entries = await readdir(folder, { withFileTypes: true }).catch(() => null)
-    if (!entries) return below
-    // A Mac and Windows find it in any case.
-    const isPackage = entries.some(({ name }) => name.toLowerCase() === 'package.json')
-    if (!isPackage && folder !== root) found.delete(folder)
-    for (const entry of entries) {
+    // Without a package.json it is no member. Where nobody can tell, the list alone decides.
+    if (folder.path !== root && (!entries || entries.some(({ name }) => isManifestName(name)))) {
+      addIfListed(folder)
+    }
+    for (const entry of entries ?? []) {
       const { name } = entry
       if (name === 'node_modules' || (name[0] === '.' && !named.includes(name))) continue
-      const path = join(folder, name)
-      let through = link
+      const path = join(folder.path, name)
+      let through = folder.link
       if (entry.isSymbolicLink()) {
         const target = realFolder(path)
-        if (!link) links.push({ path, target })
-        if (followed.has(target) || isWithin(target, folder)) continue
+        if (!folder.link) links.push({ path, target })
+        if (followed.has(target) || isWithin(target, folder.path)) continue
         followed.add(target)
         through = path
       } else if (!entry.isDirectory()) {
         continue
       }
-      if (lists(globs, root, { path, link: through }, packageManager, read)) found.add(path)
-      const inRoot = relative(root, path).split(sep).join('/')
-      if (canHoldMembers(inRoot, globs)) below.push({ path, link: through })
+      const member = { path, link: through }
+      const inRoot = path.slice(rootPrefix.length).split(sep).join('/')
+      if (canHoldMembers(inRoot, globs)) below.push(member)
+      else addIfListed(member)
     }
     return below
   }
@@ -244,9 +254,11 @@ export async function findMembers(
   for (let next = 0; next < folders.length; ) {
     const batch = folders.slice(next, next + FOLDERS_AT_ONCE)
     next += batch.length
-    for (const below of await Promise.all(batch.map(look))) {
-      for (const folder of below) folders.push(folder)
-    }
+    const listed = await Promise.all(batch.map(({ path }) => listFolder(path)))
+    // In the order they were asked for, so that the disk's timing decides nothing.
+    batch.forEach((folder, index) => {
+      for (const more of look(folder, listed[index])) folders.push(more)
+    })
   }
   onLinks?.(links)
   return [...found].sort(compareManifestPaths)

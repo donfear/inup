@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Runs take less processor time again. 1.9.2 spent much more of it than 1.9.1 on every report, most in workspaces with many packages and on dependencies with many releases: it worked out the same things again for each declaration. The reports and what inup writes are the same.
+- A project with very many folders is looked through with much less work, by the picker and by runs for scripts. With 40,000 folders a run takes a quarter less of the processor, and half as much in a workspace that lists `**`. What is found and what you are told is the same. Where two links lead to one folder, a `**` workspace now takes the same one for its member on every run.
 
 ## [1.9.2] - 2026-12-29
 
