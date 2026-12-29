@@ -66,6 +66,16 @@ describe.skipIf(why)(`LabTerminal${why && `, skipped: ${why}`}`, () => {
     expect(app.lines()[0]).toBe('late')
   })
 
+  it('shows nothing of an update before all of it is there', async () => {
+    const app = await run(`
+      write('\\x1b[?1049hbefore')
+      onKey = (key) => write(key === 'a' ? '\\x1b[?2026h\\x1b[Haft' : 'er!\\x1b[?2026l')`)
+    await app.press('a')
+    expect(app.lines()[0]).toBe('before')
+    await app.press('b')
+    expect(app.lines()[0]).toBe('after!')
+  })
+
   it('finds a screen that an update left wrong', async () => {
     const app = await run(`
       let text = 'long text'

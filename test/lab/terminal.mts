@@ -263,6 +263,9 @@ export class LabTerminal {
 
   /** The text on the screen, one string per row, spaces at the end removed. */
   lines(): string[] {
+    // Halfway through a synchronized update a terminal still shows what was there before.
+    const shown = this.paints.at(-1)
+    if (shown && this.emulator.modes.synchronizedOutputMode) return shown.lines
     const buffer = this.emulator.buffer.active
     return Array.from(
       { length: this.rows },
