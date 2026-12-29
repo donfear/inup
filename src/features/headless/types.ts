@@ -96,7 +96,7 @@ export interface HeadlessReportEntry {
   packageJsonPath: string // pnpm-workspace.yaml for catalog entries
   catalog?: string // pnpm catalog the range is defined in ('default' or a named catalog)
   hasMajorUpdate: boolean
-  installed?: string // Version in node_modules for this manifest when the run ended. Looked up for vulnerable packages only (absent there: not installed, not the same for every user of a catalog entry, or Yarn PnP)
+  installed?: string // Version installed for this manifest when the run ended, from node_modules or, with Yarn PnP, yarn.lock. Looked up for vulnerable packages only (absent there: not installed, not the same for every user of a catalog entry, or it can't be told)
   /**
    * The known advisories of `installed`, `range`, `latest` and the held fix, by version number: none
    * when the list is empty, and nobody was asked when a version is missing. For vulnerable packages

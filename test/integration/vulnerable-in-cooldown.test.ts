@@ -79,7 +79,7 @@ describe('vulnerable packages without an update, under a release-age cooldown', 
       expect(body.match(new RegExp(`\`${name}\``, 'g')), name).toHaveLength(1)
     }
     expect(body.match(/\[!CAUTION\]/g)).toHaveLength(2)
-    expect(body).toContain('**3** more with a known vulnerability, but no upgrade.')
+    expect(body).toContain('**3** with a known vulnerability (**3** without an upgrade).')
   }, 30_000)
 
   it('are under the right heading of --agent, each once', async () => {

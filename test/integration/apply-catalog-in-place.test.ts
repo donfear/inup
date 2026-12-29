@@ -122,7 +122,7 @@ describe('--apply edits pnpm-workspace.yaml in place', () => {
     ).rejects.toThrow('process.exit(2)')
 
     expect(readFileSync(path, 'utf8')).toBe(halfEdited)
-    expect(errors.join('\n')).toMatch(/at line \d+/)
+    expect(errors.join('\n')).toMatch(/line \d+ is not valid YAML/)
     expect(mocks.spawnSync).not.toHaveBeenCalled()
   }, 20_000)
 })

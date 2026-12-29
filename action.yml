@@ -182,6 +182,7 @@ runs:
       shell: bash
       env:
         REPORT: ${{ steps.inup.outputs.report }}
+        TARGET: ${{ inputs.target }}
       run: |
         set -euo pipefail
         BODY_FILE="${RUNNER_TEMP}/inup-pr-body.md"
