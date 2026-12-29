@@ -5,6 +5,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     pool: 'threads',
+    globalSetup: ['test/helpers/empty-home.ts'],
     setupFiles: ['test/helpers/disable-color.ts'],
     coverage: {
       provider: 'v8',
