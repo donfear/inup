@@ -35,7 +35,7 @@ jobs:
       matrix:
         include:
           - { abi: darwin-arm64, target: aarch64-apple-darwin, host: macos-latest, smoke: native }
-          - { abi: darwin-x64, target: x86_64-apple-darwin, host: macos-latest, smoke: rosetta }
+          - { abi: darwin-x64, target: x86_64-apple-darwin, host: macos-26-intel, smoke: native }
           - { abi: win32-x64-msvc, target: x86_64-pc-windows-msvc, host: windows-latest, smoke: native }
           - { abi: win32-arm64-msvc, target: aarch64-pc-windows-msvc, host: windows-11-arm, smoke: native }
           - { abi: linux-x64-gnu, target: x86_64-unknown-linux-gnu, host: ubuntu-latest, cross: --use-napi-cross, smoke: native }
@@ -87,17 +87,6 @@ jobs:
       - name: Smoke (native host)
         if: matrix.smoke == 'native'
         run: node native/scripts/smoke.cjs native/out/inup.${{ matrix.abi }}.node
-
-      - name: Smoke (x64 Node under Rosetta)
-        if: matrix.smoke == 'rosetta'
-        run: |
-          softwareupdate --install-rosetta --agree-to-license || true
-          version=$(node -e "fetch('https://nodejs.org/dist/index.json').then(r => r.json()).then(v => console.log(v.find(x => x.version.startsWith('v24.')).version))")
-          node_x64="$RUNNER_TEMP/node-x64"
-          mkdir -p "$node_x64"
-          curl -fsSL "https://nodejs.org/dist/$version/node-$version-darwin-x64.tar.gz" | tar -xz -C "$node_x64" --strip-components=1
-          arch -x86_64 "$node_x64/bin/node" -p process.arch
-          arch -x86_64 "$node_x64/bin/node" native/scripts/smoke.cjs native/out/inup.${{ matrix.abi }}.node
 
       - name: Smoke (Alpine container)
         if: matrix.smoke == 'alpine'
