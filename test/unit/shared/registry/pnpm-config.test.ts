@@ -45,3 +45,50 @@ describe('the folder of the global files of pnpm', () => {
     expect(readPnpmGlobals('12.31.0').authFiles).toEqual([join(HOME, 'xdg', 'pnpm', 'auth.ini')])
   })
 })
+
+describe('_auth of pnpm', () => {
+  const OURS = 'https://npm.company.example/'
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  /** What `pnpm_config__auth` says to a pnpm of this version, beside the other variables. */
+  const fromVariable = (auth: object, version = '12.31.0') => {
+    vi.stubEnv('pnpm_config__auth', JSON.stringify(auth))
+    return readPnpmGlobals(version).variables.slice(1)
+  }
+
+  // An address without a protocol, and one with a protocol that is none.
+  it.each(['ftp://npm.company.example/', 'npm.company.example', 'https://[s3cret'])(
+    'takes only a web address for a registry, not %s',
+    (address) => {
+      const [source] = fromVariable({ [address]: { '@': { authToken: 't' } } })
+      expect(source.unreadable).toBe('_auth has a registry that is no web address')
+    }
+  )
+
+  it('names the registry of an empty token, and sends none', () => {
+    const [source] = fromVariable({ [OURS]: { '@': { authToken: '' } } })
+    expect(source.settings.get('registry')?.value).toBe(OURS)
+    expect(source.credentials).toEqual([])
+  })
+
+  it('keeps the token of a scope to that scope', () => {
+    const [source] = fromVariable({
+      [OURS]: { '@': { authToken: 'all' }, '@acme': { authToken: 'ours' } },
+    })
+    expect(source.credentials).toEqual([
+      { registry: OURS, scope: undefined, header: 'Bearer all' },
+      { registry: OURS, scope: '@acme', header: 'Bearer ours' },
+    ])
+  })
+
+  it('is nothing to pnpm before 11.10, neither the variable nor config.yaml', () => {
+    const auth = { [OURS]: { '@': { authToken: 't' } } }
+    expect(fromVariable(auth, '11.9.0')).toEqual([])
+    const config = () => ({ name: 'config.yaml', settings: new Map(), data: { _auth: auth } })
+    expect(readPnpmGlobals('11.9.0', config).auth).toEqual([])
+    expect(readPnpmGlobals('11.10.0', config).auth).toHaveLength(1)
+  })
+})

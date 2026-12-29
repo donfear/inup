@@ -67,6 +67,11 @@ export interface Row {
   redirectStatus?: number
   /** With `redirects`: the registries that got a request without credentials. */
   unsigned?: string[]
+  /**
+   * Without `packageManager`, the installed pnpm runs. These are the versions that
+   * test/e2e/registries.mjs asks about such a row.
+   */
+  installed?: string[]
 }
 
 const NO_DEFAULT = 'so packages without a registry of their own scope are not looked up'
@@ -1904,6 +1909,20 @@ export const ROWS: Record<string, Row[]> = {
       )
     ),
     projectOf(
+      'a mirror only in _auth of config.yaml, in a pnpm of unknown version',
+      'pnpm',
+      { 'xdg/pnpm/config.yaml': yml({ _auth: { [COMPANY]: { '@': { authToken: 't' } } } }) },
+      { [COMPANY]: BOTH },
+      { env: XDG }
+    ),
+    projectOf(
+      'a mirror in config.yaml is nothing to pnpm 10',
+      'pnpm@10.34.10',
+      { 'xdg/pnpm/config.yaml': yml({ registry: COMPANY }) },
+      { [PUBLIC]: BOTH },
+      { env: XDG }
+    ),
+    projectOf(
       'the registry of a scope only in the auth.ini, in a pnpm of unknown version',
       'pnpm',
       { 'xdg/pnpm/auth.ini': `@acme:registry=${COMPANY}` },
@@ -1998,6 +2017,19 @@ export const ROWS: Record<string, Row[]> = {
       {},
       { [COMPANY]: BOTH },
       { env: { pnpm_config_registry: COMPANY } }
+    ),
+    projectOf(
+      'the userconfig of actions/setup-node, without packageManager',
+      'pnpm',
+      {
+        'runner/.npmrc': `//npm.company.example/:_authToken=\${NODE_AUTH_TOKEN}\n@acme:registry=${COMPANY}\nalways-auth=false`,
+      },
+      { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
+      {
+        env: { NPM_CONFIG_USERCONFIG: '<root>/runner/.npmrc', NODE_AUTH_TOKEN: 'made-up' },
+        // 11.0.0 alone reads ~/.npmrc instead of that file.
+        installed: ['10.34.10', '11.29.1', '12.31.0'],
+      }
     ),
     projectOf(
       'pnpm_config_npmrc_auth_file names another user file',

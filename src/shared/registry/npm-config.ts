@@ -137,8 +137,11 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
         const members = takesEveryProject(since) ? outer : top
         const workspace = pnpm?.root === members ? [pnpmSource(pnpm.file, pnpm.settings)] : []
         const { variables, config, authFiles, auth, userFile } = readPnpmGlobals(since, yaml)
+        // Only a project that says it is that old goes without the file a variable names, which
+        // `actions/setup-node` writes the registry of a company and its token into.
+        const named = userFile && (version || !userFile.onlyByVersion) ? userFile : undefined
         const moved =
-          userFile && pathAsWritten(userFile.path, userFile.fromVariable ? process.cwd() : members)
+          named && pathAsWritten(named.path, named.fromVariable ? process.cwd() : members)
         const [user, ...others] = moved
           ? readMachineFiles(npmrc, env, npmrcIn(root), dir, packageManager, moved)
           : machine

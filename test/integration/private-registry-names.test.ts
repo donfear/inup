@@ -199,6 +199,76 @@ describe('credentials', () => {
     expect(credentials()).toEqual({ 'npm.company.example/ours': ['Bearer made-up'] })
   })
 
+  it('the token in the userconfig of actions/setup-node goes to its registry, without packageManager', async () => {
+    await run({
+      files: {
+        'app/package.json': APP,
+        'runner/.npmrc':
+          '//npm.company.example/:_authToken=${NODE_AUTH_TOKEN}\n@acme:registry=https://npm.company.example/\nalways-auth=false',
+      },
+      env: { NPM_CONFIG_USERCONFIG: '<root>/runner/.npmrc', NODE_AUTH_TOKEN: 'made-up' },
+      packageManager: 'pnpm',
+    })
+
+    const sent = registries.requests.map(({ host, headers }) => [host, headers.authorization])
+    expect(new Set(sent.map(String))).toEqual(
+      new Set(['npm.company.example,Bearer made-up', 'registry.npmjs.org,'])
+    )
+  })
+
+  it('a token from _auth for a scope does not go along with a package outside it', async () => {
+    await run({
+      files: {
+        'app/package.json': { packageManager: 'pnpm@12.31.0', ...APP },
+        'app/.npmrc': 'registry=https://npm.company.example/',
+        'xdg/pnpm/config.yaml': JSON.stringify({
+          _auth: { 'https://npm.company.example/': { '@acme': { authToken: 'made-up' } } },
+        }),
+      },
+      env: { XDG_CONFIG_HOME: '<root>/xdg' },
+    })
+
+    const sent = registries.requests.filter(({ path }) => !path.startsWith('/-/'))
+    const byName = Object.fromEntries(
+      sent.map(({ path, headers }) => [decodeURIComponent(path.slice(1)), headers.authorization])
+    )
+    expect(byName).toEqual({ '@acme/secret': 'Bearer made-up', tools: undefined })
+  })
+
+  // A relative path in a variable is one from where the command was started, one in config.yaml
+  // from the project.
+  it.each<{ name: string; files: Row['files']; env: Row['env']; here: string; there: string }>([
+    {
+      name: 'pnpm_config_npmrc_auth_file',
+      files: {},
+      env: { pnpm_config_npmrc_auth_file: 'other.npmrc' },
+      here: 'here',
+      there: 'app',
+    },
+    {
+      name: 'npmrcAuthFile in config.yaml',
+      files: { 'xdg/pnpm/config.yaml': 'npmrcAuthFile: other.npmrc\n' },
+      env: { XDG_CONFIG_HOME: '<root>/xdg' },
+      here: 'app',
+      there: 'here',
+    },
+  ])('a relative path in $name is taken from its own folder', async (row) => {
+    await run({
+      cwd: 'here',
+      files: {
+        'app/package.json': { packageManager: 'pnpm@12.31.0', ...APP },
+        [`${row.here}/other.npmrc`]: 'registry=https://npm.company.example/',
+        [`${row.there}/other.npmrc`]: 'registry=https://root.example/',
+        ...row.files,
+      },
+      env: row.env,
+    })
+
+    expect(new Set(registries.requests.map(({ host }) => host))).toEqual(
+      new Set(['npm.company.example'])
+    )
+  })
+
   const OURS = 'https://npm.company.example/ours/'
   const THEIRS = 'https://npm.company.example/theirs/'
   /** No output may ever hold one of these, whatever becomes of them. */

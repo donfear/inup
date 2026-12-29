@@ -131,8 +131,11 @@ export interface PnpmGlobals {
   authFiles: string[]
   /** `_auth` in config.yaml, which counts after every file. */
   auth: NpmrcSource[]
-  /** The file that takes the place of `~/.npmrc`. Without one it is the one that npm would read. */
-  userFile?: { path: string; fromVariable: boolean }
+  /**
+   * The file that takes the place of `~/.npmrc`. Without one it is the one that npm would read.
+   * `onlyByVersion`: nothing names it, it is what this version reads instead of that one.
+   */
+  userFile?: { path: string; fromVariable: boolean; onlyByVersion?: boolean }
 }
 
 /**
@@ -197,7 +200,9 @@ export function readPnpmGlobals(
   if (named) userFile = { path: named, fromVariable: true }
   else if (fromYaml) userFile = { path: expandVariables(fromYaml).value, fromVariable: false }
   // Before 11.0.6 pnpm took no file from any variable, `npm_config_userconfig` included.
-  else if (!reads('upperCase')) userFile = { path: '~/.npmrc', fromVariable: false }
+  else if (!reads('upperCase')) {
+    userFile = { path: '~/.npmrc', fromVariable: false, onlyByVersion: true }
+  }
 
   return {
     variables,
