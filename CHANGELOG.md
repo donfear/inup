@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- A run with a security audit takes less processor time, 6 to 7 % on a repeated `--json` run of a project with 35 packages: unless a proxy is set, the advisory request now goes to the registry the way the package lookups do. When the registry closes a kept connection just as the request goes out, inup asks again; before, the versions it was asking about were not checked.
+- inup no longer waits for answers nobody needs. An error answer to the advisory request whose body never ends held a run for 30 seconds after its report, and leaving the picker while the registry had not answered about vulnerabilities left inup running for up to 30 seconds. A registry that answered a package lookup with `101 Switching Protocols` ended the run with no report and exit code 0; the package is now reported as one that could not be looked up.
+
 ### Fixed
 
 - Reports and scripted runs take less processor time again. 1.9.2 used more than 1.9.1 on every one of them, from a fifth more on a small project to about three times as much in a workspace of 2,000 packages: it worked out the same answers again for each declaration. On five public projects, timed side by side with `--json --no-audit` in two rounds, a first run takes 2 to 65 % less time than with 1.9.2, and a repeated one 7 to 30 % less. Compared with 1.9.1, a first run still takes 0.03 to 0.1 seconds longer, in part because 1.9.1 did not apply the cooldown of your package manager, and a repeated one at most 0.06 seconds. The reports and what inup writes are the same.
