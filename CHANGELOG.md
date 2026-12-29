@@ -10,7 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - With a release-age cooldown the native core now reads the full metadata as well. Before, every package whose publish times were needed was read in TypeScript, which took most of the processor time of a first run.
-- A first run with a release-age cooldown of up to 7 days, such as pnpm 11's default of one day, downloads and parses less: from the public npm registry inup now loads the full metadata only of packages that changed within the cooldown or belong to a family such as `@aws-sdk/*`, and not of every package. What it holds back and reports is the same. With a longer cooldown, and with a private registry or a mirror, nothing changes. ([guide](docs/guide/configuration.md#minimumreleaseage))
+- A first run with a release-age cooldown, such as pnpm 11's default of one day, downloads and parses much less. From the public npm registry inup now reads the abbreviated metadata of every package, and of those that changed within the cooldown only the end of the full metadata, where the publish times are. What it holds back and reports is the same. With a private registry or a mirror nothing changes. ([guide](docs/guide/configuration.md#minimumreleaseage))
 
 ### Fixed
 

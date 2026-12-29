@@ -27,6 +27,8 @@ export interface Project {
   packages: LabPackage[]
   /** In no particular order. */
   rows: ExpectedRow[]
+  /** No `.npmrc` names the registry, so inup asks npm's, which the lab stands in for. */
+  publicRegistry?: true
 }
 
 /** Repeatable random numbers (mulberry32). */
@@ -152,6 +154,7 @@ class ProjectBuilder {
   readonly extra: Record<string, string> = {}
   /** Versions younger than this are not offered. */
   cooldownDays = 0
+  publicRegistry?: true
   private readonly declared: Declared[] = []
   private readonly catalogs = new Map<string, Map<string, string>>()
 
@@ -232,6 +235,7 @@ class ProjectBuilder {
       }
     }
     return {
+      ...(this.publicRegistry && { publicRegistry: this.publicRegistry }),
       files: {
         ...Object.fromEntries(
           [...this.manifests].map(([file, body]) => [file, `${JSON.stringify(body, null, 2)}\n`])
@@ -437,6 +441,8 @@ function hostile(): Project {
 function cooldown(): Project {
   const project = new ProjectBuilder()
   project.cooldownDays = 7
+  // Where a cooldown asks for less than whole documents.
+  project.publicRegistry = true
   project.manifest('package.json', { packageManager: 'npm@11.0.0' })
   project.extra['inup.config.json'] = `${JSON.stringify({ minimumReleaseAge: 7 * 24 * 60 })}\n`
   const add = (name: string, ...releases: [string, number][]) => {

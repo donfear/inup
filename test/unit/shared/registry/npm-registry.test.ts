@@ -95,8 +95,9 @@ const makeErrBody = (statusCode: number): MockResponse => ({
   body: '',
 })
 
-/** A window so long that every package is asked for in full, as for the publish times. */
-const FULL_DOCUMENTS = { minutes: 30 * 24 * 60, isExempt: () => false }
+const COOLDOWN = { minutes: 24 * 60, isExempt: () => false }
+/** A registry other than npm's: under a cooldown it is asked for every package in full. */
+const MIRROR = { origin: 'https://mirror.example.com', pathPrefix: '' }
 
 import { parseVersions } from '../../../../src/shared/versions'
 
@@ -244,7 +245,8 @@ describe('npm-registry', () => {
     expect(opts.headers.accept).toBe('application/vnd.npm.install-v1+json')
   })
 
-  it('a long release-age cooldown requests the full packument and surfaces publish times', async () => {
+  it('a release-age cooldown requests the full packument of another registry', async () => {
+    registryTargetMock.mockReturnValueOnce(MIRROR)
     requestMock.mockResolvedValue(
       makeOkBody({
         versions: { '1.0.0': {}, '1.1.0': {} },
@@ -256,7 +258,7 @@ describe('npm-registry', () => {
       })
     )
 
-    const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
+    const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: COOLDOWN })
 
     const opts = poolRequestSpy.mock.calls[0][0] as { headers: Record<string, string> }
     expect(opts.headers.accept).toBe('application/json')
@@ -1237,6 +1239,11 @@ describe('npm-registry', () => {
         },
       }
 
+      beforeEach(() => registryTargetMock.mockReturnValue(MIRROR))
+      afterEach(() =>
+        registryTargetMock.mockReturnValue({ origin: 'https://registry.npmjs.org', pathPrefix: '' })
+      )
+
       it('restores the publish times from the cache on a 304, so warm runs still gate', async () => {
         // The cooldown is only as good as its evidence. If a revalidated packument came
         // back without `time`, every warm run would silently report the cooldown inert.
@@ -1245,7 +1252,7 @@ describe('npm-registry', () => {
           body: JSON.stringify(fullBody),
           headers: { etag: 'W/"full-1"' },
         }))
-        const first = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
+        const first = await fetchPackageVersions(['demo-pkg'], { releaseAge: COOLDOWN })
         expect(first.get('demo-pkg')?.publishTimes).toEqual({
           '1.0.0': '2020-01-01T00:00:00.000Z',
           '1.1.0': '2024-01-02T00:00:00.000Z',
@@ -1265,7 +1272,7 @@ describe('npm-registry', () => {
         })
         clearPackageCache()
 
-        const second = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
+        const second = await fetchPackageVersions(['demo-pkg'], { releaseAge: COOLDOWN })
 
         expect(sentIfNoneMatch).toBe('W/"full-1"')
         expect(second.get('demo-pkg')?.publishTimes).toEqual({
@@ -1292,15 +1299,15 @@ describe('npm-registry', () => {
         }))
         poolRequestSpy.mockClear()
 
-        const full = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
+        const full = await fetchPackageVersions(['demo-pkg'], { releaseAge: COOLDOWN })
 
         const opts = poolRequestSpy.mock.calls[0][0] as { headers: Record<string, string> }
         expect(opts.headers.accept).toBe('application/json')
         expect(opts.headers['if-none-match']).toBeUndefined()
         expect(full.get('demo-pkg')?.publishTimes).toBeDefined()
         // And the abbreviated entry is still there, under its own key.
-        expect(readEtag('https://registry.npmjs.org/demo-pkg')?.etag).toBe('W/"abbreviated"')
-        expect(readEtag('https://registry.npmjs.org/demo-pkg#full')?.etag).toBe('W/"full"')
+        expect(readEtag('https://mirror.example.com/demo-pkg')?.etag).toBe('W/"abbreviated"')
+        expect(readEtag('https://mirror.example.com/demo-pkg#full')?.etag).toBe('W/"full"')
       })
 
       it('asks the native transport for the full document, under its own cache entry', async () => {
@@ -1314,7 +1321,7 @@ describe('npm-registry', () => {
         }))
         nativeTransportMock.mockReturnValue({ fetch, takeReceivedBytes: vi.fn(() => 0) })
 
-        const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
+        const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: COOLDOWN })
         clearPackageCache()
         await fetchPackageVersions(['demo-pkg'])
 
@@ -1324,7 +1331,7 @@ describe('npm-registry', () => {
         expect(full.fullMetadata).toBe(true)
         expect(short.fullMetadata).toBe(false)
         expect(full.cacheFile).not.toBe(short.cacheFile)
-        expect(full.cacheFile).toBe(etagFileFor('https://registry.npmjs.org/demo-pkg#full'))
+        expect(full.cacheFile).toBe(etagFileFor('https://mirror.example.com/demo-pkg#full'))
         expect(result.get('demo-pkg')?.publishTimes).toBeDefined()
         nativeTransportMock.mockReset()
         nativeTransportMock.mockReturnValue(null)
@@ -1340,12 +1347,12 @@ describe('npm-registry', () => {
           headers: { 'content-encoding': 'identity', etag: 'W/"full"' },
         }))
 
-        const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
+        const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: COOLDOWN })
 
         expect(decode).toHaveBeenCalledWith(
           expect.objectContaining({
             cache: {
-              file: etagFileFor('https://registry.npmjs.org/demo-pkg#full'),
+              file: etagFileFor('https://mirror.example.com/demo-pkg#full'),
               etag: 'W/"full"',
             },
           })

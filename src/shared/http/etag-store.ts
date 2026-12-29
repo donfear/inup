@@ -174,6 +174,18 @@ export function writeEtag(key: string, etag: string, data: PackageVersionData): 
   }
 }
 
+/** Forget the entry for `key`. False when there was none, or it can't be removed. */
+export function dropEtag(key: string): boolean {
+  const file = etagFileFor(key)
+  if (!file) return false
+  try {
+    unlinkSync(file)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Test/maintenance helper: the resolved cache directory. */
 export function etagCacheDir(): string {
   return cacheDir()

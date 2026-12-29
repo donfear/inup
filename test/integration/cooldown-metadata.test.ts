@@ -7,11 +7,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 /**
  * With a release-age cooldown, the npm registry is asked for the abbreviated document of a package
- * first, and for the full one, which has the publish times, only when the package changed within the
- * window. Of any other registry every package comes in full, as it always did.
+ * first, and for the end of the full one, where the publish times are, only when the package changed
+ * within the window. Of any other registry every package comes in full, as it always did.
  *
  * So the same project against the same packages has to say and write the same, whether its registry
- * is npm's or a mirror of it. This makes up registries and compares the two, byte for byte.
+ * is npm's, one that sends no ranges, or a mirror. This makes up registries and compares them, byte
+ * for byte.
  */
 
 const mocks = vi.hoisted(() => ({ spawnSync: vi.fn(), home: '', request: vi.fn() }))
@@ -131,17 +132,21 @@ function worldFrom(seed: number): World {
 }
 
 let world: World
-/** Every document asked for: `short <name>` or `full <name>`. */
+/** Every document asked for: `short <name>`, `end <name>` or `full <name>`. */
 let asked: string[] = []
+/** Whether the registry answers a range with that part of the document, or with all of it. */
+let ranges = true
 
 const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1000).toISOString()
 
 async function registry(_origin: string, { path, headers }: { path: string; headers: any }) {
   const name = decodeURIComponent(path.slice(1))
   const full = headers.accept === 'application/json'
-  asked.push(`${full ? 'full' : 'short'} ${name}`)
+  const suffix = Number(/^bytes=-(\d+)$/.exec(headers.range ?? '')?.[1])
+  asked.push(`${suffix ? 'end' : full ? 'full' : 'short'} ${name}`)
   const pkg = world.packages[name]
   const { releases, latest, modified } = pkg
+  const changed = modified === null ? undefined : at(modified)
   const text = JSON.stringify({
     'dist-tags': { latest },
     versions: Object.fromEntries(
@@ -151,18 +156,32 @@ async function registry(_origin: string, { path, headers }: { path: string; head
       ])
     ),
     ...(full
-      ? { time: Object.fromEntries(releases.map(({ version, age }) => [version, at(age)])) }
-      : { modified: modified === null ? undefined : at(modified) }),
+      ? {
+          time: {
+            modified: changed,
+            ...Object.fromEntries(releases.map(({ version, age }) => [version, at(age)])),
+          },
+        }
+      : { modified: changed }),
   })
   const etag = `"${full} ${text.length} ${name}"`
-  const statusCode = headers['if-none-match'] === etag ? 304 : 200
+  const answer: Record<string, string> = { etag }
+  let body = Buffer.from(text)
+  let statusCode = headers['if-none-match'] === etag ? 304 : 200
+  if (suffix && ranges) {
+    const size = body.length
+    body = body.subarray(Math.max(0, size - suffix))
+    answer['content-range'] = `bytes ${size - body.length}-${size - 1}/${size}`
+    statusCode = 206
+  }
   return {
     statusCode,
-    headers: { etag },
+    headers: answer,
     body: {
       dump: async () => {},
+      destroy: () => {},
       async *[Symbol.asyncIterator]() {
-        yield Buffer.from(statusCode === 200 ? text : '')
+        yield statusCode === 304 ? Buffer.alloc(0) : body
       },
     },
   }
@@ -246,7 +265,7 @@ describe('a release-age cooldown that loads full documents only where they count
 
   it('says and writes the same as with every document in full, on a first and a repeated run', async () => {
     let fullOfAll = 0
-    let fullNeeded = 0
+    let endsNeeded = 0
     let heldReports = 0
     for (let seed = 1; seed <= 60; seed++) {
       world = worldFrom(seed)
@@ -261,14 +280,24 @@ describe('a release-age cooldown that loads full documents only where they count
       if (/"heldByCooldown": [1-9]|## Too new|holds? back|Held back/.test(expected.said))
         heldReports++
 
+      ranges = true
       const first = await run(null, flags)
-      fullNeeded += asked.filter((one) => one.startsWith('full ')).length
+      endsNeeded += asked.filter((one) => one.startsWith('end ')).length
+      expect(asked.filter((one) => one.startsWith('full '))).toEqual([])
       expect(first, `seed ${seed}, ${command}, first run`).toEqual(expected)
       expect(await run(null, flags), `seed ${seed}, ${command}, again`).toEqual(expected)
+      // One request for a package, where the registry says when it last changed.
+      const twice = asked.filter((one) => !one.startsWith('short '))
+      expect(twice.filter((one) => world.packages[one.split(' ')[1]].modified !== null)).toEqual([])
+
+      ranges = false
+      setEtagCacheRoot(join(root, `cache-${seed}-no-ranges`))
+      expect(await run(null, flags), `seed ${seed}, ${command}, no ranges`).toEqual(expected)
+      expect(await run(null, flags), `seed ${seed}, ${command}, no ranges, again`).toEqual(expected)
     }
     // The made-up registries are no good when nothing differs between the two ways.
-    expect(fullNeeded).toBeLessThan(fullOfAll * 0.8)
-    expect(fullNeeded).toBeGreaterThan(fullOfAll * 0.2)
+    expect(endsNeeded).toBeLessThan(fullOfAll * 0.8)
+    expect(endsNeeded).toBeGreaterThan(fullOfAll * 0.2)
     expect(heldReports).toBeGreaterThan(20)
   }, 120_000)
 })

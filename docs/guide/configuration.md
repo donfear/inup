@@ -174,7 +174,7 @@ A `[HELD]` badge on a row means that package has an upgrade you can take *and* s
 
 Registries that don't expose publish times are unaffected — the policy acts only on positive evidence.
 
-Only a package's full registry metadata has publish times. It is several times larger than the abbreviated one, which says when the package last changed. On the public npm registry (`registry.npmjs.org`, `registry.yarnpkg.com`) inup reads the abbreviated one first, and the full one only of packages that changed within the cooldown: nothing else can be too new. It loads every package in full right away with a cooldown longer than 7 days, for packages of one scope when the project has two or more of them (they are mostly released together; `@types` is not counted so), where the last run already needed the full one, for the rest of a run once more than half of at least 8 packages needed both, and always on any other registry, because a mirror or a proxy may keep an older time of the last change than its newest version. What is held back is the same either way.
+Only a package's full registry metadata has publish times, and it is several times larger than the abbreviated one, which says when the package last changed. On the public npm registry (`registry.npmjs.org`, `registry.yarnpkg.com`) inup reads the abbreviated one first. Of a package that changed within the cooldown it then asks for the end of the full one, where the publish times are, and it loads the whole only when the end doesn't have them. Nothing else can be too new. On any other registry it loads every package in full, because a mirror or a proxy may keep an older time of the last change than its newest version. What is held back is the same either way.
 
 ### `minimumReleaseAgeExclude`
 

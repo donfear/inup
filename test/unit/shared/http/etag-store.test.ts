@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  dropEtag,
   etagCacheDir,
   etagFileFor,
   readEtag,
@@ -84,6 +85,16 @@ describe('etag-store', () => {
     writeFileSync(blocker, '')
     setEtagCacheRoot(blocker)
     expect(etagFileFor('/pkg')).toBeNull()
+  })
+
+  it('forgets an entry, and says whether there was one to forget', () => {
+    writeEtag('/pkg', 'etag', data)
+    setEtagCacheEnabled(false)
+    expect(dropEtag('/pkg')).toBe(false)
+    setEtagCacheEnabled(true)
+    expect(dropEtag('/pkg')).toBe(true)
+    expect(readEtag('/pkg')).toBeNull()
+    expect(dropEtag('/pkg')).toBe(false)
   })
 
   it('resolves the cache dir under the configured root', () => {

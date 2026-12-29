@@ -8,7 +8,7 @@ const brotliDecompressAsync = promisify(brotliDecompress)
 
 import { NPM_REGISTRY_URL, POOL_CONNECTIONS } from '../config'
 import { debugLog } from '../debug-logger'
-import { etagFileFor, readEtag, writeEtag } from '../http/etag-store'
+import { dropEtag, etagFileFor, readEtag, writeEtag } from '../http/etag-store'
 import { type ControlTick, HillClimbController } from '../http/hill-climb-controller'
 import { InflightMap } from '../http/inflight'
 import { httpRequestFollowing } from '../http/redirect'
@@ -82,36 +82,19 @@ async function getFreshPackageData(
 // may keep an older one there, and a cooldown that trusted it would let a new version through.
 const PUBLIC_REGISTRIES = new Set([NPM_REGISTRY_URL, 'https://registry.yarnpkg.com'])
 
-// With a longer window so many packages changed within it that asking for the abbreviated document
-// first costs more than it saves.
-const MAX_WINDOW_TO_ASK_FIRST = 7 * 24 * 60
-// And so does a project of packages that release all the time, whatever the window: once more than
-// half of at least this many needed both documents, the rest of the run asks for the full one right
-// away.
-const ENOUGH_TO_JUDGE = 8
+// The full document ends with its publish times, so only its end is asked for: room for the times
+// of each version, and for what npm puts after them, a readme included. Where that was not enough,
+// the whole document follows.
+const TIME_BYTES_PER_VERSION = 75
+const AFTER_TIME_BYTES = 80_000
+const TIME_MARK = ',"time":{'
+// A publisher can put as many things that look like publish times into a document as they like.
+const MAX_TIME_MARKS = 8
+// A connection that fails this often with ranges gets no more of them.
+const MAX_RANGE_FAILURES = 3
 
-/** What a run with a release-age cooldown knows about its packages as a whole. */
-interface CooldownRun {
-  /** How many names of each scope it looks up. Names without one are not counted. */
-  scopes: Map<string | undefined, number>
-  /** The packages it asked for the abbreviated document first. */
-  askedFirst: number
-  /** Those that needed the full document as well. */
-  needingBoth: number
-}
-
-const scopeOf = (packageName: string): string | undefined =>
-  packageName.startsWith('@') ? packageName.slice(0, packageName.indexOf('/')) : undefined
-
-/**
- * Whether others of the package's scope are looked up too. Those are mostly released together, so
- * one that needs the full document means that all do, and they are asked before any has answered.
- * `@types` is many authors' packages, each released when it changes.
- */
-function isOneOfAFamily({ scopes }: CooldownRun, packageName: string): boolean {
-  const scope = scopeOf(packageName)
-  return scope !== '@types' && (scopes.get(scope) ?? 0) > 1
-}
+/** How often asking a registry for a range failed, in one run. */
+type RangeFailures = Map<string, number>
 
 /**
  * What a run with a release-age cooldown needs of a package. Only the full document has the publish
@@ -122,7 +105,7 @@ async function getPackageDataForReleaseAge(
   packageName: string,
   currentVersion: string | undefined,
   { minutes, isExempt }: ReleaseAgePolicy,
-  run: CooldownRun,
+  rangeFailures: RangeFailures,
   onAttempt?: AttemptObserver,
   onChunk?: OnChunk,
   signal?: AbortSignal
@@ -131,40 +114,128 @@ async function getPackageDataForReleaseAge(
     getFreshPackageData(packageName, currentVersion, fullMetadata, onAttempt, onChunk, signal)
   const cutoff = Date.now() - minutes * 60_000
   const target = registryTargetFor(packageName)
-  if (
-    !target ||
-    !PUBLIC_REGISTRIES.has(`${target.origin}${target.pathPrefix}`) ||
-    minutes > MAX_WINDOW_TO_ASK_FIRST
-  ) {
-    return get(true)
-  }
-  const exempt = isExempt(packageName)
-  if (
-    !exempt &&
-    ((run.askedFirst >= ENOUGH_TO_JUDGE && run.needingBoth * 2 > run.askedFirst) ||
-      isOneOfAFamily(run, packageName) ||
-      hasFullDocument(target, packageName))
-  ) {
-    return get(true)
-  }
-  const data = await get(false)
+  if (!target || !PUBLIC_REGISTRIES.has(`${target.origin}${target.pathPrefix}`)) return get(true)
+  let data = await get(false)
   if (data.latestVersion === 'unknown') return data
-  const cleared = { ...data, publishTimesNotNeeded: true as const }
-  if (exempt) return cleared
-  run.askedFirst++
-  if (Date.parse(data.modified ?? '') <= cutoff) return cleared
-  run.needingBoth++
+  // An entry of 1.9.2 doesn't say when the package last changed, and a 304 brings it back as it is.
+  // Without it the abbreviated document comes once more, which does say that.
+  const abbreviated = cacheKeyOf(
+    target.origin,
+    encodeRegistryPath(packageName, target.pathPrefix),
+    false
+  )
+  if (data.modified === undefined && !isExempt(packageName) && dropEtag(abbreviated)) {
+    signal?.throwIfAborted()
+    const again = await get(false)
+    if (again.latestVersion !== 'unknown') {
+      data = again
+    }
+  }
+  if (isExempt(packageName) || Date.parse(data.modified ?? '') <= cutoff) {
+    return { ...data, publishTimesNotNeeded: true }
+  }
   signal?.throwIfAborted()
-  return get(true)
+  const timed = await withPublishTimes(
+    target,
+    packageName,
+    data,
+    rangeFailures,
+    onAttempt,
+    onChunk,
+    signal
+  )
+  return timed ?? get(true)
 }
 
 /**
- * Whether the full document is in the cache: a run before this one needed it. Asked for with its
- * ETag it costs one request at most, and nothing to download while the package did not change.
+ * The abbreviated document of a public registry says of the versions what the full one says, so
+ * with their publish times it is as good. Null where those have to come with the full document.
  */
-function hasFullDocument(target: RegistryTarget, packageName: string): boolean {
+async function withPublishTimes(
+  target: RegistryTarget,
+  packageName: string,
+  data: PackageVersionData,
+  rangeFailures: RangeFailures,
+  onAttempt?: AttemptObserver,
+  onChunk?: OnChunk,
+  signal?: AbortSignal
+): Promise<PackageVersionData | null> {
   const path = encodeRegistryPath(packageName, target.pathPrefix)
-  return readEtag(cacheKeyOf(target.origin, path, true)) !== null
+  const cacheKey = cacheKeyOf(target.origin, path, true)
+  const versions = [...data.allVersions, ...(data.prereleaseVersions ?? [])]
+  // The time a version came out never changes, so one of an earlier run is as good as a new one.
+  const kept = timesOf(readEtag(cacheKey)?.data.publishTimes, versions)
+  if (kept) return { ...data, publishTimes: kept }
+
+  const registry = `${target.origin}${target.pathPrefix}`
+  const failures = rangeFailures.get(registry) ?? 0
+  if (failures >= MAX_RANGE_FAILURES) return null
+  const bytes = versions.length * TIME_BYTES_PER_VERSION + AFTER_TIME_BYTES
+  const answer = await attemptEndOfDocument(target, path, bytes, onChunk, signal)
+  if (answer.kind === 'refused') {
+    rangeFailures.set(registry, MAX_RANGE_FAILURES)
+    return null
+  }
+  if (answer.kind === 'congested') {
+    onAttempt?.(answer)
+    const wait = answer.retryAfterMs ?? RETRY_BACKOFF_MS[0]
+    if (wait > MAX_RETRY_AFTER_MS) return { latestVersion: 'unknown', allVersions: [] }
+    await pause(wait, signal)
+    return null
+  }
+  if (answer.kind !== 'end') {
+    onAttempt?.(answer)
+    rangeFailures.set(registry, (rangeFailures.get(registry) ?? 0) + 1)
+    return null
+  }
+  onAttempt?.({
+    kind: 'success',
+    data,
+    latencyMs: answer.latencyMs,
+    revalidated: false,
+    bytes: answer.bytes,
+  })
+
+  const time = publishTimesAtEnd(answer.text)
+  const publishTimes = timesOf(time, versions)
+  if (!publishTimes) return null
+  // The entry a run that loaded the full document would have left. Only when both documents say
+  // they are of one state of the package: a 304 for this ETag brings back what is stored here. An
+  // abbreviated entry of 1.9.2 does not say which state it is of.
+  const { modified, ...unchanging } = data
+  const oneState = modified !== undefined && (time as { modified?: unknown }).modified === modified
+  if (answer.etag && oneState) {
+    writeEtag(cacheKey, answer.etag, { ...unchanging, publishTimes })
+  }
+  return { ...data, publishTimes }
+}
+
+/** The publish time of each of these versions, or null when one of them has none. */
+function timesOf(time: unknown, versions: string[]): Record<string, string> | null {
+  const times: Record<string, string> = {}
+  for (const version of versions) {
+    const publishedAt = (time as Record<string, unknown> | undefined)?.[version]
+    if (typeof publishedAt !== 'string') return null
+    times[version] = publishedAt
+  }
+  return times
+}
+
+/**
+ * The `time` of a full document, from its end: of the last thing that looks like it and, with a
+ * brace in front, reads as one object up to the last byte. Only the top level does: whatever a
+ * publisher put into a version or a field closes more braces than it opens.
+ */
+function publishTimesAtEnd(text: string): unknown {
+  let at = text.lastIndexOf(TIME_MARK)
+  for (let marks = 0; at > 0 && marks < MAX_TIME_MARKS; marks++) {
+    try {
+      return (JSON.parse(`{${text.slice(at + 1)}`) as { time: unknown }).time
+    } catch {
+      at = text.lastIndexOf(TIME_MARK, at - 1)
+    }
+  }
+  return undefined
 }
 
 // Full-packument responses parse to richer data (publish times), so they get their own cache entry:
@@ -231,13 +302,21 @@ const finalFailure = (origin: string, status: number): RegistryAttemptOutcome =>
 /**
  * Read a response body to a Buffer chunk by chunk, so the caller can account
  * bytes as they arrive (the adaptive controller measures cold windows in
- * bytes/sec).
+ * bytes/sec). Reading ends once it is longer than `limit`.
  */
-async function readBody(body: AsyncIterable<Uint8Array>, onChunk?: OnChunk): Promise<Buffer> {
+async function readBody(
+  body: AsyncIterable<Uint8Array>,
+  onChunk?: OnChunk,
+  limit = Number.POSITIVE_INFINITY
+): Promise<Buffer> {
   const chunks: Buffer[] = []
+  let size = 0
   for await (const chunk of body) {
     onChunk?.(chunk.length)
     chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+    // Longer than it may be: leaving the loop gives up on the rest.
+    size += chunk.length
+    if (size > limit) break
   }
   return Buffer.concat(chunks)
 }
@@ -353,15 +432,23 @@ async function attemptNative(
       signal?.throwIfAborted()
       return { kind: 'transient' }
     default:
-      jsOnlyOrigins.add(target.origin)
-      debugLog.warn(
-        'npm-registry',
-        `native transport unavailable for ${called} (${result.errorClass}), using the JS transport`,
-        // The error quotes the address.
-        target.shown === undefined ? result.error : undefined
-      )
+      pinToJs(target, result)
       return null
   }
+}
+
+/** The rest of this run asks this origin through Node's own stack. */
+function pinToJs(
+  target: RegistryTarget,
+  result: { errorClass?: string | null; error?: string | null }
+) {
+  jsOnlyOrigins.add(target.origin)
+  debugLog.warn(
+    'npm-registry',
+    `native transport unavailable for ${target.shown ?? target.origin} (${result.errorClass}), using the JS transport`,
+    // The error quotes the address.
+    target.shown === undefined ? result.error : undefined
+  )
 }
 
 async function attemptRegistryFetch(
@@ -463,6 +550,132 @@ async function attemptWithNodeHttp(
   }
 }
 
+/** What a range request came to. */
+type EndOfDocument =
+  | { kind: 'end'; text: string; etag: string | undefined; latencyMs: number; bytes: number }
+  /** An answer, but not the end of the document. */
+  | { kind: 'refused' }
+  | Extract<RegistryAttemptOutcome, { kind: 'congested' | 'retryable' | 'transient' }>
+
+/**
+ * The last `bytes` of a full document, uncompressed. Through the core where it can: it has the
+ * connections already, and Node's own stack would have to be set up beside it.
+ */
+async function attemptEndOfDocument(
+  target: RegistryTarget,
+  path: string,
+  bytes: number,
+  onChunk?: OnChunk,
+  signal?: AbortSignal
+): Promise<EndOfDocument> {
+  const transport = nativeTransportFor(target.origin)
+  const answer =
+    transport && (await endOfDocumentFromNative(transport, target, path, bytes, signal))
+  return answer ?? endOfDocumentFromNode(target, path, bytes, onChunk, signal)
+}
+
+/**
+ * `endOfDocumentFromNode`, by the core. Null where that one has to be asked: a core without range
+ * requests, or an origin it cannot reach. Exported for the parity tests.
+ */
+export async function endOfDocumentFromNative(
+  transport: NativeTransport,
+  target: RegistryTarget,
+  path: string,
+  bytes: number,
+  signal?: AbortSignal
+): Promise<EndOfDocument | null> {
+  if (!transport.fetchTail) return null
+  const result = await transport.fetchTail(
+    { url: `${target.origin}${path}`, authorization: target.authHeader, bytes },
+    signal
+  )
+  switch (result.kind) {
+    case 'end':
+      return {
+        kind: 'end',
+        // Always there with this kind.
+        text: result.text as string,
+        etag: result.etag ?? undefined,
+        latencyMs: Math.round(result.latencyMs),
+        bytes: result.bytes,
+      }
+    case 'refused':
+    case 'retryable':
+    case 'transient':
+      return { kind: result.kind }
+    case 'congested':
+      return { kind: 'congested', retryAfterMs: parseRetryAfterMs(result.retryAfter ?? undefined) }
+    case 'cancelled':
+      signal?.throwIfAborted()
+      return { kind: 'transient' }
+    default:
+      pinToJs(target, result)
+      return null
+  }
+}
+
+/** Exported for the parity tests. */
+export async function endOfDocumentFromNode(
+  target: RegistryTarget,
+  path: string,
+  bytes: number,
+  onChunk?: OnChunk,
+  signal?: AbortSignal
+): Promise<EndOfDocument> {
+  const startedAt = Date.now()
+  try {
+    const requestHeaders: Record<string, string> = {
+      accept: 'application/json',
+      'accept-encoding': 'identity',
+      range: `bytes=-${bytes}`,
+    }
+    if (target.authHeader) {
+      requestHeaders.authorization = target.authHeader
+    }
+    const { statusCode, headers, body } = await httpRequestFollowing(target.origin, {
+      path,
+      headers: requestHeaders,
+      silenceTimeoutMs: SILENCE_TIMEOUT_MS,
+      signal,
+    })
+    const part = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(headers['content-range']))
+    const [first, last, length] = (part ?? []).slice(1).map(Number)
+    // And no more than was asked for.
+    const toTheEnd = part !== null && last === length - 1 && length - first <= bytes
+    if (
+      statusCode !== 206 ||
+      !toTheEnd ||
+      (headers['content-encoding'] ?? 'identity') !== 'identity'
+    ) {
+      // Not read: it may be the whole document.
+      body.destroy()
+      if (isCongestionStatus(statusCode)) {
+        return { kind: 'congested', retryAfterMs: parseRetryAfterMs(headers['retry-after']) }
+      }
+      return { kind: isRetryableStatus(statusCode) ? 'retryable' : 'refused' }
+    }
+    const raw = await readBody(body, onChunk, length - first)
+    if (raw.length !== length - first) return { kind: 'refused' }
+    return {
+      kind: 'end',
+      text: raw.toString('utf8'),
+      etag: headers.etag,
+      latencyMs: Date.now() - startedAt,
+      bytes: raw.length,
+    }
+  } catch {
+    signal?.throwIfAborted()
+    return { kind: 'transient' }
+  }
+}
+
+/** A wait between two requests, which a cancelled run does not sit out. */
+async function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal) await delay(ms, undefined, { signal })
+  else await sleep(ms)
+}
+
 async function fetchFromRegistryWithRetries(
   target: RegistryTarget,
   path: string,
@@ -488,8 +701,7 @@ async function fetchFromRegistryWithRetries(
       if (congestedWait !== null && congestedWait > MAX_RETRY_AFTER_MS) break
       const backoff =
         congestedWait ?? RETRY_BACKOFF_MS[Math.min(attempt, RETRY_BACKOFF_MS.length - 1)]
-      if (signal) await delay(backoff, undefined, { signal })
-      else await sleep(backoff)
+      await pause(backoff, signal)
     }
   }
   return lastOutcome
@@ -621,7 +833,7 @@ export function startPackageVersionFetch(
   options: PackageVersionFetchOptions = {}
 ): PackageVersionFetch {
   const packageData = new Map<string, PackageVersionData>()
-  const cooldown: CooldownRun = { scopes: new Map(), askedFirst: 0, needingBoth: 0 }
+  const rangeFailures: RangeFailures = new Map()
   // Names added before the requests start.
   const backlog: string[] = []
   const workers: Promise<void>[] = []
@@ -705,7 +917,7 @@ export function startPackageVersionFetch(
               packageName,
               currentVersion,
               options.releaseAge,
-              cooldown,
+              rangeFailures,
               observer,
               onChunk,
               options.signal
@@ -762,11 +974,6 @@ export function startPackageVersionFetch(
 
   return {
     add(packageNames) {
-      // Counted before any of them goes out: the first of a scope already knows of the second.
-      for (const packageName of packageNames) {
-        const scope = scopeOf(packageName)
-        if (scope) cooldown.scopes.set(scope, (cooldown.scopes.get(scope) ?? 0) + 1)
-      }
       for (const packageName of packageNames) {
         total++
         if (run) run.dispatch(packageName)

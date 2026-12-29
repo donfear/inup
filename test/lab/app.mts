@@ -97,8 +97,11 @@ export class LabApp {
     this.directory = join(this.root, 'project')
     for (const name of ['project', 'home', 'bin', 'tmp']) mkdirSync(join(this.root, name))
 
+    const npmrc: Record<string, string> = project.publicRegistry
+      ? {}
+      : { '.npmrc': `registry=${registry.origin}/\n` }
     for (const [path, text] of Object.entries({
-      '.npmrc': `registry=${registry.origin}/\n`,
+      ...npmrc,
       ...project.files,
       ...options.files,
     })) {

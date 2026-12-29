@@ -9,6 +9,7 @@ It has two capabilities, and inup uses whichever the loaded addon provides:
   - Follows redirects without a `Referer`, which would repeat a token in the address, and without the token at another origin. It hands the request to the JS transport where it would not send the token as that one does: a further redirect after another origin, from http to https of the same host, or more than 10. The JS transport follows up to 20.
   - Streams and decompresses the body (C brotli, gzip, deflate), parses the packument and writes the cache entry.
   - Returns version data as JSON text, which `JSON.parse` turns into objects far faster than napi can build them.
+- **Range** (`fetchTail`): the last bytes of a full document, where its publish times are, for a release-age cooldown. Only a `206` that goes to the last byte, with no more than was asked for and no content-encoding, is read. An addon without it leaves these requests to the JS transport.
 - **Decoder** (`decodePackument`): decompress, parse and write the cache for a body the JS transport fetched.
 
 Output is byte-identical to the TypeScript path in both cases. Scheduling, retries and the adaptive concurrency controller stay in TypeScript. The controller reads streamed byte counts through `takeReceivedBytes()`.
@@ -64,7 +65,7 @@ Windows packages don't follow the napi-rs `win32-<arch>-msvc` suffix: npm's spam
 |---|---|
 | `core/` | Pure Rust: decompression, packument parse (skips everything but `versions` and the `latest` tag), node-semver strict parse/compare, cache-entry JSON |
 | `napi/src/lib.rs` | Node-API surface: `abiVersion()`, `decodePackument()` |
-| `napi/src/http.rs` | Native transport: `fetchPackument()`, `cancelFetch()`, `takeReceivedBytes()` |
+| `napi/src/http.rs` | Native transport: `fetchPackument()`, `fetchTail()`, `cancelFetch()`, `takeReceivedBytes()` |
 | `../src/shared/registry/rust-core.ts` | On/off switch, host detection, addon resolution with TypeScript fallback, pinned-hash check of the cached addon |
 | `../src/shared/registry/native-download.ts` | Download, verification and caching of the platform addon |
 | `../src/shared/registry/native-integrity.ts` | Pinned hash of each platform's addon; empty in the repository, generated at release |

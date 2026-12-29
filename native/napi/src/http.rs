@@ -1,7 +1,9 @@
 //! Native registry transport: one conditional GET for a packument, end to end
-//! (cache lookup, request, streaming, decode, cache write) off the JS thread.
+//! (cache lookup, request, streaming, decode, cache write) off the JS thread,
+//! and the range request for the end of a full one.
 //!
-//! Mirrors `attemptRegistryFetch` in src/shared/registry/npm-registry.ts. The
+//! Mirrors `attemptRegistryFetch` and `attemptEndOfDocument` in
+//! src/shared/registry/npm-registry.ts. The
 //! JS side keeps scheduling, retries and the concurrency controller, and falls
 //! back to its own node:http transport when an outcome says it should.
 
@@ -56,9 +58,27 @@ pub struct FetchRequest {
 }
 
 #[napi(object)]
+pub struct TailRequest {
+  /// Absolute packument URL.
+  pub url: String,
+  pub authorization: Option<String>,
+  /// How many bytes of the end of the full document to ask for.
+  pub bytes: u32,
+  /// Id for `cancelFetch`.
+  pub request_id: Option<u32>,
+  /// Overrides the 30 s allowed until the headers arrive, then between body chunks (tests).
+  pub headers_timeout_ms: Option<u32>,
+}
+
+#[napi(object)]
 pub struct FetchOutcome {
-  /// success | not-found | retryable | congested | transient | cancelled | fallback
+  /// success | not-found | retryable | congested | transient | cancelled | fallback.
+  /// Of a range request: end | refused instead of success | not-found.
   pub kind: String,
+  /// The end of the document, uncompressed (kind `end`).
+  pub text: Option<String>,
+  /// The full document's ETag (kind `end`).
+  pub etag: Option<String>,
   /// Version data as JSON text (`ParsedVersions`); JSON.parse beats building
   /// hundreds of strings through napi one by one.
   pub data_json: Option<String>,
@@ -78,6 +98,8 @@ impl FetchOutcome {
   fn kind(kind: &str, started: Instant) -> Self {
     FetchOutcome {
       kind: kind.to_owned(),
+      text: None,
+      etag: None,
       data_json: None,
       revalidated: false,
       bytes: 0.0,
@@ -238,24 +260,10 @@ async fn run(request: FetchRequest, started: Instant) -> FetchOutcome {
     http = http.header("if-none-match", &entry.etag);
   }
 
-  let headers_timeout = Duration::from_millis(
-    request
-      .headers_timeout_ms
-      .unwrap_or(DEFAULT_HEADERS_TIMEOUT_MS)
-      .into(),
-  );
-  let mut response = match tokio::time::timeout(headers_timeout, http.send()).await {
-    Err(_) => return FetchOutcome::failed("transient", "timeout", "headers timeout", started),
-    Ok(Err(error)) => {
-      let class = error_class(&error);
-      let kind = if class == "tls" || class == "redirect" {
-        "fallback"
-      } else {
-        "transient"
-      };
-      return FetchOutcome::failed(kind, class, error.without_url(), started);
-    }
-    Ok(Ok(response)) => response,
+  let headers_timeout = timeout_of(request.headers_timeout_ms);
+  let mut response = match send(http, headers_timeout, started).await {
+    Ok(response) => response,
+    Err(outcome) => return *outcome,
   };
 
   let status = response.status().as_u16();
@@ -271,54 +279,19 @@ async fn run(request: FetchRequest, started: Instant) -> FetchOutcome {
     }
   }
   if !(200..300).contains(&status) {
-    let kind = match status {
-      429 | 503 => "congested",
-      408 | 500..=u16::MAX => "retryable",
-      _ => "not-found",
-    };
-    let retry_after = response
-      .headers()
-      .get("retry-after")
-      .and_then(|v| v.to_str().ok())
-      .map(str::to_owned);
-    return FetchOutcome {
-      status: status.into(),
-      retry_after,
-      ..FetchOutcome::kind(kind, started)
-    };
+    return failure_of(&response, "not-found", started);
   }
 
-  let header = |name: &str| {
-    response
-      .headers()
-      .get(name)
-      .and_then(|v| v.to_str().ok())
-      .map(str::to_owned)
-  };
-  let encoding = header("content-encoding")
+  let encoding = header_of(&response, "content-encoding")
     .unwrap_or_default()
     .to_ascii_lowercase();
-  let etag = header("etag").filter(|e| !e.is_empty());
+  let etag = header_of(&response, "etag").filter(|e| !e.is_empty());
 
-  let mut body = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
-  loop {
-    // A body that keeps coming has no time limit; one that stops is a stalled connection.
-    let next = match tokio::time::timeout(headers_timeout, response.chunk()).await {
-      Err(_) => return FetchOutcome::failed("transient", "timeout", "body timeout", started),
-      Ok(next) => next,
-    };
-    match next {
-      Ok(Some(chunk)) => {
-        RECEIVED_BYTES.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-        body.extend_from_slice(&chunk);
-      }
-      Ok(None) => break,
-      Err(error) => {
-        let class = error_class(&error);
-        return FetchOutcome::failed("transient", class, error.without_url(), started);
-      }
-    }
-  }
+  let size = response.content_length().unwrap_or(0) as usize;
+  let body = match read_body(&mut response, size, usize::MAX, headers_timeout, started).await {
+    Ok(body) => body,
+    Err(outcome) => return *outcome,
+  };
   let bytes = body.len() as f64;
 
   let cache_file = request.cache_file;
@@ -344,14 +317,195 @@ async fn run(request: FetchRequest, started: Instant) -> FetchOutcome {
   }
 }
 
+/// The bytes a `Content-Range` says it sends, when they go to the last byte of the document.
+fn size_to_the_end(content_range: &str) -> Option<u64> {
+  let number = |text: &str| {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| text.parse::<u64>().ok()).flatten()
+  };
+  let (first, rest) = content_range.strip_prefix("bytes ")?.split_once('-')?;
+  let (last, length) = rest.split_once('/')?;
+  let (first, last, length) = (number(first)?, number(last)?, number(length)?);
+  if last.checked_add(1) != Some(length) {
+    return None;
+  }
+  length.checked_sub(first)
+}
+
+/// The last `bytes` of a full document, uncompressed. An answer with anything else is not read: it
+/// may be the whole document.
+async fn run_tail(request: TailRequest, started: Instant) -> FetchOutcome {
+  let client = match client() {
+    Ok(client) => client,
+    Err(error) => return FetchOutcome::failed("fallback", "internal", error, started),
+  };
+  let mut http = client
+    .get(&request.url)
+    .header("accept", "application/json")
+    .header("accept-encoding", "identity")
+    .header("range", format!("bytes=-{}", request.bytes));
+  if let Some(auth) = &request.authorization {
+    http = http.header("authorization", auth);
+  }
+
+  let headers_timeout = timeout_of(request.headers_timeout_ms);
+  let mut response = match send(http, headers_timeout, started).await {
+    Ok(response) => response,
+    Err(outcome) => return *outcome,
+  };
+  let status = response.status().as_u16();
+  let size = header_of(&response, "content-range")
+    .and_then(|range| size_to_the_end(&range))
+    .filter(|size| *size <= u64::from(request.bytes));
+  let plain = response
+    .headers()
+    .get("content-encoding")
+    .is_none_or(|encoding| encoding == "identity");
+  let Some(size) = size.filter(|_| status == 206 && plain) else {
+    return failure_of(&response, "refused", started);
+  };
+  let etag = header_of(&response, "etag").filter(|e| !e.is_empty());
+
+  let size = size as usize;
+  let body = match read_body(&mut response, size, size, headers_timeout, started).await {
+    Ok(body) => body,
+    Err(outcome) => return *outcome,
+  };
+  if body.len() != size {
+    return FetchOutcome::kind("refused", started);
+  }
+  FetchOutcome {
+    text: Some(String::from_utf8_lossy(&body).into_owned()),
+    etag,
+    bytes: size as f64,
+    status: status.into(),
+    ..FetchOutcome::kind("end", started)
+  }
+}
+
+fn timeout_of(milliseconds: Option<u32>) -> Duration {
+  Duration::from_millis(milliseconds.unwrap_or(DEFAULT_HEADERS_TIMEOUT_MS).into())
+}
+
+fn header_of(response: &reqwest::Response, name: &str) -> Option<String> {
+  response
+    .headers()
+    .get(name)
+    .and_then(|v| v.to_str().ok())
+    .map(str::to_owned)
+}
+
+async fn send(
+  http: reqwest::RequestBuilder,
+  headers_timeout: Duration,
+  started: Instant,
+) -> std::result::Result<reqwest::Response, Box<FetchOutcome>> {
+  match tokio::time::timeout(headers_timeout, http.send()).await {
+    Err(_) => Err(Box::new(FetchOutcome::failed(
+      "transient",
+      "timeout",
+      "headers timeout",
+      started,
+    ))),
+    Ok(Err(error)) => {
+      let class = error_class(&error);
+      let kind = if class == "tls" || class == "redirect" {
+        "fallback"
+      } else {
+        "transient"
+      };
+      Err(Box::new(FetchOutcome::failed(
+        kind,
+        class,
+        error.without_url(),
+        started,
+      )))
+    }
+    Ok(Ok(response)) => Ok(response),
+  }
+}
+
+/// What an answer that is not the one asked for comes to; `other` when it says nothing about load.
+fn failure_of(response: &reqwest::Response, other: &str, started: Instant) -> FetchOutcome {
+  let status = response.status().as_u16();
+  let kind = match status {
+    429 | 503 => "congested",
+    408 | 500..=u16::MAX => "retryable",
+    _ => other,
+  };
+  FetchOutcome {
+    status: status.into(),
+    retry_after: header_of(response, "retry-after"),
+    ..FetchOutcome::kind(kind, started)
+  }
+}
+
+/// The body, counted for the controller as it arrives. Reading ends once it is longer than `limit`.
+async fn read_body(
+  response: &mut reqwest::Response,
+  size: usize,
+  limit: usize,
+  headers_timeout: Duration,
+  started: Instant,
+) -> std::result::Result<Vec<u8>, Box<FetchOutcome>> {
+  let mut body = Vec::with_capacity(size);
+  while body.len() <= limit {
+    // A body that keeps coming has no time limit; one that stops is a stalled connection.
+    let next = match tokio::time::timeout(headers_timeout, response.chunk()).await {
+      Err(_) => {
+        return Err(Box::new(FetchOutcome::failed(
+          "transient",
+          "timeout",
+          "body timeout",
+          started,
+        )))
+      }
+      Ok(next) => next,
+    };
+    match next {
+      Ok(Some(chunk)) => {
+        RECEIVED_BYTES.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        body.extend_from_slice(&chunk);
+      }
+      Ok(None) => break,
+      Err(error) => {
+        let class = error_class(&error);
+        return Err(Box::new(FetchOutcome::failed(
+          "transient",
+          class,
+          error.without_url(),
+          started,
+        )));
+      }
+    }
+  }
+  Ok(body)
+}
+
 /// One registry attempt. Never rejects: every failure is an outcome kind, and
 /// a panic becomes `fallback` so the JS transport redoes the attempt.
 #[napi]
 pub async fn fetch_packument(request: FetchRequest) -> Result<FetchOutcome> {
   let started = Instant::now();
   let id = request.request_id;
+  Ok(tracked(id, started, run(request, started)).await)
+}
+
+/// The end of a full document. Never rejects, and `cancelFetch` aborts it as well.
+#[napi]
+pub async fn fetch_tail(request: TailRequest) -> Result<FetchOutcome> {
+  let started = Instant::now();
+  let id = request.request_id;
+  Ok(tracked(id, started, run_tail(request, started)).await)
+}
+
+async fn tracked(
+  id: Option<u32>,
+  started: Instant,
+  request: impl std::future::Future<Output = FetchOutcome>,
+) -> FetchOutcome {
   let cancelled = register(id);
-  let work = AssertUnwindSafe(run(request, started)).catch_unwind();
+  let work = AssertUnwindSafe(request).catch_unwind();
   let outcome = match cancelled {
     Some(cancelled) => tokio::select! {
       result = work => result,
@@ -360,7 +514,7 @@ pub async fn fetch_packument(request: FetchRequest) -> Result<FetchOutcome> {
     None => work.await,
   };
   unregister(id);
-  Ok(outcome.unwrap_or_else(|_| FetchOutcome::failed("fallback", "internal", "panic", started)))
+  outcome.unwrap_or_else(|_| FetchOutcome::failed("fallback", "internal", "panic", started))
 }
 
 /// Abort an in-flight `fetchPackument`; it resolves with kind `cancelled`.
@@ -392,7 +546,7 @@ mod tests {
   use std::thread;
   use std::time::Instant;
 
-  use super::{follows_here, run, FetchOutcome, FetchRequest};
+  use super::{follows_here, run, run_tail, FetchOutcome, FetchRequest, TailRequest};
 
   /// Answers one request with `response` and hands back what was sent, in lower case.
   fn serve(response: String) -> (u16, thread::JoinHandle<String>) {
@@ -533,6 +687,139 @@ mod tests {
     assert!(followed.starts_with("get /demo "), "{followed}");
     assert!(!followed.contains("made-up"), "{followed}");
     assert!(!followed.contains("s3cret"), "{followed}");
+  }
+
+  fn tail(url: String) -> FetchOutcome {
+    let request = TailRequest {
+      url,
+      authorization: Some("Bearer made-up".into()),
+      bytes: 10,
+      request_id: None,
+      headers_timeout_ms: Some(1_000),
+    };
+    tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .unwrap()
+      .block_on(run_tail(request, Instant::now()))
+  }
+
+  fn part(headers: &str, body: &str) -> String {
+    format!(
+      "HTTP/1.1 206 Partial Content\r\netag: \"e\"\r\n{headers}content-length: {}\r\n\
+       connection: close\r\n\r\n{body}",
+      body.len()
+    )
+  }
+
+  #[test]
+  fn the_end_of_a_document_is_asked_for_uncompressed() {
+    let (port, request) = serve(part("content-range: bytes 90-99/100\r\n", "0123456789"));
+
+    let outcome = tail(format!("http://127.0.0.1:{port}/demo"));
+
+    assert_eq!(outcome.kind, "end", "{:?}", outcome.error);
+    assert_eq!(outcome.text.as_deref(), Some("0123456789"));
+    assert_eq!(outcome.etag.as_deref(), Some("\"e\""));
+    assert_eq!(outcome.bytes, 10.0);
+    let head = request.join().unwrap();
+    for header in [
+      "range: bytes=-10",
+      "accept-encoding: identity",
+      "accept: application/json",
+      "authorization: bearer made-up",
+    ] {
+      assert!(head.contains(header), "{header}: {head}");
+    }
+  }
+
+  #[test]
+  fn only_the_end_that_was_asked_for_is_taken() {
+    let odd = [
+      part("content-range: bytes 0-9/100\r\n", "0123456789"),
+      part("content-range: bytes 80-99/100\r\n", "01234567890123456789"),
+      part("content-range: bytes 90-99/100\r\n", "012345678"),
+      part("content-range: bytes 90-99/100\r\n", "0123456789x"),
+      part("content-range: bytes +90-99/100\r\n", "0123456789"),
+      part("", "0123456789"),
+      part(
+        "content-range: bytes 90-99/100\r\ncontent-encoding: gzip\r\n",
+        "0123456789",
+      ),
+    ];
+    for response in odd {
+      let (port, _request) = serve(response.clone());
+      let outcome = tail(format!("http://127.0.0.1:{port}/demo"));
+      assert_eq!(outcome.kind, "refused", "{response}");
+      assert!(outcome.text.is_none());
+    }
+    let (port, _request) = serve(part(
+      "content-range: bytes 90-99/100\r\ncontent-encoding: identity\r\n",
+      "0123456789",
+    ));
+    assert_eq!(tail(format!("http://127.0.0.1:{port}/demo")).kind, "end");
+  }
+
+  #[test]
+  fn an_answer_that_is_no_range_is_not_waited_for() {
+    for (status, kind) in [
+      (200, "refused"),
+      (404, "refused"),
+      (416, "refused"),
+      (429, "congested"),
+      (500, "retryable"),
+      (503, "congested"),
+    ] {
+      let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+      let port = listener.local_addr().unwrap().port();
+      // A document that never ends: reading it would run into the time limit.
+      let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap() > 0 {}
+        let answer =
+          format!("HTTP/1.1 {status} X\r\nretry-after: 7\r\ncontent-length: 1000000\r\n\r\nsome");
+        stream.write_all(answer.as_bytes()).unwrap();
+        let mut rest = [0u8; 1];
+        let _ = std::io::Read::read(&mut reader, &mut rest);
+      });
+
+      let outcome = tail(format!("http://127.0.0.1:{port}/demo"));
+
+      assert_eq!(outcome.kind, kind, "{status}: {:?}", outcome.error);
+      assert_eq!(outcome.retry_after.as_deref(), Some("7"));
+      drop(server);
+    }
+  }
+
+  #[test]
+  fn a_registry_that_says_nothing_is_given_up_on() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let outcome = tail(format!("http://127.0.0.1:{port}/demo"));
+
+    assert_eq!(outcome.kind, "transient");
+    assert_eq!(outcome.error_class.as_deref(), Some("timeout"));
+  }
+
+  #[test]
+  fn a_redirected_range_keeps_the_token_at_its_own_origin_only() {
+    let ok = part("content-range: bytes 90-99/100\r\n", "0123456789");
+    let (own, at_own) = serve_each(vec![redirect(307, "/second"), ok]);
+    let outcome = tail(format!("http://127.0.0.1:{own}/first"));
+    assert_eq!(outcome.kind, "end", "{:?}", outcome.error);
+    let heads: Vec<String> = at_own.try_iter().collect();
+    assert!(heads[1].contains("range: bytes=-10"), "{heads:?}");
+    assert!(heads[1].contains("made-up"), "{heads:?}");
+
+    let (other, at_other) = serve(part("content-range: bytes 90-99/100\r\n", "0123456789"));
+    let (own, _at_own) = serve(redirect(307, &format!("http://127.0.0.1:{other}/demo")));
+    let outcome = tail(format!("http://127.0.0.1:{own}/demo"));
+    assert_eq!(outcome.kind, "end", "{:?}", outcome.error);
+    let followed = at_other.join().unwrap();
+    assert!(!followed.contains("made-up"), "{followed}");
   }
 
   #[test]

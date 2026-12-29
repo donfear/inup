@@ -20,6 +20,8 @@ import { POOL_CONNECTIONS } from '../config/constants'
 export interface HttpResponseBody extends AsyncIterable<Buffer> {
   /** Discard the rest of the body so the connection can be reused. */
   dump(): Promise<void>
+  /** Give up on the body and its connection: for one that is not worth downloading. */
+  destroy(): void
 }
 
 export interface HttpResponse {
@@ -55,6 +57,9 @@ function bodyOf(response: IncomingMessage): HttpResponseBody {
       const ended = once(response, 'end')
       response.resume()
       await ended
+    },
+    destroy: () => {
+      response.destroy()
     },
   }
 }
