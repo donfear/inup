@@ -3,8 +3,8 @@
 //   pnpm build && node test/e2e/package-managers.mjs [npm|pnpm|yarn|bun ...]
 //
 // For each package manager: install the packed inup and start it, then upgrade a single package,
-// a workspace, a project that lies in the workspace without being listed there, and a member that is
-// a link. An upgrade counts only when package.json has the new range, the package manager accepts the
+// a workspace, a project that lies in the workspace without being listed there, a member that is a
+// link, and a folder that the workspace depends on. An upgrade counts only when package.json has the new range, the package manager accepts the
 // lockfile as it is, and Node loads the new version.
 //
 // Yarn must be Corepack's (`corepack enable`): the checks are for Yarn 4, and one for Yarn 1.
@@ -130,6 +130,64 @@ async function testManager(name, root, tarball) {
     await sh(workspace, 'yarn install --frozen-lockfile')
   }
 
+  const lockfileIn = (dir) => readFileSync(join(dir, pm.lockfile), 'utf-8')
+
+  // No list of members has a folder that a dependency points at, and yet the workspace installs it.
+  const testFolderDependency = async () => {
+    const workspace = project('vendoring', {
+      'package.json': manifest({
+        name: 'vendoring',
+        workspaces: ['packages/*'],
+        dependencies: { vendored: 'file:./vendored' },
+      }),
+      ...(name === 'pnpm' && { 'pnpm-workspace.yaml': 'packages:\n  - packages/*' }),
+      'packages/a/package.json': { name: 'a', version: '1.0.0' },
+      'vendored/package.json': {
+        name: 'vendored',
+        version: '1.0.0',
+        dependencies: { semver: OLD },
+      },
+    })
+    await sh(workspace, pm.install)
+    const before = lockfileIn(workspace)
+    await upgrade(workspace)
+    const range = rangeIn(workspace, 'vendored/package.json', 'dependencies')
+    check(isNew(range), `a folder that the workspace depends on is upgraded (${range})`)
+    check(lockfileIn(workspace) !== before, 'and the lockfile of the workspace with it')
+    check(!existsSync(join(workspace, 'vendored', pm.lockfile)), 'it gets no lockfile of its own')
+    await sh(workspace, pm.frozen)
+  }
+
+  // Bun before 1.4 takes a folder for a member although `!` with such a pattern excludes it. Its
+  // lockfile says so, also in a fresh checkout, where nothing else does.
+  const testBunExclusion = async () => {
+    const member = 'packages/a/test/fix'
+    const workspace = project('excluding', {
+      'package.json': manifest({
+        name: 'excluding',
+        workspaces: ['packages/**', '!**/test/**'],
+      }),
+      'packages/a/package.json': { name: 'a', version: '1.0.0' },
+      [`${member}/package.json`]: { name: 'fix', version: '1.0.0', dependencies: { semver: OLD } },
+    })
+    await sh(workspace, pm.install)
+    for (const folder of ['.', 'packages/a', member]) {
+      rmSync(join(workspace, folder, 'node_modules'), { recursive: true, force: true })
+    }
+    const before = lockfileIn(workspace)
+    await upgrade(workspace)
+    const range = rangeIn(workspace, `${member}/package.json`, 'dependencies')
+    check(isNew(range), `an excluded folder is upgraded (${range})`)
+    if (before.includes(`"${member}"`)) {
+      const isWritten = !lockfileIn(workspace).includes(`"semver": "${OLD}"`)
+      check(isWritten, 'a lockfile that names it has its new version')
+    } else {
+      check(lockfileIn(workspace) === before, 'a lockfile that leaves it out stays as it is')
+    }
+    check(!existsSync(join(workspace, member, pm.lockfile)), 'it gets no lockfile of its own')
+    await sh(workspace, pm.frozen)
+  }
+
   try {
     const packed = project('packed', { 'package.json': manifest({ name: 'packed' }) })
     // Relative: `yarn add` takes C:\… for the name of a package.
@@ -224,6 +282,8 @@ async function testManager(name, root, tarball) {
     await sh(workspace, pm.frozen)
     log.push('ok: the lockfile of the workspace has its new version')
 
+    await testFolderDependency()
+    if (name === 'bun') await testBunExclusion()
     if (name === 'yarn') await testYarn1()
     return { name, log }
   } catch (error) {
