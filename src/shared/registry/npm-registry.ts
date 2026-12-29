@@ -6,7 +6,7 @@ const gunzipAsync = promisify(gunzip)
 const inflateAsync = promisify(inflate)
 const brotliDecompressAsync = promisify(brotliDecompress)
 
-import { POOL_CONNECTIONS } from '../config'
+import { NPM_REGISTRY_URL, POOL_CONNECTIONS } from '../config'
 import { debugLog } from '../debug-logger'
 import { etagFileFor, readEtag, writeEtag } from '../http/etag-store'
 import { type ControlTick, HillClimbController } from '../http/hill-climb-controller'
@@ -31,7 +31,18 @@ import {
 } from './rust-core'
 
 // Aliased so the registry payload can never drift from what parseVersions emits.
-export type PackageVersionData = ParsedVersions
+export type PackageVersionData = ParsedVersions & {
+  /** Set on an answer without `publishTimes` that a release-age cooldown can do without. */
+  publishTimesNotNeeded?: true
+}
+
+/** A release-age cooldown, as far as it decides what to ask a registry for. */
+export interface ReleaseAgePolicy {
+  /** How long a version has to be out, above 0. */
+  minutes: number
+  /** Whether every version of the package is exempt. */
+  isExempt: (packageName: string) => boolean
+}
 
 const inFlightLookups = new InflightMap<PackageVersionData>()
 
@@ -66,6 +77,101 @@ async function getFreshPackageData(
     fetchPackageFromRegistry(packageName, fullMetadata, onAttempt, onChunk)
   )
 }
+
+// Where `modified` is known to be no older than any version. Another registry, a mirror or a proxy
+// may keep an older one there, and a cooldown that trusted it would let a new version through.
+const PUBLIC_REGISTRIES = new Set([NPM_REGISTRY_URL, 'https://registry.yarnpkg.com'])
+
+// With a longer window so many packages changed within it that asking for the abbreviated document
+// first costs more than it saves.
+const MAX_WINDOW_TO_ASK_FIRST = 7 * 24 * 60
+// And so does a project of packages that release all the time, whatever the window: once more than
+// half of at least this many needed both documents, the rest of the run asks for the full one right
+// away.
+const ENOUGH_TO_JUDGE = 8
+
+/** What a run with a release-age cooldown knows about its packages as a whole. */
+interface CooldownRun {
+  /** How many names of each scope it looks up. */
+  scopes: Map<string, number>
+  /** The packages it asked for the abbreviated document first. */
+  askedFirst: number
+  /** Those that needed the full document as well. */
+  needingBoth: number
+}
+
+const scopeOf = (packageName: string): string | undefined =>
+  packageName.startsWith('@') ? packageName.slice(0, packageName.indexOf('/')) : undefined
+
+/**
+ * Whether others of the package's scope are looked up too. Those are mostly released together, so
+ * one that needs the full document means that all do, and they are asked before any has answered.
+ * `@types` is many authors' packages, each released when it changes.
+ */
+function isOneOfAFamily({ scopes }: CooldownRun, packageName: string): boolean {
+  const scope = scopeOf(packageName)
+  return scope !== undefined && scope !== '@types' && (scopes.get(scope) ?? 0) > 1
+}
+
+/**
+ * What a run with a release-age cooldown needs of a package. Only the full document has the publish
+ * times, several times the size of the abbreviated one. That one says when the package last changed,
+ * and a package that didn't within the window has no version the cooldown could hold back.
+ */
+async function getPackageDataForReleaseAge(
+  packageName: string,
+  currentVersion: string | undefined,
+  { minutes, isExempt }: ReleaseAgePolicy,
+  run: CooldownRun,
+  onAttempt?: AttemptObserver,
+  onChunk?: OnChunk,
+  signal?: AbortSignal
+): Promise<PackageVersionData> {
+  const get = (fullMetadata: boolean) =>
+    getFreshPackageData(packageName, currentVersion, fullMetadata, onAttempt, onChunk, signal)
+  const cutoff = Date.now() - minutes * 60_000
+  const target = registryTargetFor(packageName)
+  if (
+    !target ||
+    !PUBLIC_REGISTRIES.has(`${target.origin}${target.pathPrefix}`) ||
+    minutes > MAX_WINDOW_TO_ASK_FIRST
+  ) {
+    return get(true)
+  }
+  const exempt = isExempt(packageName)
+  if (
+    !exempt &&
+    ((run.askedFirst >= ENOUGH_TO_JUDGE && run.needingBoth * 2 > run.askedFirst) ||
+      isOneOfAFamily(run, packageName) ||
+      hasFullDocument(target, packageName))
+  ) {
+    return get(true)
+  }
+  const data = await get(false)
+  if (data.latestVersion === 'unknown') return data
+  const cleared = { ...data, publishTimesNotNeeded: true as const }
+  if (exempt) return cleared
+  run.askedFirst++
+  if (Date.parse(data.modified ?? '') <= cutoff) return cleared
+  run.needingBoth++
+  signal?.throwIfAborted()
+  return get(true)
+}
+
+/**
+ * Whether the full document is in the cache: a run before this one needed it. Asked for with its
+ * ETag it costs one request at most, and nothing to download while the package did not change.
+ */
+function hasFullDocument(target: RegistryTarget, packageName: string): boolean {
+  const path = encodeRegistryPath(packageName, target.pathPrefix)
+  return readEtag(cacheKeyOf(target.origin, path, true)) !== null
+}
+
+// Full-packument responses parse to richer data (publish times), so they get their own cache entry:
+// a 304 must never revive an abbreviated-format body. Origin-qualified, so two registries can never
+// collide on a path.
+const cacheKeyOf = (origin: string, path: string, fullMetadata: boolean) =>
+  `${origin}${path}${fullMetadata ? '#full' : ''}`
 
 const encodeRegistryPath = (packageName: string, pathPrefix: string): string => {
   const encodedName = packageName.startsWith('@')
@@ -290,10 +396,7 @@ async function attemptWithNodeHttp(
   // Conditional request: if we have a stored ETag for this packument, ask the
   // registry to validate it. Unchanged → 304 (no body) and we reuse stored data.
   // This still hits the registry every run, so data is never served stale.
-  // Keys are origin-qualified so two registries can never collide on a path.
-  // Full-packument responses parse to richer data (publish times), so they get
-  // their own cache entry — a 304 must never revive an abbreviated-format body.
-  const cacheKey = `${target.origin}${path}${fullMetadata ? '#full' : ''}`
+  const cacheKey = cacheKeyOf(target.origin, path, fullMetadata)
   const cached = readEtag(cacheKey)
   try {
     const requestHeaders: Record<string, string> = {
@@ -451,10 +554,10 @@ export type PackageVersionFetchOptions = {
   /** Fires once per package whose registry refused access (401/403). */
   onAccessDenied?: (denial: RegistryAccessDenial) => void
   /**
-   * Fetch the FULL packument instead of the abbreviated install-v1 format. Larger payloads,
-   * but includes per-version publish times — required by release-age policies. Default: false.
+   * The release-age cooldown of the run. Packages that it could hold something back of come with
+   * their publish times, which only the FULL packument has.
    */
-  fullMetadata?: boolean
+  releaseAge?: ReleaseAgePolicy
 } & FetchPackageVersionsOptions
 
 /** A registry fetch whose package list can still grow while it runs. */
@@ -524,6 +627,7 @@ export function startPackageVersionFetch(
   options: PackageVersionFetchOptions = {}
 ): PackageVersionFetch {
   const packageData = new Map<string, PackageVersionData>()
+  const cooldown: CooldownRun = { scopes: new Map(), askedFirst: 0, needingBoth: 0 }
   // Names added before the requests start.
   const backlog: string[] = []
   const workers: Promise<void>[] = []
@@ -600,14 +704,26 @@ export function startPackageVersionFetch(
       const packageName = waiting.shift() as string
       try {
         options.signal?.throwIfAborted()
-        const data = await getFreshPackageData(
-          packageName,
-          options.currentVersions?.get(packageName),
-          options.fullMetadata ?? false,
-          observerFor(packageName),
-          onChunk,
-          options.signal
-        )
+        const currentVersion = options.currentVersions?.get(packageName)
+        const observer = observerFor(packageName)
+        const data = options.releaseAge
+          ? await getPackageDataForReleaseAge(
+              packageName,
+              currentVersion,
+              options.releaseAge,
+              cooldown,
+              observer,
+              onChunk,
+              options.signal
+            )
+          : await getFreshPackageData(
+              packageName,
+              currentVersion,
+              false,
+              observer,
+              onChunk,
+              options.signal
+            )
         options.signal?.throwIfAborted()
         packageData.set(packageName, data)
         completedCount++
@@ -652,6 +768,11 @@ export function startPackageVersionFetch(
 
   return {
     add(packageNames) {
+      // Counted before any of them goes out: the first of a scope already knows of the second.
+      for (const packageName of packageNames) {
+        const scope = scopeOf(packageName)
+        if (scope) cooldown.scopes.set(scope, (cooldown.scopes.get(scope) ?? 0) + 1)
+      }
       for (const packageName of packageNames) {
         total++
         if (run) run.dispatch(packageName)

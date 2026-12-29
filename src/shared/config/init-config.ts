@@ -86,8 +86,8 @@ export function buildConfigTemplate(): string {
   // recently than this. Freshly published versions are the ones most likely to
   // be a compromised release nobody has caught yet. 10080 = 7 days.
   // Leave it out to use the cooldown set in pnpm, Yarn, npm or Bun, if any.
-  // Enabling it fetches the full registry metadata, so the first run is a
-  // little slower; later runs are cushioned by the ETag cache.
+  // Publish times are only in the full registry metadata of a package, so the
+  // first run is a little slower; later runs are cushioned by the ETag cache.
   // "minimumReleaseAge": 10080,
 
   // Packages exempt from the cooldown — typically your own, which you want

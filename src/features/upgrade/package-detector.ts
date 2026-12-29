@@ -239,9 +239,14 @@ export class PackageDetector {
     const lookups = startPackageVersionFetch({
       signal,
       currentVersions,
-      // Publish times live only in the full packument; fetch it only when the
-      // release-age policy actually needs them.
-      fullMetadata: this.minimumReleaseAge > 0,
+      releaseAge:
+        this.minimumReleaseAge > 0
+          ? {
+              minutes: this.minimumReleaseAge,
+              isExempt: (name) =>
+                releaseAgeExemption(name, this.minimumReleaseAgeExclude) === 'all',
+            }
+          : undefined,
       concurrency: this.concurrency,
       networkProfile: this.networkProfile,
       onNetworkProfile: (profile) => configManager.setNetworkProfile(profile),
@@ -833,7 +838,8 @@ export class PackageDetector {
 
   /**
    * Note whether this packument actually carried publish times, so a cooldown that could
-   * not act is never mistaken for a cooldown that found nothing to hold.
+   * not act is never mistaken for a cooldown that found nothing to hold. One that needed none
+   * counts too: it is from a registry that has them (see `getPackageDataForReleaseAge`).
    *
    * The policy deliberately fails open on missing `time` data, which means a registry that
    * doesn't expose it produces an empty held list — identical to "every version is old
@@ -844,7 +850,9 @@ export class PackageDetector {
     if (this.minimumReleaseAge <= 0) return
     if (!packageData || packageData.latestVersion === 'unknown') return
     this.cooldownPackagesResolved++
-    if (packageData.publishTimes !== undefined) this.cooldownPublishTimesSeen = true
+    if (packageData.publishTimes !== undefined || packageData.publishTimesNotNeeded) {
+      this.cooldownPublishTimesSeen = true
+    }
   }
 
   /** The package.json files this run could not read: nothing they declare was checked. */

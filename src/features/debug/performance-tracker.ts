@@ -43,8 +43,15 @@ class PerformanceTracker {
     this.controlTicks.push(tick)
   }
 
+  /** A package can take two requests: its time is that of both. */
   recordPackageTiming(timing: PackageTiming): void {
-    this.packageTimings.push(timing)
+    const at = this.packageTimings.findIndex((one) => one.name === timing.name)
+    if (at < 0) {
+      this.packageTimings.push(timing)
+      return
+    }
+    const latencyMs = this.packageTimings[at].latencyMs + timing.latencyMs
+    this.packageTimings[at] = { ...timing, latencyMs }
   }
 
   recordFailedPackage(name: string): void {

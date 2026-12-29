@@ -19,7 +19,7 @@ pub use packument::parse_versions;
 /// Version of the JS <-> Rust contract. Bump together with CORE_ABI_VERSION in
 /// src/shared/registry/rust-core.ts whenever a binding's signature or result
 /// shape changes: the loader ignores an addon reporting anything else.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// Mirrors `ParsedVersions` in src/shared/versions.ts. `None` fields are left
 /// out when serialized, like undefined properties under JSON.stringify.
@@ -35,6 +35,8 @@ pub struct Parsed {
   pub deprecations: Option<Vec<Note>>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub engines: Option<Vec<Note>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub modified: Option<String>,
 }
 
 /// Mirrors `VersionNote` in src/shared/versions.ts: places in `all_versions`
@@ -129,13 +131,14 @@ mod tests {
         text: ">=20".into(),
         runs: vec![[0, 1]],
       }]),
+      modified: None,
     }
   }
 
   #[test]
   fn abi_version_is_pinned() {
     // src/shared/registry/rust-core.ts refuses any addon reporting another value.
-    assert_eq!(ABI_VERSION, 2);
+    assert_eq!(ABI_VERSION, 3);
   }
 
   #[test]
@@ -171,6 +174,7 @@ mod tests {
   #[test]
   fn cache_entry_matches_json_stringify() {
     let mut data = expected();
+    data.modified = Some("2026-01-02".into());
     data.deprecations = Some(vec![Note {
       text: "use \"b\"\n\u{1}\u{2028}/\u{7f}\u{e9}".into(),
       runs: vec![[1, 2]],
@@ -181,7 +185,7 @@ mod tests {
       r#"{"etag":"W/\"1\"","data":{"latestVersion":"2.0.0","allVersions":["2.0.0","1.0.0"],"#,
       r#""prereleaseVersions":[],"latestTag":"1.0.0","deprecations":[{"text":"use \"b\"\n"#,
       "\\u0001\u{2028}/\u{7f}\u{e9}",
-      r#"","runs":[[1,2]]}],"engines":[{"text":">=20","runs":[[0,1]]}]}}"#,
+      r#"","runs":[[1,2]]}],"engines":[{"text":">=20","runs":[[0,1]]}],"modified":"2026-01-02"}}"#,
     ]
     .concat();
     assert_eq!(cache_entry_json("W/\"1\"", &data), want);

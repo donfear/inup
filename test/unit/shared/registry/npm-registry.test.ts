@@ -94,6 +94,9 @@ const makeErrBody = (statusCode: number): MockResponse => ({
   body: '',
 })
 
+/** A window so long that every package is asked for in full, as for the publish times. */
+const FULL_DOCUMENTS = { minutes: 30 * 24 * 60, isExempt: () => false }
+
 describe('npm-registry', () => {
   const requestMock = vi.fn<(opts: { path: string }) => Promise<MockResponse>>()
 
@@ -238,7 +241,7 @@ describe('npm-registry', () => {
     expect(opts.headers.accept).toBe('application/vnd.npm.install-v1+json')
   })
 
-  it('fullMetadata requests the full packument and surfaces publish times', async () => {
+  it('a long release-age cooldown requests the full packument and surfaces publish times', async () => {
     requestMock.mockResolvedValue(
       makeOkBody({
         versions: { '1.0.0': {}, '1.1.0': {} },
@@ -250,7 +253,7 @@ describe('npm-registry', () => {
       })
     )
 
-    const result = await fetchPackageVersions(['demo-pkg'], { fullMetadata: true })
+    const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
 
     const opts = poolRequestSpy.mock.calls[0][0] as { headers: Record<string, string> }
     expect(opts.headers.accept).toBe('application/json')
@@ -1221,7 +1224,7 @@ describe('npm-registry', () => {
       })
     })
 
-    describe('with a release-age cooldown (fullMetadata)', () => {
+    describe('with a release-age cooldown', () => {
       const fullBody = {
         versions: { '1.0.0': {}, '1.1.0': {} },
         time: {
@@ -1239,7 +1242,7 @@ describe('npm-registry', () => {
           body: JSON.stringify(fullBody),
           headers: { etag: 'W/"full-1"' },
         }))
-        const first = await fetchPackageVersions(['demo-pkg'], { fullMetadata: true })
+        const first = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
         expect(first.get('demo-pkg')?.publishTimes).toEqual({
           '1.0.0': '2020-01-01T00:00:00.000Z',
           '1.1.0': '2024-01-02T00:00:00.000Z',
@@ -1259,7 +1262,7 @@ describe('npm-registry', () => {
         })
         clearPackageCache()
 
-        const second = await fetchPackageVersions(['demo-pkg'], { fullMetadata: true })
+        const second = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
 
         expect(sentIfNoneMatch).toBe('W/"full-1"')
         expect(second.get('demo-pkg')?.publishTimes).toEqual({
@@ -1286,7 +1289,7 @@ describe('npm-registry', () => {
         }))
         poolRequestSpy.mockClear()
 
-        const full = await fetchPackageVersions(['demo-pkg'], { fullMetadata: true })
+        const full = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
 
         const opts = poolRequestSpy.mock.calls[0][0] as { headers: Record<string, string> }
         expect(opts.headers.accept).toBe('application/json')
@@ -1309,7 +1312,7 @@ describe('npm-registry', () => {
           body: JSON.stringify(fullBody),
         }))
 
-        const result = await fetchPackageVersions(['demo-pkg'], { fullMetadata: true })
+        const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
 
         expect(fetch).not.toHaveBeenCalled()
         expect(result.get('demo-pkg')?.publishTimes).toBeDefined()
@@ -1330,7 +1333,7 @@ describe('npm-registry', () => {
           headers: { 'content-encoding': 'identity' },
         }))
 
-        const result = await fetchPackageVersions(['demo-pkg'], { fullMetadata: true })
+        const result = await fetchPackageVersions(['demo-pkg'], { releaseAge: FULL_DOCUMENTS })
 
         expect(decode).not.toHaveBeenCalled()
         expect(result.get('demo-pkg')?.publishTimes).toBeDefined()

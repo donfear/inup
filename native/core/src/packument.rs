@@ -1,5 +1,6 @@
 //! Streaming packument parse: only the `versions` keys, their `deprecated` /
-//! `engines` and the `latest` tag are materialized; everything else is skipped.
+//! `engines`, the `latest` tag and `modified` are materialized; everything else
+//! is skipped.
 //! One pass over the text: it has megabytes, and hardly any of it is kept.
 
 use std::borrow::Cow;
@@ -21,6 +22,7 @@ type Entries<'a> = Vec<(Cow<'a, str>, Manifest<'a>)>;
 struct Packument<'a> {
   versions: Entries<'a>,
   dist_tags: Option<&'a RawValue>,
+  modified: Option<&'a RawValue>,
 }
 
 /// Port of `parseVersions(raw)` from src/shared/versions.ts.
@@ -67,6 +69,10 @@ pub fn parse_versions(bytes: &[u8]) -> Result<Parsed, Error> {
     engines: collect_notes(runnable.iter(), |m| {
       m.engines.and_then(extract_engines_node)
     }),
+    // Kept when it is a string, whatever it says.
+    modified: packument
+      .modified
+      .and_then(|raw| serde_json::from_str(raw.get()).ok()),
   })
 }
 
@@ -211,7 +217,7 @@ impl<'de> de::Deserialize<'de> for Key<'de> {
   }
 }
 
-/// The root document: keep `versions` and `dist-tags`, skip every other field.
+/// The root document: keep `versions`, `dist-tags` and `modified`, skip every other field.
 struct PackumentVisitor;
 
 impl<'de> Visitor<'de> for PackumentVisitor {
@@ -226,6 +232,7 @@ impl<'de> Visitor<'de> for PackumentVisitor {
       match key.as_ref() {
         "versions" => packument.versions = map.next_value_seed(VersionEntries)?,
         "dist-tags" => packument.dist_tags = Some(map.next_value()?),
+        "modified" => packument.modified = Some(map.next_value()?),
         _ => {
           map.next_value::<IgnoredAny>()?;
         }
@@ -462,6 +469,16 @@ mod tests {
       assert_eq!(tagged(tags), None, "{tags}");
     }
     assert_eq!(parse(r#"{"versions":{"1.0.0":{}}}"#).latest_tag, None);
+  }
+
+  #[test]
+  fn has_the_last_change_when_it_is_text() {
+    let changed = |modified: &str| parse(&format!(r#"{{"modified":{modified}}}"#)).modified;
+    assert_eq!(changed(r#""2026-01-02""#).as_deref(), Some("2026-01-02"));
+    for other in ["null", "1", "true", "{}", "[]"] {
+      assert_eq!(changed(other), None, "{other}");
+    }
+    assert_eq!(parse(r#"{"versions":{}}"#).modified, None);
   }
 
   #[test]

@@ -42,6 +42,11 @@ export interface ParsedVersions {
    * `prereleaseVersions`.
    */
   publishTimes?: Record<string, string>
+  /**
+   * When the package last changed, from the abbreviated document's `modified`; the full one has it
+   * under `time`. Registry text as it came: only good to be read as a date.
+   */
+  modified?: string
 }
 
 /**
@@ -61,6 +66,7 @@ export function parseVersions(raw: string): ParsedVersions {
     'dist-tags'?: { latest?: unknown } | null
     versions?: Record<string, unknown>
     time?: Record<string, string>
+    modified?: unknown
   }
   const versions = data.versions || {}
   const versionKeys = Object.keys(versions)
@@ -131,6 +137,7 @@ export function parseVersions(raw: string): ParsedVersions {
     latestTag,
     deprecations,
     engines,
+    modified: typeof data.modified === 'string' ? data.modified : undefined,
     publishTimes,
   }
 }
