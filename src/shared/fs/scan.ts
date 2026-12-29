@@ -8,6 +8,7 @@ import {
 } from 'node:fs'
 import { join, relative } from 'node:path'
 import { compareManifestPaths } from '../manifest-order'
+import { isPassedOver, type Link } from './links'
 import { isWithin } from './paths'
 
 /**
@@ -43,6 +44,16 @@ export interface PackageJsonScanOptions {
    * is not followed because it leads out of `rootDir`: that project is somebody else's.
    */
   onLinkOutside?: (relativePath: string) => void
+  /**
+   * Called with every link in the folders that are read, wherever it leads and whether or not it is
+   * excluded. Not with one named node_modules or .git.
+   */
+  onLink?: (link: Link) => void
+  /**
+   * Called with the real path of every folder that is not read because of its name, such as `lib`.
+   * Not with hidden ones, node_modules, or one that is excluded.
+   */
+  onUnreadDir?: (path: string) => void
   /** Called with each package.json path the moment it is found, before the scan has finished. */
   onPackageJson?: (packageJsonPath: string) => void
 }
@@ -287,6 +298,11 @@ export async function findAllPackageJsonFilesAsync(
       const fullPath = join(dir, file)
       const relativePath = relative(rootDir, fullPath)
 
+      if (options.onLink && entry.isSymbolicLink() && !isPassedOver(file)) {
+        const path = join(realPath, file)
+        options.onLink({ path, target: await realPathOf(path) })
+      }
+
       if (isExcluded(toPosixPath(relativePath))) {
         continue
       }
@@ -301,6 +317,9 @@ export async function findAllPackageJsonFilesAsync(
       const isDirectory = target.isDirectory()
       if (isDirectory) {
         if (!shouldTraverse(file, fullPath, relativePath, scanSet, options.onSkippedPackageDir)) {
+          if (entry.isDirectory() && !file.startsWith('.') && !isPassedOver(file)) {
+            options.onUnreadDir?.(join(realPath, file))
+          }
           continue
         }
       } else if (file !== 'package.json' || !target.isFile()) {

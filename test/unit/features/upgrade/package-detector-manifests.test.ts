@@ -13,13 +13,19 @@ const mocks = vi.hoisted(() => ({
 
 // Which files the run reads in one go, on top of the scan's own reading.
 const reads = vi.hoisted(() => [] as string[])
+/** Which folders it lists in one go. Nothing else runs meanwhile, not even the keys of the picker. */
+const listed = vi.hoisted(() => [] as string[])
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>()
   const readFileSync = (...args: Parameters<typeof fs.readFileSync>) => {
     reads.push(String(args[0]))
     return fs.readFileSync(...args)
   }
-  return { ...fs, readFileSync }
+  const readdirSync = (...args: Parameters<typeof fs.readdirSync>) => {
+    listed.push(String(args[0]))
+    return fs.readdirSync(...args)
+  }
+  return { ...fs, readFileSync, readdirSync }
 })
 
 vi.mock('../../../../src/shared/registry/npm-registry', () => ({
@@ -144,6 +150,23 @@ describe('PackageDetector over unusual manifests', () => {
 
       expect(await pins()).toEqual({ 'packages/a': ['1.0.0'], 'packages/b': ['1.0.0'] })
       expect(reads.filter((file) => /packages.[ab].package\.json$/.test(file))).toEqual([])
+    })
+
+    it('are found without holding up the picker, however many folders there are', async () => {
+      writeManifest('.', {})
+      writeFileSync(
+        join(repo, 'pnpm-workspace.yaml'),
+        'packages: [packages/*]\npatchedDependencies:\n  left@1.0.0: left.patch\n'
+      )
+      writeManifest('packages/a', { dependencies: { left: '^1.0.0' } })
+      writeManifest('elsewhere/b', { dependencies: { left: '^1.0.0' } })
+      for (const path of ['target/debug/deps', 'dist/assets', 'packages/a/build/server']) {
+        mkdirSync(join(repo, path), { recursive: true })
+      }
+      listed.length = 0
+
+      expect(await pins()).toEqual({ 'packages/a': ['1.0.0'], 'elsewhere/b': undefined })
+      expect(listed).toEqual([])
     })
 
     it('count for a member that is a link', async () => {

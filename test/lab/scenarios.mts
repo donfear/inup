@@ -19,6 +19,7 @@ import {
 import { type Metrics, measure } from './metrics.mts'
 import { PickerModel } from './model.mts'
 import { type Choice, type PickerRow, standsFor } from './picker.mts'
+import { buildPreset } from './presets.mts'
 import { within } from './terminal.mts'
 
 export interface Result {
@@ -505,6 +506,30 @@ export const SCENARIOS: Scenario[] = [
         await watch.readList()
         return undefined
       }),
+  },
+  {
+    name: 'keys-in-a-big-tree',
+    about: 'the picker reacts while it loads a project with a patch and 20,000 folders',
+    alone: true,
+    run: (cli) => {
+      const { files, packages, rows } = buildPreset('monorepo')
+      // Most of a repository can be build output, and a pinned patch makes inup find out where
+      // each project with that package is installed.
+      const [{ name }] = rows
+      const version = packages.find((pkg) => pkg.name === name)!.releases[0].version
+      const patches = `patchedDependencies:\n  "${name}@${version}": patches/one.patch\n`
+      const output = Array.from({ length: 20_000 }, (_, i) => [`target/${i % 100}/${i}/out`, ''])
+      const more = {
+        'pnpm-workspace.yaml': files['pnpm-workspace.yaml'] + patches,
+        ...Object.fromEntries(output),
+      }
+      return play({ preset: 'monorepo', network: 'slow', files: more, cli }, async (app, watch) => {
+        await app.loaded()
+        const metrics = await watch.quit()
+        watch.add(checkBudget(metrics, { longestBlock: 250 }))
+        return metrics
+      })
+    },
   },
   {
     name: 'pick-and-install',
