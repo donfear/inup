@@ -86,7 +86,7 @@ describe('vulnerable packages without an update, under a release-age cooldown', 
     setUp()
     const { stdout } = await cli.inup(['--agent'])
 
-    expect(stdout).toContain('vulnerable: 3.')
+    expect(stdout).toContain('vulnerable: 3; 1 ignored package was not checked.')
     const none = sectionOf(stdout, 'Vulnerable: no update fixes everything')
     expect(none).toMatch(
       /^- fresh \^2\.0\.0: high, 1 advisory; there is no newer version; the declared version came out 2d ago, within the release-age cooldown, so it may be a bad release/m

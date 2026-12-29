@@ -8,6 +8,7 @@ import {
   basicAuth,
   type Credential,
   ENVIRONMENT,
+  filledSetting,
   homeFolders,
   type NpmrcSource,
   readSource,
@@ -42,7 +43,7 @@ function bunSource(name: string, install: Record<string, unknown>): NpmrcSource 
 
     const key = scope ? `${scope}:registry` : 'registry'
     if (scope && !url) scopesOnDefault.set(scope, !login.some(Boolean))
-    else if (entry.url !== undefined) settings.set(key, expand(url))
+    else if (entry.url !== undefined) settings.set(key, filledSetting(url, expand(url)))
     const registry = (settings.get(key) ?? settings.get('registry'))?.value ?? NPM_REGISTRY_URL
     const [token, username, password] = login.map((credential) => {
       const { value, missing } = expand(credential)

@@ -89,6 +89,23 @@ async function get(
   return response
 }
 
+/**
+ * `get`, read to the end. Where a variable gave the registry's address, an error names neither it
+ * nor what came from it, such as a link to the tarball or a host that was not found.
+ */
+async function fetchAll(
+  url: URL,
+  headers: Record<string, string>,
+  shown: string | undefined
+): Promise<Buffer> {
+  try {
+    return await readAll(await get(url, headers))
+  } catch (error) {
+    if (shown === undefined) throw error
+    throw new NativeDownloadError(`the download from ${shown} failed`)
+  }
+}
+
 /** The tarball URL and integrity npm publishes for `name@version`. */
 async function resolveTarball(name: string, version: string) {
   const target = registryTargetFor(name)
@@ -96,7 +113,8 @@ async function resolveTarball(name: string, version: string) {
   const headers: Record<string, string> = { accept: 'application/vnd.npm.install-v1+json' }
   if (target.authHeader) headers.authorization = target.authHeader
   const packumentUrl = new URL(`${target.origin}${target.pathPrefix}/${name}`)
-  const packument = JSON.parse((await readAll(await get(packumentUrl, headers))).toString('utf8'))
+  const answer = await fetchAll(packumentUrl, headers, target.shown)
+  const packument = JSON.parse(answer.toString('utf8'))
   const dist = packument?.versions?.[version]?.dist
   if (typeof dist?.tarball !== 'string' || typeof dist?.integrity !== 'string') {
     throw new NativeDownloadError(`${name}@${version} is not published`)
@@ -104,6 +122,7 @@ async function resolveTarball(name: string, version: string) {
   const tarball = new URL(dist.tarball)
   return {
     tarball,
+    shown: target.shown,
     integrity: dist.integrity as string,
     // npm sends registry credentials only to the registry's own origin.
     headers:
@@ -166,8 +185,8 @@ export async function downloadNativeCore(options: {
   integrity: string
 }): Promise<string> {
   const name = nativePackageName(options.abi)
-  const { tarball, integrity, headers } = await resolveTarball(name, options.version)
-  const archive = await readAll(await get(tarball, headers))
+  const { tarball, shown, integrity, headers } = await resolveTarball(name, options.version)
+  const archive = await fetchAll(tarball, headers, shown)
   verifyIntegrity(archive, integrity)
   const addon = extractTarEntry(await gunzipAsync(archive), `package/inup.${options.abi}.node`)
   if (!addon) {

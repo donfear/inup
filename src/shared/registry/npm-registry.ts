@@ -106,7 +106,10 @@ type OnChunk = (bytes: number) => void
 /** A package lookup the registry refused (401/403). */
 export interface RegistryAccessDenial {
   packageName: string
-  /** Registry origin only: never a path, credentials or the auth header. */
+  /**
+   * Registry origin only: never a path, credentials or the auth header. Where a variable gave it,
+   * words for the setting that names it.
+   */
   origin: string
   status: number
 }
@@ -222,6 +225,7 @@ async function attemptNative(
     signal
   )
   const latencyMs = Math.round(result.latencyMs)
+  const called = target.shown ?? target.origin
   switch (result.kind) {
     case 'success':
       // A success always carries data; the guard only satisfies the types.
@@ -235,7 +239,7 @@ async function attemptNative(
         bytes: result.bytes,
       }
     case 'not-found':
-      return finalFailure(target.origin, result.status)
+      return finalFailure(called, result.status)
     case 'retryable':
       return { kind: 'retryable' }
     case 'congested':
@@ -249,8 +253,9 @@ async function attemptNative(
       jsOnlyOrigins.add(target.origin)
       debugLog.warn(
         'npm-registry',
-        `native transport unavailable for ${target.origin} (${result.errorClass}), using the JS transport`,
-        result.error
+        `native transport unavailable for ${called} (${result.errorClass}), using the JS transport`,
+        // The error quotes the address.
+        target.shown === undefined ? result.error : undefined
       )
       return null
   }
@@ -334,7 +339,7 @@ async function attemptWithNodeHttp(
       if (isRetryableStatus(statusCode)) {
         return { kind: 'retryable' }
       }
-      return finalFailure(target.origin, statusCode)
+      return finalFailure(target.shown ?? target.origin, statusCode)
     }
 
     const raw = await readBody(body, onChunk)

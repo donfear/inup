@@ -4,6 +4,7 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { parse as parseIni } from 'ini'
 import { type ExpandedText, expandVariables } from '../expand-variables'
 import { readOptionalFile, type UnreadableFileError } from '../fs/io'
+import { singleLine } from '../terminal/text'
 import type { PackageManager } from '../types'
 
 /** Credentials that a file writes beside a registry and not, as an `.npmrc` does, beside its address. */
@@ -16,12 +17,26 @@ export interface Credential {
   header: string
 }
 
+/** A setting, with how it was written where variables were filled in. */
+export interface Setting extends ExpandedText {
+  written?: string
+}
+
+export function filledSetting(written: string, expanded = expandVariables(written)): Setting {
+  return expanded.value === written ? expanded : { ...expanded, written }
+}
+
 /** A place that npm settings come from: a file, or the environment. */
 export interface NpmrcSource {
-  /** What to call it in a message: the path of the file. */
+  /** The path of the file. */
   name: string
+  /**
+   * What a message calls it where a variable gave the path. A message never fills one in: a project
+   * could have inup print any variable of the environment that way.
+   */
+  shown?: string
   /** By their names in an `.npmrc`, whatever the file calls them. */
-  settings: Map<string, ExpandedText>
+  settings: Map<string, Setting>
   credentials?: Credential[]
   /**
    * Who wrote it: the user (or whoever set up the machine), or the project. It is open where the
@@ -65,6 +80,9 @@ export interface NpmConfigSources {
   ignored?: string
 }
 
+/** What to call a source in a message. */
+export const calledOf = ({ name, shown }: NpmrcSource): string => shown ?? name
+
 export function npmrcSource(name: string, written: Record<string, unknown>): NpmrcSource {
   const source: NpmrcSource = { name, settings: new Map() }
   for (const [writtenKey, writtenValue] of Object.entries(written)) {
@@ -72,7 +90,7 @@ export function npmrcSource(name: string, written: Record<string, unknown>): Npm
     if (key.missing && key.value.endsWith(':registry')) source.scopeMissing = key.missing
     // A key without a value reads as `true`, and a section as an object: neither is an address.
     const value = typeof writtenValue === 'string' ? writtenValue : ''
-    source.settings.set(key.value, expandVariables(value))
+    source.settings.set(key.value, filledSetting(value))
   }
   return source
 }
@@ -201,8 +219,8 @@ function readBuiltinNpmrc(besideNode: string): NpmrcSource {
   return readNpmrc(onPath && existsSync(onPath) ? onPath : join(besideNode, 'npm', 'npmrc'))
 }
 
-/** Where a file or a folder is, and whether it is the user who says so. */
-type Place = { path: string } & Pick<NpmrcSource, 'owner'>
+/** Where a file or a folder is, whether it is the user who says so, and what a message calls it. */
+type Place = { path: string } & Pick<NpmrcSource, 'owner' | 'shown'>
 
 /** A path as it is written: `~` is the folder of the user, and a relative one starts at `from`. */
 export function pathAsWritten(path: string, from: string): string {
@@ -221,18 +239,30 @@ export function readMachineFiles(
   dir: string,
   packageManager: PackageManager,
   /** The file of the user, where the package manager says it in its own way. */
-  userFile?: string
+  userFile?: Omit<Place, 'owner'>
 ): NpmrcSource[] {
   const home = process.env.HOME || homedir()
-  const placeIn = (key: string, sources: NpmrcSource[]): Place | undefined => {
+  const placeIn = (
+    key: string,
+    sources: NpmrcSource[],
+    called = (setting: string) => `the file named by ${setting}`
+  ): Place | undefined => {
     const source = sources.find((candidate) => candidate.settings.get(key)?.value)
-    const path = source?.settings.get(key)?.value
-    if (!path) return undefined
-    const owner = source === env || source?.owner === 'user' ? 'user' : undefined
+    if (!source) return undefined
+    const { value, written } = source.settings.get(key) as Setting
+    const owner = source === env || source.owner === 'user' ? 'user' : undefined
+    const shown =
+      written === undefined
+        ? undefined
+        : called(`${key}=${singleLine(written)} in ${calledOf(source)}`)
     // A variable means the folder where inup was started, a file the project it is read for.
-    return { path: pathAsWritten(path, source === env ? process.cwd() : dir), owner }
+    return { path: pathAsWritten(value, source === env ? process.cwd() : dir), owner, shown }
   }
-  const readPlace = ({ path, owner }: Place): NpmrcSource => ({ ...read(path), owner })
+  const readPlace = ({ path, owner, shown }: Place): NpmrcSource => ({
+    ...read(path),
+    owner,
+    shown,
+  })
 
   const besideNode = join(nodePrefix(), isWindows() ? '' : 'lib', 'node_modules')
   const builtin: NpmrcSource = { ...readBuiltinNpmrc(besideNode), owner: 'user' }
@@ -242,7 +272,7 @@ export function readMachineFiles(
   const own = packageManager === 'npm' ? [project] : []
   const user = readPlace(
     userFile
-      ? { path: userFile, owner: 'user' }
+      ? { ...userFile, owner: 'user' }
       : (placeIn('userconfig', [env, ...own, builtin]) ?? {
           path: join(home, '.npmrc'),
           owner: 'user',
@@ -254,12 +284,14 @@ export function readMachineFiles(
   const named =
     placeIn('npm-globalconfig', [env]) ?? placeIn('globalconfig', [env, user, ...own, builtin])
   const fallback: Place = { path: process.env.PREFIX || nodePrefix(), owner: 'user' }
-  const prefixes = [placeIn('prefix', chosen) ?? fallback]
+  const prefixes = [
+    placeIn('prefix', chosen, (setting) => `the etc/npmrc of ${setting}`) ?? fallback,
+  ]
   // Some versions of pnpm and Yarn 1 look only there, whatever the prefix of npm is.
   if (packageManager !== 'npm') prefixes.push(fallback)
   const globals = named
     ? [named]
-    : prefixes.map(({ path, owner }) => ({ path: join(path, 'etc', 'npmrc'), owner }))
+    : prefixes.map((place) => ({ ...place, path: join(place.path, 'etc', 'npmrc') }))
   const byPath = new Map(globals.map((place) => [place.path, place]))
   return [user, ...[...byPath.values()].map(readPlace), builtin]
 }
