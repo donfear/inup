@@ -197,13 +197,16 @@ export class UpgradeRunner {
         const { unfixed, unaudited } = await this.findUnfixed(latestPackages, selection, notices)
         const notOffered = notOfferedLines(latestPackages)
         ConsoleUtils.clearProgress()
-        if (progress.failed > 0) {
-          // A failed registry lookup says nothing about whether the package is current.
-          console.log(
-            chalk.yellow(
-              `⚠️  No updates found, but ${progress.failed} package(s) could not be checked — the registry lookup failed.`
-            )
-          )
+        const unreadable = this.detector.getUnreadableManifests().length
+        // Neither a failed registry lookup nor a file that can't be read says anything about
+        // whether its packages are current.
+        const unchecked = [
+          ...(progress.failed > 0 ? [`${progress.failed} package(s) could not be checked`] : []),
+          ...(unreadable > 0 ? [`${unreadable} package.json file(s) could not be read`] : []),
+        ].join(' and ')
+        if (unchecked) {
+          const why = unreadable === 0 ? ' — the registry lookup failed' : ''
+          console.log(chalk.yellow(`⚠️  No updates found, but ${unchecked}${why}.`))
         } else if (unfixed.length > 0 || notOffered.length > 0) {
           console.log(chalk.yellow('No updates found.'))
         } else if (notices.length === 0) {
