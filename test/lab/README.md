@@ -67,11 +67,12 @@ _fixed_ or _rejected_, or it _needs an answer_. A rejected one stays, so that it
 
 ## Upgrades
 
-`upgrades.mts` makes a repository from a seed: workspaces, catalogs, nested projects, symlinks, every
-kind of range, line endings, flags and config. It works out from the rules in `docs/guide` which files
-have to change and how, runs inup, and compares all of them, together with the installs, the exit code,
-the report and a second run. It uses semver and none of inup's code. When the guide changes, change
-`upgradeOf` and its table in `test/unit/lab/upgrades.test.ts` too.
+`upgrades.mts` makes a repository from a seed: workspaces, catalogs, nested projects, templates,
+symlinks, every kind of range, line endings, flags and config. It works out from the rules in
+`docs/guide` which files have to change and how, runs inup, and compares all of them, together with
+the installs, the exit code, the report and a second run. It uses semver and none of inup's code. When
+the guide changes, change `upgradeOf` or `installsOf` and its table in
+`test/unit/lab/upgrades.test.ts` too.
 
 `known.mts` lists the bugs it finds that nobody has fixed yet: the rule, why it happens, and a small
 repository as an example. A failure that breaks the same rule on the same kind of repository is

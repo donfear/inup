@@ -63,7 +63,7 @@ Scanned 212 declared dependencies. Packages with a compatible update: 9, with a 
 | `inup --agent` | What is outdated, vulnerable, held back or could not be checked. Writes nothing. |
 | `inup react vite --agent` | All there is on a few packages: the files that declare them and every advisory. |
 | `inup vite --agent --changelog` | The release notes between your version and the latest, breaking releases first. |
-| `inup --apply --agent` | Writes the compatible updates, installs, and says what was written and what is left. |
+| `inup --apply --agent` | Writes the compatible updates, installs, and says what was written, what is left, and [where it runs no install](ci.md#--apply). |
 | `inup --apply --verify "npm test" --agent` | The same, and puts back each upgrade that the tests fail with or that can't be installed. Shows the end of the tests' output when they fail, and nothing when they pass. |
 | `inup vite --apply --target latest --agent` | Writes one breaking update. |
 

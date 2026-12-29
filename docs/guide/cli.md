@@ -20,7 +20,7 @@ To limit every run, set [`only`](configuration.md#only) in the config file. Pack
 | `-g, --global` | Upgrade your globally installed packages instead of a project's, with npm (default), pnpm or Bun (`--package-manager`). Works in the picker and with `--json`, `--check` and `--apply`; upgrades run `npm install -g`, `pnpm add -g` or `bun add -g` |
 | `--max-depth <number>` | Maximum directory depth for `package.json` discovery (default: 10) |
 | `--init` | Create a commented `inup.config.jsonc` documenting every option, with editor autocomplete (asks before replacing a config) |
-| `--package-manager <name>` | Force the package manager: `npm`, `yarn`, `pnpm` or `bun` |
+| `--package-manager <name>` | Use this package manager in every project: `npm`, `yarn`, `pnpm` or `bun` |
 | `--concurrency <n>` | Pin registry-fetch parallelism (1–24) and disable adaptive ramping — for slow or metered connections |
 | `--native` | Use the [native core](configuration.md#native) (on by default), downloading it on first use even with `--json`, `--check` or `--apply` |
 | `--no-native` | Use the standard core for this run, even if the config file enables native |

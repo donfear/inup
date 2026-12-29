@@ -1,13 +1,17 @@
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import semver from 'semver'
 import { debugLog } from './debug-logger'
 import { findUp } from './fs/find-up'
 import { readOptionalText } from './fs/io'
+import type { InstallPlaces } from './install-places'
 import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 
 /** package name → the version selectors its patches are pinned to (`16.3.5`, `^2.0.0`). */
 type PatchSelectors = Map<string, string[]>
+
+interface PnpmManifest {
+  pnpm?: { patchedDependencies?: unknown } | null
+}
 
 /**
  * The version-pinned entries of pnpm's `patchedDependencies`.
@@ -20,19 +24,39 @@ type PatchSelectors = Map<string, string[]>
  * Name-only keys (`next`) apply to every version and never block.
  */
 export class PnpmPatches {
-  /** Keyed by the directory asked about; workspace members share their root's entry. */
   private readonly byDir = new Map<string, PatchSelectors>()
+  /** The `patchedDependencies` in each package.json that the scan has read. */
+  private readonly inManifests = new Map<string, unknown>()
 
-  /** The version selectors `name`'s patches are pinned to, for the project owning `startDir`. */
+  constructor(private readonly places: InstallPlaces) {}
+
+  /** The scan has read the package.json in `dir`, so it isn't read again. */
+  scanned(dir: string, manifest: object): void {
+    this.inManifests.set(dir, (manifest as PnpmManifest).pnpm?.patchedDependencies)
+  }
+
+  /** The version selectors `name`'s patches are pinned to, for the project in `startDir`. */
   pinsFor(startDir: string, name: string): string[] | undefined {
-    let selectors = this.byDir.get(startDir)
+    // Where a project is installed takes a while to find out, and hardly any package has a patch.
+    const isPinned = findUp(startDir, (dir) => this.selectorsIn(dir).has(name) || undefined)
+    if (!isPinned) return undefined
+    const pins = this.places
+      .of(startDir)
+      .filter(({ packageManager }) => packageManager.name === 'pnpm')
+      .flatMap(({ dir }) => this.selectorsIn(dir).get(name) ?? [])
+    return pins.length > 0 ? pins : undefined
+  }
+
+  private selectorsIn(dir: string): PatchSelectors {
+    let selectors = this.byDir.get(dir)
     if (!selectors) {
-      const rootDir = findPatchRoot(startDir)
-      selectors = this.byDir.get(rootDir) ?? loadPatchSelectors(rootDir)
-      this.byDir.set(rootDir, selectors)
-      this.byDir.set(startDir, selectors)
+      const inManifest = this.inManifests.has(dir)
+        ? { patched: this.inManifests.get(dir) }
+        : undefined
+      selectors = loadPatchSelectors(dir, inManifest)
+      this.byDir.set(dir, selectors)
     }
-    return selectors.get(name)
+    return selectors
   }
 }
 
@@ -49,35 +73,30 @@ export function findBlockingPatch(
   return `${name}@${pins[0]}`
 }
 
-/** The directory holding the nearest pnpm-workspace.yaml, else `startDir` itself. */
-function findPatchRoot(startDir: string): string {
-  return (
-    findUp(startDir, (dir) => (existsSync(join(dir, PNPM_WORKSPACE_FILE)) ? dir : undefined)) ??
-    startDir
-  )
-}
-
 /**
  * Read `patchedDependencies` from the project rooted at `rootDir`: its pnpm-workspace.yaml, and
- * the `pnpm` field of the package.json beside it (where pnpm < 10 keeps the setting).
- * A missing or broken file means no patches — it must never break an upgrade.
+ * the `pnpm` field of the package.json beside it (where pnpm < 10 keeps the setting), unless the
+ * caller has what that says. A missing or broken file means no patches — it must never break an
+ * upgrade.
  */
-function loadPatchSelectors(rootDir: string): PatchSelectors {
+function loadPatchSelectors(rootDir: string, inManifest?: { patched: unknown }): PatchSelectors {
   const selectors: PatchSelectors = new Map()
+  const add = (patched: unknown) => {
+    if (!patched || typeof patched !== 'object' || Array.isArray(patched)) return
+    for (const key of Object.keys(patched)) {
+      // A leading `@` belongs to a scoped name; only a later one separates the selector.
+      const at = key.lastIndexOf('@')
+      if (at <= 0) continue
+      const selector = key.slice(at + 1)
+      if (semver.validRange(selector) === null) continue
+      const name = key.slice(0, at)
+      selectors.set(name, [...(selectors.get(name) ?? []), selector])
+    }
+  }
   const collect = (path: string, read: (raw: string) => unknown) => {
     try {
       const text = readOptionalText(path)
-      const patched = text === null ? undefined : read(text)
-      if (!patched || typeof patched !== 'object' || Array.isArray(patched)) return
-      for (const key of Object.keys(patched)) {
-        // A leading `@` belongs to a scoped name; only a later one separates the selector.
-        const at = key.lastIndexOf('@')
-        if (at <= 0) continue
-        const selector = key.slice(at + 1)
-        if (semver.validRange(selector) === null) continue
-        const name = key.slice(0, at)
-        selectors.set(name, [...(selectors.get(name) ?? []), selector])
-      }
+      if (text !== null) add(read(text))
     } catch (error) {
       debugLog.warn('PnpmPatches', `failed to read patchedDependencies from ${path}: ${error}`)
     }
@@ -87,10 +106,13 @@ function loadPatchSelectors(rootDir: string): PatchSelectors {
     join(rootDir, PNPM_WORKSPACE_FILE),
     (raw) => (parseYaml(raw) as { patchedDependencies?: unknown } | null)?.patchedDependencies
   )
-  collect(
-    join(rootDir, 'package.json'),
-    (raw) =>
-      (JSON.parse(raw) as { pnpm?: { patchedDependencies?: unknown } }).pnpm?.patchedDependencies
-  )
+  if (inManifest) {
+    add(inManifest.patched)
+  } else {
+    collect(
+      join(rootDir, 'package.json'),
+      (raw) => (JSON.parse(raw) as PnpmManifest).pnpm?.patchedDependencies
+    )
+  }
   return selectors
 }

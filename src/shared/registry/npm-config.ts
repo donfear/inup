@@ -1,6 +1,7 @@
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import semver from 'semver'
+import { realFolder } from '../fs/paths'
 import { PackageManagerDetector } from '../package-manager'
 import type { PackageManager } from '../types'
 import { findListingRoot, findPnpmWorkspace } from '../workspace'
@@ -43,15 +44,6 @@ function managerOfFiles(root: string): PackageManager {
   const has = (name: string) => existsSync(join(root, name))
   if (has('.yarnrc.yml') || has('.yarnrc')) return 'yarn'
   return has('bunfig.toml') ? 'bun' : 'npm'
-}
-
-/** A folder as a program started there sees it: without links, in the case of the file system. */
-function realFolder(folder: string): string {
-  try {
-    return realpathSync.native(folder)
-  } catch {
-    return folder
-  }
 }
 
 /** A source without its registries. */

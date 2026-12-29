@@ -13,19 +13,11 @@ export interface Known {
   traits: string[]
 }
 
-const uses = (spec = '^1.0.0', type: Declaration['type'] = 'dependencies'): Declaration[] => [
-  { type, name: 'pkg', spec },
-]
+const uses = (spec = '^1.0.0'): Declaration[] => [{ type: 'dependencies', name: 'pkg', spec }]
 const versions = (...all: string[]) => ({
   packages: { pkg: Object.fromEntries(all.map((version) => [version, 400])) },
 })
 const root = (spec?: string) => ({ manifests: [{ dir: '', declares: uses(spec) }] })
-const nested = (manifest: Partial<UpgradeCase['manifests'][0]>, ...others: string[]) => ({
-  manifests: [
-    ...['', ...others].map((dir) => ({ dir, declares: [] })),
-    { dir: 'examples/demo', declares: uses(), ...manifest },
-  ],
-})
 
 function known(check: string, why: string, special: Partial<UpgradeCase>): Known {
   const example: UpgradeCase = {
@@ -42,15 +34,6 @@ export const KNOWN: Known[] = [
   }),
   known('silent-skip', 'says "up to date" and nothing of a catalog that is missing', {
     ...root('catalog:'),
-  }),
-  known('should-have-stayed', 'the scan follows links out of the repository', {
-    ...nested({ dir: 'linked', linked: true }),
-  }),
-  known('install', "a nested project gets the root's package manager, not that of its lockfile", {
-    ...nested({ own: 'yarn' }),
-  }),
-  known('install', 'a nested project outside the workspace is installed at the root of it', {
-    ...nested({ own: 'npm' }, 'packages/one'),
   }),
   known('wrong-version', '--target latest takes a beta to the release candidate of another major', {
     ...{ ...root('^1.0.0-beta.1'), target: 'latest' },

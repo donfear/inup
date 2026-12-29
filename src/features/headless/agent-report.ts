@@ -8,7 +8,12 @@ import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
 import { isAffected, type VersionAdvisory, worstFirst } from '../audit'
 import type { ReleaseHistory } from '../changelog'
 import { quoted } from './quoted-report'
-import type { HeadlessReport, HeadlessReportEntry, HeadlessVulnerableWithoutUpdate } from './types'
+import type {
+  HeadlessNotInstalled,
+  HeadlessReport,
+  HeadlessReportEntry,
+  HeadlessVulnerableWithoutUpdate,
+} from './types'
 
 /** How the run was started, for the parts of the report that say what to do next. */
 export interface AgentReportContext {
@@ -30,6 +35,7 @@ const DETAILED_ROWS = 10
 const ROWS_PER_SECTION = 200
 const NAMES_IN_COMMAND = 20
 const NAMES_LISTED = 20
+const NO_INSTALL = 'Versions only, no install'
 // Stands for names in a command. Not <names>: shells read < and > as files to read and write.
 const NAMES = 'NAMES'
 
@@ -38,6 +44,8 @@ interface Row {
   name: string
   declared: Set<string>
   files: Set<string>
+  /** The paths of the files, without the name of a catalog. */
+  paths: Set<string>
   peer: boolean
   /** Newest version the declared range allows, when it is newer than the declared one. */
   compatible?: string
@@ -95,6 +103,7 @@ export function renderAgentReport(
     `# inup report\n\n${[...headline(report, own, context), ''].join('\n')}`.trimEnd(),
     section('Next steps', nextSteps(own, detailed, report, context, args)),
     section('Upgraded', upgradedLines(report.outdated)),
+    section(NO_INSTALL, noInstallLines(report)),
     ...Object.entries(OUTLOOKS).map(([outlook, title]) =>
       section(
         `Vulnerable: ${title}`,
@@ -158,6 +167,7 @@ function toRows(entries: Entry[]): Row[] {
       const sets = {
         declared: new Set<string>(),
         files: new Set<string>(),
+        paths: new Set<string>(),
         installed: new Set<string | undefined>(),
       }
       const vulnerable = { advisories, declaredIsVulnerable, known }
@@ -166,6 +176,7 @@ function toRows(entries: Entry[]): Row[] {
     }
     row.declared.add(declared)
     row.files.add(placeOf(entry))
+    row.paths.add(entry.packageJsonPath)
     row.installed.add(entry.installed)
     for (const [version, found] of known) row.known.set(version, found)
   }
@@ -360,21 +371,66 @@ function bySeverity(a: Row, b: Row): number {
 }
 
 const names = (rows: Row[]) => new Set(rows.map((row) => row.name)).size
+const writtenIn = ({ outdated }: HeadlessReport) =>
+  outdated.filter((entry) => entry.applied !== undefined)
+const pathsOf = (entries: HeadlessReportEntry[]) =>
+  new Set(entries.map((entry) => entry.packageJsonPath))
 const packages = (count: number) => `${count} package${count === 1 ? '' : 's'}`
 
+/** How much of what is written in these files is installed as well. */
+function installsIn(
+  paths: Set<string>,
+  { notInstalled = [] }: HeadlessReport
+): 'all' | 'some' | 'none' {
+  const without = new Set(notInstalled.map(({ packageJsonPath }) => packageJsonPath))
+  const installed = [...paths].filter((path) => !without.has(path)).length
+  if (installed === paths.size) return 'all'
+  return installed > 0 ? 'some' : 'none'
+}
+
+function noInstallLines({ notInstalled = [] }: HeadlessReport): string[] {
+  const filesWith = (reason: HeadlessNotInstalled['reason']) =>
+    notInstalled.filter((file) => file.reason === reason).map((file) => file.packageJsonPath)
+  const never = filesWith('neverInstalled')
+  const untold = filesWith('membershipUnknown')
+  const refused = filesWith('refusedByYarn')
+  return [
+    ...(never.length > 0
+      ? [
+          `- Never installed before, as is usual for templates and fixtures: ${listSome(never)}. To have one installed, start inup in its folder. Yarn 2 and newer need an empty yarn.lock there first.`,
+        ]
+      : []),
+    ...(untold.length > 0
+      ? [
+          `- The workspace doesn't seem to list these, and its lockfile doesn't name its projects, as with Yarn 1 or Bun's bun.lockb: ${listSome(untold)}. Nothing was installed for them. If one is part of the workspace, run the install at the workspace's root.`,
+        ]
+      : []),
+    ...(refused.length > 0
+      ? [
+          `- Yarn refuses to install these, because no workspace lists them and they have no yarn.lock: ${listSome(refused)}. An empty yarn.lock next to it makes one a project of its own. Whether it should be one is for the user to decide.`,
+        ]
+      : []),
+  ]
+}
+
 function headline(
-  { summary, outdated }: HeadlessReport,
+  report: HeadlessReport,
   own: Row[],
   { apply, verify, only }: AgentReportContext
 ): string[] {
+  const { summary, outdated } = report
   const lines: string[] = []
   if (apply) {
-    const written = outdated.filter((entry) => entry.applied !== undefined)
-    const upgraded = new Set(written.map((entry) => entry.name)).size
-    const files = new Set(written.map((entry) => entry.packageJsonPath)).size
+    const upgraded = new Set(writtenIn(report).map((entry) => entry.name)).size
+    const files = pathsOf(writtenIn(report))
+    const installs = {
+      all: ' and installed.',
+      some: ` and installed, except where "${NO_INSTALL}" says so.`,
+      none: `. Nothing was installed: see "${NO_INSTALL}".`,
+    }[installsIn(files, report)]
     lines.push(
       upgraded > 0
-        ? `Upgraded ${packages(upgraded)} in ${files} file${files === 1 ? '' : 's'} and installed.${verify ? ` ${verify} passes.` : ''}`
+        ? `Upgraded ${packages(upgraded)} in ${files.size} file${files.size === 1 ? '' : 's'}${installs}${verify ? ` ${verify} passes.` : ''}`
         : 'Nothing was written.'
     )
     const putBack = outdated.filter((entry) => entry.revertedByVerify)
@@ -452,10 +508,11 @@ function commandArguments(
 function nextSteps(
   own: Row[],
   detailed: boolean,
-  { summary, changelogs }: HeadlessReport,
+  report: HeadlessReport,
   { verify, global }: AgentReportContext,
   args: CommandArguments
 ): string[] {
+  const { summary, changelogs } = report
   const inup = global ? 'inup -g' : 'inup'
   const named = `${inup} ${NAMES}`
   const all = args.only === undefined ? named : `${inup} ${args.only}`.trim()
@@ -470,7 +527,12 @@ function nextSteps(
       verify || global
         ? ''
         : ' Add `--verify "npm test"`, or whatever runs the tests here, to put back the ones they fail with.'
-    steps.push(`- \`${all} --apply --agent\` writes the compatible updates and installs.${check}`)
+    const does = {
+      all: ` and installs.${check}`,
+      some: ` and installs, except where "${NO_INSTALL}" says so.${check}`,
+      none: `. It installs nothing: see "${NO_INSTALL}".`,
+    }[installsIn(new Set(writable.flatMap((row) => [...row.paths])), report)]
+    steps.push(`- \`${all} --apply --agent\` writes the compatible updates${does}`)
   }
   // Asked to fix the vulnerabilities, a reader should not have to work out how to do only that.
   const outlooks = new Map(
@@ -542,7 +604,9 @@ function nextSteps(
   }
   if (summary.applied > 0 && !global) {
     steps.unshift(
-      `- ${verify ? 'Commit' : 'Run the build and the tests, then commit'} the changed manifests together with the lockfile.`
+      installsIn(pathsOf(writtenIn(report)), report) === 'none'
+        ? '- Commit the changed manifests. No lockfile changed, because nothing was installed.'
+        : `- ${verify ? 'Commit' : 'Run the build and the tests, then commit'} the changed manifests and lockfiles.`
     )
   }
   return steps

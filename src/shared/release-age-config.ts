@@ -7,7 +7,7 @@ import { isValidMinimumReleaseAge } from './config'
 import { expandVariables } from './expand-variables'
 import { findUp } from './fs/find-up'
 import { asTable, readOptionalText, UnreadableFileError } from './fs/io'
-import { PackageManagerDetector } from './package-manager'
+import { declaredVersion } from './package-manager-version'
 import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 import { parseToml } from './toml'
 import type { InstallReleaseAge, PackageManager } from './types'
@@ -178,7 +178,7 @@ export function readInstallReleaseAge(
   startDir: string | null
 ): InstallReleaseAge | null {
   const dir = startDir && installDir(pm, startDir)
-  const version = pm === 'yarn' && dir && PackageManagerDetector.declaredVersion(dir, pm)
+  const version = pm === 'yarn' && dir && declaredVersion(dir, pm)
   const hasBuiltInDay =
     version && semver.valid(version) !== null && semver.gte(version, YARN_WITH_BUILT_IN_DAY)
   return readReleaseAge(READERS[pm], dir, { warn: () => {}, builtIn: hasBuiltInDay ? DAY : null })

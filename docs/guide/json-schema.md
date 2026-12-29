@@ -30,6 +30,7 @@ The same contract as a JSON Schema: [`report-schema.json`](../../report-schema.j
   unaudited: UnauditedRegistry[]  // every registry that did not answer the advisory request
   unreadable: UnreadableManifest[] // every package.json inup could not read
   ignored: string[]               // declared packages the `ignore` list leaves out: neither updates nor vulnerabilities were looked up
+  notInstalled?: NotInstalled[]   // present only with --apply: the files it wrote without running an install
   cooldown?: {                    // present only when a cooldown was configured
     minimumReleaseAge: number     // the window in effect, in minutes
     source: string                // where it was set: "--minimum-release-age", "the inup config file", or the package manager's file (e.g. "pnpm-workspace.yaml")
@@ -70,7 +71,7 @@ are additions only. So were `summary.auditFailed` and the optional `auditFailed`
 `summary.applied`, `installFailed` and `changelogs`, and then `summary.heldFixes`, `heldFix` on
 `Vulnerability`, and `current`, `vulnerability` and `auditFailed` on the top-level `heldByCooldown`
 entries, and the `vulnerableWithoutUpdate`, `unaudited` and `ignored` arrays, `installed` and
-`advisoriesByVersion`, and `fixUnknown` on `Vulnerability`. Since those, `summary.vulnerable` and
+`advisoriesByVersion`, and `fixUnknown` on `Vulnerability`, and `notInstalled`. Since those, `summary.vulnerable` and
 `summary.auditFailed` cover every scanned package, not only the outdated. To count the outdated
 ones that are vulnerable, use `[.outdated[] | select(.vulnerability)] | length`.
 
@@ -173,7 +174,7 @@ One entry per outdated package.
 | `packageJsonPath` | `string` | Absolute path of the file the range is declared in — `pnpm-workspace.yaml` for catalog entries. |
 | `catalog` | `string?` | Present only for pnpm catalog entries: the catalog name (`default` or a named catalog). |
 | `hasMajorUpdate` | `boolean` | `true` when `latest` is newer than `range` — an update the in-range target doesn't reach: a new major, below `1.0.0` a new `0.y` (or `0.0.z`), or, for `~x.y.z` only, a new minor, which isn't breaking. |
-| `installed` | `string?` | Only for vulnerable packages: the version that is installed for this manifest when the run ended, so after `--apply` the one it installed. It is the one in `node_modules` or, with Yarn Plug'n'Play, in `yarn.lock`. `overrides` and `resolutions` can make it another one than `applied` asks for. For a catalog entry, the version that every scanned `package.json` using it has. A copy in a directory above counts only up to the project's own root, the workspace's or else the manifest's directory, and only when `current` (or `applied`) allows it or the package manager linked the manifest's package in the root's `node_modules`. Absent when it isn't installed, not everywhere the same, or can't be told: with pnpm's hoisted linker when an override keeps another version, with Yarn 2, and with Plug'n'Play when `resolutions` leave more than one version in `yarn.lock`. |
+| `installed` | `string?` | Only for vulnerable packages: the version that is installed for this manifest when the run ended, so after `--apply` the one it installed. It is the one in `node_modules` or, with Yarn Plug'n'Play, in `yarn.lock`. `overrides` and `resolutions` can make it another one than `applied` asks for. For a catalog entry, the version that every scanned `package.json` using it has. A copy in a directory above counts only up to where the project is installed, which is the root of its workspace or else the manifest's directory, and only when `current` (or `applied`) allows it or the package manager linked the manifest's package in the root's `node_modules`. Absent when it isn't installed, not everywhere the same, or can't be told: with pnpm's hoisted linker when an override keeps another version, with Yarn 2, and with Plug'n'Play when `resolutions` leave more than one version in `yarn.lock`. |
 | `advisoriesByVersion` | `object?` | Only for vulnerable packages: the known advisories of `installed`, `range`, `latest`, what `--apply` wrote, `heldFix`, `ignoredFix` and the newest version that `ignoreMajor` and the cooldown both hold back, by version number. An empty list means that the registry was asked and knows of none. A version that is missing was not checked. The entries are like [`Advisory`](#advisory), without `fixedByRange` and `fixedByLatest`. |
 | `majorIgnored` | `true?` | Present only when [`ignoreMajor`](configuration.md#ignoremajor) suppresses a newer major. `hasMajorUpdate` is then `false`, and `--apply` stays in range even with `--target latest`. |
 | `deprecated` | `string?` | npm deprecation message for `latest`, if the package is deprecated. |
@@ -232,6 +233,15 @@ A `package.json` the scan found but could not read. Nothing it declares was chec
 | --- | --- | --- |
 | `packageJsonPath` | `string` | Absolute path of the file. |
 | `reason` | `string` | Why it could not be read, such as the JSON syntax error. |
+
+## `NotInstalled`
+
+A file that `--apply` wrote versions in without running an install for it. The array is empty when everything was installed. [CI & scripting](ci.md#--apply) says which projects are installed where.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `packageJsonPath` | `string` | Absolute path of the file; `pnpm-workspace.yaml` for catalog entries. |
+| `reason` | `string` | `neverInstalled`: the project lies inside a workspace that doesn't list it, and has neither a lockfile nor a `node_modules` folder, like a template. `membershipUnknown`: the same, but the workspace has a lockfile that doesn't name its projects (`yarn.lock` of Yarn 1, `bun.lockb`), so it may be one of them after all. `refusedByYarn`: Yarn 2 and newer install a project below another one only when a workspace lists it or it has a `yarn.lock`. |
 
 ## `ReleaseHistory`
 

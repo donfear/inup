@@ -21,12 +21,21 @@ A few things cause inup to skip something:
 - **Ignored packages** — anything matching `ignore` in [the config file](configuration.md) or `-i, --ignore` (glob supported, e.g. `@babel/*`).
 - **Excluded directories** — anything matching `exclude` in the config file or `-e, --exclude` (regex).
 - **Default skip list** — inup does not descend into `node_modules`, `dist`, `build`, `coverage`, `out`, `lib`, `es`, `esm`, or `cjs`, nor into directories whose name starts with `.` or `__` (`.yarn`, `__fixtures__`, `__mocks__`, …). If a real package lives under one of those (e.g. `lib/`), add it to `scanDirs` in the config file.
+- **Links that lead out of the folder** — a linked folder or `package.json` whose real place is outside the folder inup runs in belongs to another project, so inup neither checks nor changes it. A line on stderr names it. Links that stay inside are followed.
 - **Scan depth** — package discovery stops at `--max-depth` (default `10`) directories deep.
 - **Specifiers inup can't bump safely** — only a plain version (`1.2.3`, `^1.2.3`, `~1.2.3`, `>=1.2.3`, `=1.2.3`) is upgraded. Ranges such as `^17.0.0 || ^18.0.0`, `>=1.2.0 <2.0.0` or `1.x`, tags such as `latest`, and `workspace:`, `npm:`, `patch:`, git, URL or path specs are left as written and not listed.
 
 ## How does inup know which package manager to use?
 
-It auto-detects from your lockfile (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`/`bun.lock`). Force it with `--package-manager npm|yarn|pnpm|bun` when a repo has more than one lockfile.
+In this order, starting in the project's folder and going up to the root of the repository:
+
+1. `packageManager` in package.json, for example `"packageManager": "pnpm@12.21.0"`.
+2. The lockfile: `package-lock.json` or `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` or `bun.lockb`. Of several, the one changed last, with a warning.
+3. A `pnpm-workspace.yaml`, which only pnpm reads.
+
+If there is none of these, it is npm. For a member of a workspace, inup starts at the workspace root.
+
+A repository can hold projects with different package managers, such as a Yarn project in `examples/` of an npm repository. Each is installed with its own. `--package-manager npm|yarn|pnpm|bun` decides for all of them.
 
 ## Do private registries work?
 

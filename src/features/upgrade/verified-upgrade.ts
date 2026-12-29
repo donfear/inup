@@ -37,7 +37,7 @@ export interface VerifyResult {
 type Attempt = { written: PackageUpgradeChoice[] } | { failed: 'install' | 'command' }
 
 /** Each file an upgrade can write, with its contents before it (null: it did not exist). */
-type Snapshot = Map<string, string | null>
+type Snapshot = Map<string, Buffer | null>
 
 /**
  * `--verify <command>`, or `verify` in the config file: upgrade, then run the command. When it fails,
@@ -64,6 +64,8 @@ export class VerifiedUpgrade {
   }
 
   async run(choices: PackageUpgradeChoice[]): Promise<VerifyResult> {
+    // Settles what is installed where, before the command can leave a lockfile somewhere.
+    this.upgrader.filesWrittenBy(choices)
     if (!this.passes('before upgrading')) {
       throw new Error(
         `\`${this.command}\` fails before upgrading anything, so inup can't tell which upgrade breaks it. Make it pass first, or skip it with --no-verify.`
@@ -109,7 +111,12 @@ export class VerifiedUpgrade {
       this.log(chalk.yellow(`Upgrade failed ${label}: ${(error as Error).message}`))
     }
     this.restore(before)
-    await this.upgrader.reinstall(choices)
+    try {
+      await this.upgrader.reinstall(choices)
+    } finally {
+      // That install creates a lockfile where there was none.
+      this.restore(before)
+    }
     return { failed }
   }
 
@@ -137,7 +144,7 @@ export class VerifiedUpgrade {
     return new Map(
       this.upgrader
         .filesWrittenBy(choices)
-        .map((file) => [file, existsSync(file) ? readFileSync(file, 'utf-8') : null])
+        .map((file) => [file, existsSync(file) ? readFileSync(file) : null])
     )
   }
 

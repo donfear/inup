@@ -85,6 +85,7 @@ const SECTIONS: DependencyType[] = [
   'optionalDependencies',
 ]
 const isMember = ({ dir }: Manifest) => dir.startsWith('packages/')
+const hasWorkspace = (one: UpgradeCase) => one.manifests.some(isMember) || one.catalogs.length > 0
 const pathOf = ({ dir }: Manifest) => posix.join(dir, 'package.json')
 const catalogOf = (spec: string) => (spec === 'catalog:' ? 'default' : spec.slice(8))
 const matches = (name: string, patterns: string[] = []) =>
@@ -122,7 +123,10 @@ export function changesOf(one: UpgradeCase): Change[] {
   )
   const changes: Change[] = []
   const add = (change: Omit<Change, 'to'>) => {
-    const to = upgradeOf(one, change.name, change.from)
+    // The patches of a workspace are for its members.
+    const isMemberFile = !change.file.includes('/') || change.file.startsWith('packages/')
+    const patches = isMemberFile ? one.patches : undefined
+    const to = upgradeOf({ ...one, patches }, change.name, change.from)
     if (to !== null && !one.breaks?.includes(change.name)) changes.push({ ...change, to })
   }
   for (const manifest of scanned) {
@@ -154,7 +158,7 @@ export function render(one: UpgradeCase, changes: Change[] = []): Record<string,
       (change) =>
         change.file === file && change.type === type && change.name === name && change.from === from
     )?.to ?? from
-  const workspace = one.manifests.some(isMember) || one.catalogs.length > 0
+  const workspace = hasWorkspace(one)
 
   for (const manifest of one.manifests) {
     const file = pathOf(manifest)
@@ -246,19 +250,23 @@ function filesIn(directory: string): Record<string, string> {
   )
 }
 
-/** Where installs have to run, and with what. */
-function installsOf(one: UpgradeCase, changes: Change[]): string[] {
-  const files = new Set(changes.map((change) => change.file))
-  const installs = one.manifests
-    .filter((manifest) => files.has(pathOf(manifest)))
-    .map(({ dir, own }) => (own ? `${MANAGERS[own].install} in ${dir}` : dir))
-    .map((dir) => {
-      if (dir.includes(' in ')) return dir
-      // Members share the root's lockfile. Anything else is a project of its own.
-      const root = dir === '' || dir.startsWith('packages/')
-      return `${MANAGERS[one.manager].install} in ${root ? '.' : dir}`
-    })
-  if (files.has('pnpm-workspace.yaml')) installs.push(`${MANAGERS.pnpm.install} in .`)
+/** Whether it lies in a workspace that doesn't list it, and was never installed. */
+const isTemplate = (one: UpgradeCase, manifest: Manifest) =>
+  hasWorkspace(one) && manifest.dir !== '' && !isMember(manifest) && !manifest.own
+
+/** Where installs have to run, and with what. The rules are those of docs/guide/ci.md. */
+export function installsOf(one: UpgradeCase, changes: Change[] = changesOf(one)): string[] {
+  const changed = new Set(changes.map((change) => change.file))
+  const installs = one.manifests.flatMap((manifest) => {
+    const { dir, own = one.manager } = manifest
+    if (!changed.has(pathOf(manifest)) || isTemplate(one, manifest)) return []
+    // Members share the root's lockfile. Anything else is a project of its own.
+    if (dir === '' || isMember(manifest)) return `${MANAGERS[one.manager].install} in .`
+    // pnpm 9 and 10 take the workspace around such a project for it.
+    const isInPnpm = own === 'pnpm' && one.manager === 'pnpm' && hasWorkspace(one)
+    return `${MANAGERS[own].install}${isInPnpm ? ' --ignore-workspace' : ''} in ${dir}`
+  })
+  if (changed.has('pnpm-workspace.yaml')) installs.push(`${MANAGERS.pnpm.install} in .`)
   return [...new Set(installs)].sort()
 }
 
@@ -409,7 +417,7 @@ async function upgradeWith(
   findings.push(...compare(one, all(), changes, before))
   // With the wrong files, what it says about them has to differ too.
   if (findings.length === 0 && !one.installFails) {
-    if (one.how === 'json') findings.push(...compareReport(report, app.directory, changes))
+    if (one.how === 'json') findings.push(...compareReport(report, app.directory, one, changes))
     const confirmed = one.how === 'picker' && changes.length > 0
     // `verify` upgrades, installs and says so several times.
     if (!one.breaks) findings.push(...checkAnnounced(output, changes, confirmed))
@@ -466,9 +474,18 @@ export function repeatable(one: UpgradeCase): boolean {
 const isOutside = (one: UpgradeCase, path: string) =>
   one.manifests.some((manifest) => manifest.linked && pathOf(manifest) === path)
 
-/** The `applied` marks of --json have to say what was written, no more and no less. */
-function compareReport(stdout: string, directory: string, changes: Change[]): Finding[] {
-  let report: { outdated: Record<string, string>[]; summary: { applied: number } }
+/** --json has to say what was written and what of that was not installed, no more and no less. */
+function compareReport(
+  stdout: string,
+  directory: string,
+  one: UpgradeCase,
+  changes: Change[]
+): Finding[] {
+  let report: {
+    outdated: Record<string, string>[]
+    summary: { applied: number }
+    notInstalled?: { packageJsonPath: string }[]
+  }
   try {
     report = JSON.parse(stdout)
   } catch {
@@ -488,6 +505,13 @@ function compareReport(stdout: string, directory: string, changes: Change[]): Fi
   ].map((detail) => ({ check: 'report', detail }))
   if (report.summary.applied !== said.length) {
     const detail = `summary.applied is ${report.summary.applied}, ${said.length} entries are marked`
+    findings.push({ check: 'report', detail })
+  }
+  const templates = one.manifests.filter((manifest) => isTemplate(one, manifest)).map(pathOf)
+  const left = templates.filter((file) => changes.some((change) => change.file === file))
+  const named = report.notInstalled?.map((entry) => relative(directory, entry.packageJsonPath))
+  if (`${named}` !== `${left}`) {
+    const detail = `notInstalled is [${named}], expected [${left}]`
     findings.push({ check: 'report', detail })
   }
   return findings
@@ -624,6 +648,12 @@ export function randomUpgrade(seed: number): UpgradeCase {
   }
   if (random.chance(0.12)) one.breaks = [random.pick(names)]
   else if (random.chance(0.08)) one.installFails = true
+  // Last, so that every seed still has the repository that somebody found something with.
+  if (random.chance(0.15)) {
+    const name = random.pick(names)
+    const spec = `^${Object.keys(one.packages[name])[0]}`
+    manifests.push({ dir: 'templates/app', declares: [{ type: 'dependencies', name, spec }] })
+  }
   return one
 }
 
@@ -738,10 +768,12 @@ export async function shrinkCase(
 /** What is special about a case. Two failures with the same traits are most likely one bug. */
 export function traitsOf(one: UpgradeCase): string[] {
   const traits = new Set<string>()
-  for (const { own, linked, layout, decoys, declares, dir } of one.manifests) {
+  for (const manifest of one.manifests) {
+    const { own, linked, layout, decoys, declares, dir } = manifest
     if (own) traits.add('project of its own')
     if (own && own !== one.manager) traits.add('another package manager')
     if (linked) traits.add('symlink')
+    if (dir !== '' && !isMember(manifest) && !own && !linked) traits.add('template')
     if (layout) traits.add(layout)
     if (decoys) traits.add('decoys')
     if (dir.startsWith('packages/')) traits.add('workspace')
