@@ -6,7 +6,7 @@ It has two capabilities, and inup uses whichever the loaded addon provides:
 
 - **Transport** (`fetchPackument`): one whole registry attempt.
   - Reads the ETag cache and sends a conditional GET (reqwest, HTTP/1, rustls with the OS trust store plus `NODE_EXTRA_CA_CERTS`).
-  - Follows redirects as the JS transport does: up to 10, without the token at another origin, and without a `Referer`, which would repeat a token in the address.
+  - Follows redirects without a `Referer`, which would repeat a token in the address, and without the token at another origin. It hands the request to the JS transport where it would not send the token as that one does: a further redirect after another origin, from http to https of the same host, or more than 10. The JS transport follows up to 20.
   - Streams and decompresses the body (C brotli, gzip, deflate), parses the packument and writes the cache entry.
   - Returns version data as JSON text, which `JSON.parse` turns into objects far faster than napi can build them.
 - **Decoder** (`decodePackument`): decompress, parse and write the cache for a body the JS transport fetched.

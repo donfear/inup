@@ -235,9 +235,6 @@ async function attemptNative(
         bytes: result.bytes,
       }
     case 'not-found':
-      // The core drops the token on the way from http to https of the same host, which npm and the
-      // JS transport don't. A registry then refuses, or says it has no such package: asked again there.
-      if (target.authHeader && target.origin.startsWith('http:')) return null
       return finalFailure(target.origin, result.status)
     case 'retryable':
       return { kind: 'retryable' }

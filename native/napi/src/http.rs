@@ -67,7 +67,7 @@ pub struct FetchOutcome {
   pub status: u32,
   /// Raw Retry-After header of a congestion response.
   pub retry_after: Option<String>,
-  /// For transient / fallback: tls | connect | timeout | io | decode | internal
+  /// For transient / fallback: tls | redirect | connect | timeout | io | decode | internal
   pub error_class: Option<String>,
   pub error: Option<String>,
 }
@@ -108,6 +108,13 @@ fn client() -> std::result::Result<&'static reqwest::Client, String> {
         .no_proxy()
         // `Referer` would repeat the address, which may hold a token, at the host a redirect names.
         .referer(false)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+          if follows_here(attempt.previous(), attempt.url()) {
+            attempt.follow()
+          } else {
+            attempt.error("a redirect that the JS transport has to follow")
+          }
+        }))
         .connect_timeout(CONNECT_TIMEOUT)
         .pool_idle_timeout(KEEP_ALIVE)
         .pool_max_idle_per_host(POOL_CONNECTIONS)
@@ -124,6 +131,18 @@ fn client() -> std::result::Result<&'static reqwest::Client, String> {
     })
     .as_ref()
     .map_err(Clone::clone)
+}
+
+/// Whether the next hop of a redirect carries the token where the JS transport would. reqwest builds
+/// every hop from the first headers and drops the token against the hop before only: once a chain has
+/// left its first origin, the hop after that would carry it again, in plain text after a step down to
+/// http. And from http to https of the same host it drops what the JS transport keeps.
+fn follows_here(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
+  let first = &previous[0];
+  let upgrade =
+    first.scheme() == "http" && next.scheme() == "https" && next.host_str() == first.host_str();
+  let left = previous.iter().any(|url| url.origin() != first.origin());
+  !upgrade && !left && previous.len() <= 10
 }
 
 /// Whether a TLS failure is anywhere in the error chain. rustls errors reach
@@ -156,6 +175,8 @@ fn error_class(error: &reqwest::Error) -> &'static str {
     "timeout"
   } else if error.is_connect() {
     "connect"
+  } else if error.is_redirect() {
+    "redirect"
   } else {
     "io"
   }
@@ -218,7 +239,7 @@ async fn run(request: FetchRequest, started: Instant) -> FetchOutcome {
     Err(_) => return FetchOutcome::failed("transient", "timeout", "headers timeout", started),
     Ok(Err(error)) => {
       let class = error_class(&error);
-      let kind = if class == "tls" {
+      let kind = if class == "tls" || class == "redirect" {
         "fallback"
       } else {
         "transient"
@@ -358,10 +379,11 @@ pub fn take_received_bytes() -> f64 {
 mod tests {
   use std::io::{BufRead, BufReader, Write};
   use std::net::TcpListener;
+  use std::sync::mpsc;
   use std::thread;
   use std::time::Instant;
 
-  use super::{run, FetchOutcome, FetchRequest};
+  use super::{follows_here, run, FetchOutcome, FetchRequest};
 
   /// Answers one request with `response` and hands back what was sent, in lower case.
   fn serve(response: String) -> (u16, thread::JoinHandle<String>) {
@@ -391,6 +413,91 @@ mod tests {
       .build()
       .unwrap()
       .block_on(run(request, Instant::now()))
+  }
+
+  fn redirect(status: u16, location: &str) -> String {
+    format!(
+      "HTTP/1.1 {status} Redirect\r\nlocation: {location}\r\ncontent-length: 0\r\n\
+       connection: close\r\n\r\n"
+    )
+  }
+
+  /// Answers every request with the next of `responses`, and hands on what was sent.
+  fn serve_each(responses: Vec<String>) -> (u16, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (heads, received) = mpsc::channel();
+    thread::spawn(move || {
+      for response in responses {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap() > 0 {}
+        let _ = heads.send(head.to_lowercase());
+        stream.write_all(response.as_bytes()).unwrap();
+      }
+    });
+    (port, received)
+  }
+
+  #[test]
+  fn no_further_hop_after_another_origin_is_taken_here() {
+    for status in [301, 302, 303, 307, 308] {
+      let ok = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+      let (other, at_other) = serve_each(vec![redirect(status, "/second"), ok.to_owned()]);
+      let (own, _at_own) = serve_each(vec![redirect(
+        status,
+        &format!("http://127.0.0.1:{other}/first"),
+      )]);
+
+      let outcome = fetch(format!("http://127.0.0.1:{own}/demo"));
+
+      let received: Vec<String> = at_other.try_iter().collect();
+      assert!(
+        !received.iter().any(|head| head.contains("made-up")),
+        "{status}: {received:?}"
+      );
+      assert_eq!(outcome.kind, "fallback", "{status}: {:?}", outcome.error);
+    }
+  }
+
+  #[test]
+  fn from_http_to_https_of_the_same_host_is_left_to_the_js_transport() {
+    // Nothing listens there: the redirect must not be followed here at all.
+    let secure = TcpListener::bind("127.0.0.1:0")
+      .unwrap()
+      .local_addr()
+      .unwrap()
+      .port();
+    let (own, _at_own) = serve_each(vec![redirect(
+      307,
+      &format!("https://127.0.0.1:{secure}/demo"),
+    )]);
+
+    let outcome = fetch(format!("http://127.0.0.1:{own}/demo"));
+
+    assert_eq!(outcome.kind, "fallback", "{:?}", outcome.error);
+  }
+
+  #[test]
+  fn which_redirects_are_followed_here() {
+    let follows = |previous: &[&str], next: &str| {
+      let previous: Vec<reqwest::Url> = previous.iter().map(|url| url.parse().unwrap()).collect();
+      follows_here(&previous, &next.parse().unwrap())
+    };
+    let first = "https://a.example/x";
+
+    assert!(follows(&[first], "https://b.example/"));
+    assert!(follows(&[first], "http://a.example/"));
+    assert!(follows(&[first; 10], first));
+    assert!(!follows(&[first; 11], first));
+    assert!(!follows(
+      &[first, "http://a.example/"],
+      "http://a.example/y"
+    ));
+    assert!(!follows(&[first, "https://b.example/"], first));
+    assert!(!follows(&["http://a.example/"], "https://a.example/"));
+    assert!(follows(&["http://a.example/"], "https://b.example/"));
   }
 
   #[test]

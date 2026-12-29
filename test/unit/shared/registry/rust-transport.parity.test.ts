@@ -1,11 +1,18 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from 'node:http'
+import {
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from 'node:http'
 import { createRequire } from 'node:module'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { httpRequestFollowing } from '../../../../src/shared/http/redirect'
 import {
   configureNativeCore,
   detectHost,
@@ -238,6 +245,66 @@ describe.skipIf(!built && !required)('native transport parity', () => {
     expect(seen.get('/s3cret/moved')?.authorization).toBe('Bearer token')
     expect(seen.get('other/demo')?.authorization).toBeUndefined()
     expect(seen.get('other/demo')?.referer).toBeUndefined()
+  })
+
+  // The core follows a chain as the JS transport does, or gives it to that one ('fallback') before
+  // anything has gone where it would not go.
+  it.each<[string, ('own' | 'other')[], string]>([
+    ['another origin, and on there', ['other', 'other'], 'fallback'],
+    ['another origin, and back', ['other', 'own'], 'fallback'],
+    ['the same origin, then another', ['own', 'other'], 'success'],
+    ['the same origin twice', ['own', 'own'], 'success'],
+    ['another origin once', ['other'], 'success'],
+  ])('sends the token where the JS transport does: %s', async (_, chain, kind) => {
+    const received: [string, string, string | undefined][] = []
+    const locations = new Map<string, string>()
+    const answer = (who: string) => (req: IncomingMessage, res: ServerResponse) => {
+      received.push([who, req.url ?? '', req.headers.authorization])
+      const location = locations.get(`${who}${req.url}`)
+      if (location) res.writeHead(307, { location }).end()
+      else res.writeHead(200, { etag: 'W/"1"' }).end(body)
+    }
+    const servers = { own: createServer(answer('own')), other: createServer(answer('other')) }
+    const origins = { own: '', other: '' }
+    for (const who of ['own', 'other'] as const) {
+      await new Promise<void>((resolve) => servers[who].listen(0, '127.0.0.1', resolve))
+      origins[who] = `http://127.0.0.1:${(servers[who].address() as AddressInfo).port}`
+    }
+    let from: 'own' | 'other' = 'own'
+    let path = '/start'
+    for (const [hop, to] of chain.entries()) {
+      locations.set(`${from}${path}`, `${origins[to]}/hop${hop}`)
+      from = to
+      path = `/hop${hop}`
+    }
+    const headers = { authorization: 'Bearer token' }
+
+    const response = await httpRequestFollowing(origins.own, {
+      path: '/start',
+      headers,
+      silenceTimeoutMs: 5000,
+    })
+    await response.body.dump()
+    const byJs = received.splice(0)
+    const outcome = await transport.fetch({
+      url: `${origins.own}/start`,
+      cacheFile: null,
+      ...headers,
+    })
+
+    for (const server of Object.values(servers)) {
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+    }
+    // Away from the first origin, the token never comes again.
+    const away = byJs.findIndex(([who]) => who === 'other')
+    expect(byJs.map(([, , token]) => token)).toEqual(
+      byJs.map((_, index) => (away < 0 || index < away ? 'Bearer token' : undefined))
+    )
+    expect(byJs).toHaveLength(chain.length + 1)
+    if (outcome.kind === 'fallback') expect(received).toEqual(byJs.slice(0, received.length))
+    else expect(received).toEqual(byJs)
+    expect(outcome.kind).toBe(kind)
   })
 
   it('leaves the address out of what it says about a failure', async () => {
