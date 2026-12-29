@@ -47,10 +47,14 @@ describe('the lab registry', () => {
     const get = await start()
     const accept = 'application/vnd.npm.install-v1+json'
     const short = await (await get('@acme%2ftool', { headers: { accept } })).json()
-    expect(Object.keys(short)).toEqual(['name', 'dist-tags', 'versions'])
+    expect(Object.keys(short)).toEqual(['name', 'dist-tags', 'modified', 'versions'])
     expect(Object.keys(short.versions['1.0.0'])).toEqual(['name', 'version', 'dist'])
     const full = await (await get('@acme%2ftool')).text()
     expect(full.length).toBeGreaterThan(JSON.stringify(short).length * 1.5)
+    // The last change, which is never older than a version.
+    const { time } = JSON.parse(full)
+    expect([short.modified, time.modified]).toEqual([time['1.10.0'], time['1.10.0']])
+    expect(time.created).toBe(time['1.0.0'])
   })
 
   it('has the tags and the peer ranges it is given', async () => {

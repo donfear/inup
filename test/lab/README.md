@@ -100,16 +100,17 @@ macOS (`/usr/bin/time -l`) or Linux with `perf`, where the picker has none. With
 
 Besides `single`, `monorepo` and `huge`, each preset has something that made a real project slow:
 
-| Preset        | What it has                                                      |
-| ------------- | ---------------------------------------------------------------- |
-| `history`     | Packages with up to 1,500 versions, as widely used ones have     |
-| `pnpm11`      | pnpm 11 with its cooldown by default, and young versions         |
-| `release-age` | The same with the cooldown written down: full metadata is loaded |
-| `folders`     | 40,000 folders of build output that git ignores                  |
-| `star`        | The same, in a workspace that lists `**`                         |
-| `patch`       | The same, with a pinned patch                                    |
+| Preset        | What it has                                                     |
+| ------------- | --------------------------------------------------------------- |
+| `history`     | Packages with up to 1,500 versions, as widely used ones have    |
+| `pnpm11`      | pnpm 11 with its cooldown by default, and young versions        |
+| `release-age` | The same with the cooldown written down, so publish times count |
+| `folders`     | 40,000 folders of build output that git ignores                 |
+| `star`        | The same, in a workspace that lists `**`                        |
+| `patch`       | The same, with a pinned patch                                   |
 
-The ones with 40,000 folders take a minute to set up and remove.
+`history`, `pnpm11` and `release-age` name no registry, so inup asks `registry.npmjs.org`, which
+the lab stands in for. The ones with 40,000 folders take a minute to set up and remove.
 
 ## Using it yourself
 

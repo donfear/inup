@@ -121,6 +121,8 @@ describe('speed presets', () => {
   })
 
   it.each(['history', 'pnpm11', 'release-age'])('%s has packages with long histories', (name) => {
+    // From the public registry, whose answers inup may trust more than another one's.
+    expect(buildPreset(name).publicRegistry).toBe(true)
     const versions = buildPreset(name).packages.map(({ releases }) => releases.length)
     expect(Math.max(...versions)).toBeGreaterThan(1000)
     expect(versions.reduce((sum, one) => sum + one)).toBeGreaterThan(10_000)

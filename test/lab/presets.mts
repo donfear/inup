@@ -553,8 +553,10 @@ function pnpm11(asked: boolean): Project {
     cooldownDays: asked ? 1 : 0,
   })
   if (asked) project.files['pnpm-workspace.yaml'] += 'minimumReleaseAge: 1440\n'
-  return project
+  return fromNpm(project)
 }
+
+const fromNpm = (project: Project): Project => ({ ...project, publicRegistry: true })
 
 export const PRESETS: Record<string, { about: string; build: () => Project }> = {
   mixed: { about: 'one of every badge, operator and dependency type (npm, 19 deps)', build: mixed },
@@ -572,7 +574,7 @@ export const PRESETS: Record<string, { about: string; build: () => Project }> = 
   },
   history: {
     about: '60 packages with as many versions as real ones have, 20,000 in all',
-    build: () => randomProject(1, { history: true }),
+    build: () => fromNpm(randomProject(1, { history: true })),
   },
   pnpm11: {
     about: 'pnpm 11, young versions, long histories, its cooldown by default',
