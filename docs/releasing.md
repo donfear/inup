@@ -149,11 +149,17 @@ them immediately. The symptom is the useful half.
    That prints the section's body without its heading — the release page
    already shows the version as its title.
 
+## When GitHub has no machine
+
+GitHub drops a job that found no machine for 15 minutes, mostly on macOS: "The job was not acquired by Runner of type hosted". The run then fails, though nothing is wrong with the code. `restart-jobs.yml` restarts such jobs of `CI`, `Native` and `Publish to npm`, up to 20 times (about 5 hours). After that, press **Re-run failed jobs** on the run.
+
+It leaves alone a run in which a job really failed, one that somebody cancelled, and one that newer code replaced. So to stop a release that is still waiting for a machine, cancel its run.
+
 ## Native core packages
 
 Every release also publishes inup's native core for 8 platforms. `publish.yml` does all of it; there is nothing to do by hand once the packages exist.
 
-1. **Build.** `native-build.yml` builds the addon for each platform and smoke-tests it on that platform: real arm64 runners, x64 under Rosetta, and Alpine containers for musl. It also checks that Linux builds need at most glibc 2.28.
+1. **Build.** `native-build.yml` builds the addon for each platform and smoke-tests it on that platform: real x64 and arm64 machines, and Alpine containers for musl. It also checks that Linux builds need at most glibc 2.28.
 2. **Platform packages.** `scripts/publish-native.mjs` publishes one package per platform at inup's version.
    - The packages are `inup-darwin-arm64`, `inup-darwin-x64`, `inup-linux-{x64,arm64}-{gnu,musl}`, `inup-windows-x64` and `inup-windows-arm64`. npm's spam detection rejects `inup-win32-*` names.
    - It refuses to publish anything if any platform's addon is missing.

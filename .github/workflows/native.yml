@@ -1,9 +1,9 @@
 name: Native
 
-# The Rust core on all 8 platforms: 13 jobs, 3 of them on macOS, where GitHub runs only a few at
-# once. So a pull request runs this only when it changes the core, its loader, or how they are
-# built. Every push to main runs it, and publish.yml builds and smoke-tests the core again
-# before a release.
+# The Rust core on all 8 platforms: 13 jobs, 3 of them on macOS, which GitHub is often short of.
+# So a pull request runs this only when it changes the core, its loader, or how they are built.
+# Every push to main runs it, and publish.yml builds and smoke-tests the core again before a
+# release.
 on:
   push:
     branches: [main]
