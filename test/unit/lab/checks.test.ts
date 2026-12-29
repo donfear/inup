@@ -5,6 +5,7 @@ import {
   checkConfirmation,
   checkFrame,
   checkLoading,
+  checkQuestionShown,
   checkRows,
   confirmationOf,
 } from '../../lab/checks.mts'
@@ -263,6 +264,22 @@ describe('checkAnnounced', () => {
       wrong('says that it modifies 3 package.json, it is 2 package.json')
     )
     expect(checkAnnounced('', changes, false)).toMatchObject([{ check: 'wrong-message' }])
+  })
+})
+
+describe('checkQuestionShown', () => {
+  it('wants the top of the question on the screen, or how long the list is', () => {
+    const asked = ['  • a → 1.0.0 (range)', 'Press Enter/Y to proceed, N to go back']
+    expect(checkQuestionShown(['🚀 Ready to upgrade 1 package(s):', ...asked])).toEqual([])
+    // Also where a narrow window has broken the sentence.
+    expect(checkQuestionShown([...asked, '19 package(s) in', 'all. Scroll up.'])).toEqual([])
+    expect(checkQuestionShown([...asked, '19 package(s)', 'in all. Scroll up.'])).toEqual([])
+    expect(checkQuestionShown(asked)).toEqual([
+      {
+        check: 'wrong-confirmation',
+        detail: 'the top of the question has scrolled away, and nothing says so',
+      },
+    ])
   })
 })
 

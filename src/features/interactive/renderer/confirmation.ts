@@ -79,26 +79,19 @@ export function renderConfirmation(
   }
 
   const packages = groupBy(choices, (choice) => choice.name)
+  const wrap = (text: string) => wrapPlainText(text, columns)
+  const title = wrap(chalk.bold(`🚀 Ready to upgrade ${packages.length} package(s):`))
   const list = packages
     .flatMap(describePackage)
     .flatMap((line) =>
       wrapPlainText(line, columns - 4).map((part, index) => (index === 0 ? '  • ' : '    ') + part)
     )
-  const question = wrapPlainText(
-    chalk.gray('Press Enter/Y to proceed, N to go back to selection, ESC to cancel'),
-    columns
+  const question = wrap(
+    chalk.gray('Press Enter/Y to proceed, N to go back to selection, ESC to cancel')
   )
 
   // Next to the question, the only place that is on the screen however long the list is.
   const remarks: string[] = []
-  // Above the list an empty line and the title, below the question the line the cursor is on.
-  if (list.length + question.length + 3 > rows) {
-    const majors = packages.filter((group) => group.some(isMajor)).length
-    const withMajors = majors > 0 ? `, ${majors} of them with a major upgrade` : ''
-    remarks.push(
-      `${packages.length} package(s) in all${withMajors}. Scroll up to see the whole list.`
-    )
-  }
   if (notIncluded && notIncluded.count > 0) {
     remarks.push(
       chalk.yellow(
@@ -106,14 +99,21 @@ export function renderConfirmation(
       )
     )
   }
-
-  return [
-    '',
-    chalk.bold(`🚀 Ready to upgrade ${packages.length} package(s):`),
-    ...list,
+  const below = () => [
     ...(remarks.length > 0 ? [''] : []),
-    ...remarks.flatMap((remark) => wrapPlainText(remark, columns)),
+    ...remarks.flatMap(wrap),
     ...question,
     '',
-  ].join('\n')
+  ]
+  // What has to fit, and the line the cursor is left on. The empty line above the title may go.
+  if (title.length + list.length + below().length + 1 > rows) {
+    const majors = packages.filter((group) => group.some(isMajor)).length
+    const withMajors = majors > 0 ? `, ${majors} of them with a major upgrade` : ''
+    // Last, so that in a low window it is this that stays on the screen.
+    remarks.push(
+      `${packages.length} package(s) in all${withMajors}. Scroll up to see the whole list.`
+    )
+  }
+
+  return ['', ...title, ...list, ...below()].join('\n')
 }

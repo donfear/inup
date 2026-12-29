@@ -1,9 +1,10 @@
+import chalk from 'chalk'
 import { describe, expect, it } from 'vitest'
 import {
   type ConfirmationOptions,
   renderConfirmation,
 } from '../../../../../src/features/interactive/renderer/confirmation'
-import { stripAnsi } from '../../../../../src/shared/terminal/text'
+import { getVisualLength, stripAnsi } from '../../../../../src/shared/terminal/text'
 import type { PackageUpgradeChoice } from '../../../../../src/shared/types'
 
 function makeChoice(overrides?: Partial<PackageUpgradeChoice>): PackageUpgradeChoice {
@@ -179,12 +180,128 @@ describe('renderConfirmation', () => {
       )
     })
 
+    /** What is left in the window once the text is printed, as a terminal breaks its lines. */
+    const inWindow = (text: string, columns: number, rows = Number.POSITIVE_INFINITY) =>
+      `${stripAnsi(text)}\n`
+        .split('\n')
+        .flatMap((line) => line.match(new RegExp(`.{1,${columns}}`, 'gu')) ?? [''])
+        .slice(-rows)
+        .join('\n')
+    const list = (length: number) =>
+      Array.from({ length }, (_, index) =>
+        makeChoice({ name: `pkg-${index}`, targetVersion: index === 0 ? '2.0.0' : '1.1.0' })
+      )
+    const missing = { count: 3, total: 22 }
+
+    it.each([
+      { columns: 80, rows: 24, length: 19 },
+      { columns: 28, rows: 12, length: 5 },
+    ])(
+      'counts the list when the lines about missing packages push its top off $columns×$rows',
+      ({ columns, rows, length }) => {
+        const options = { columns, rows, notIncluded: missing }
+        const screen = inWindow(renderConfirmation(list(length), options), columns, rows)
+
+        expect(screen).not.toContain('Ready to')
+        expect(screen.replace(/\s+/g, ' ')).toContain(
+          `${length} package(s) in all, 1 of them with a major upgrade. Scroll up`
+        )
+      }
+    )
+
+    it.each([
+      { columns: 28, rows: 12 },
+      { columns: 40, rows: 16 },
+      { columns: 60, rows: 12 },
+      { columns: 80, rows: 24 },
+      { columns: 160, rows: 30 },
+    ])(
+      'has the heading on the screen or says how many there are, at $columns×$rows',
+      ({ columns, rows }) => {
+        for (const notIncluded of [undefined, missing]) {
+          for (let length = 1; length <= rows + 2; length++) {
+            const all = inWindow(
+              renderConfirmation(list(length), { columns, notIncluded }),
+              columns
+            ).split('\n')
+            const fits = all.length - all.findIndex((line) => line.includes('Ready to')) <= rows
+            const output = renderConfirmation(list(length), { columns, rows, notIncluded })
+            const screen = inWindow(output, columns, rows).replace(/\s+/g, ' ')
+            const of = `${length} packages, ${notIncluded ? 'some missing' : 'all there'}`
+
+            expect([of, screen.includes('Ready to')]).toEqual([of, fits])
+            expect([of, screen.includes(`${length} package(s) in all`)]).toEqual([of, !fits])
+          }
+        }
+      }
+    )
+
+    it('counts the lines of a list, not its packages', () => {
+      const places = Array.from({ length: 15 }, (_, index) =>
+        makeChoice({ currentVersionSpecifier: `^1.${index}.0`, targetVersion: `1.${index}.9` })
+      )
+      const both = [...places, ...places.map((choice) => ({ ...choice, name: 'other-pkg' }))]
+      expect(shown(both, { rows: 24 }).join('\n')).toContain('2 package(s) in all')
+    })
+
     it('does not when all of it is on the screen', () => {
       // An empty line, the title, 40 packages, the question, and the line the cursor is left on.
       for (const rows of [undefined, 44]) {
         expect(shown(many, { rows }).join('\n')).not.toContain('in all')
       }
       expect(shown(many, { rows: 43 }).join('\n')).toContain('in all')
+    })
+  })
+
+  it('colours a major upgrade red and any other yellow, however it was picked', () => {
+    const level = chalk.level
+    chalk.level = 1
+    try {
+      const output = renderConfirmation([
+        makeChoice({ currentVersionSpecifier: '~1.0.0', targetVersion: '~1.9.0' }),
+        makeChoice({
+          name: 'other-pkg',
+          currentVersionSpecifier: '~0.0.3',
+          targetVersion: '~0.0.9',
+          upgradeType: 'range',
+        }),
+      ])
+      expect(output).toContain(`→ ${chalk.yellow('~1.9.0')}`)
+      expect(output).toContain(`→ ${chalk.red('~0.0.9')}`)
+    } finally {
+      chalk.level = level
+    }
+  })
+
+  describe('a catalog name, which is whatever its author typed', () => {
+    const fromCatalog = (catalog: string, columns?: number) =>
+      renderConfirmation(
+        [
+          makeChoice({ catalog }),
+          makeChoice({
+            currentVersionSpecifier: '^1.5.0',
+            targetVersion: '1.9.0',
+            upgradeType: 'range',
+          }),
+        ],
+        { columns }
+      )
+
+    it('cannot send control characters to the terminal', () => {
+      const output = fromCatalog('evil\u001b[2J\u0007\r\nname')
+
+      expect(output).not.toContain('\u001b[2J')
+      expect(output).not.toContain('\u0007')
+      expect(output).not.toContain('\r')
+      expect(stripAnsi(output)).toContain('catalog:evil')
+    })
+
+    it('wraps by the columns wide characters and emoji take, and loses none of them', () => {
+      const catalog = '日本語のカタログ🚀👩‍👩‍👧‍👦'.repeat(4)
+      const output = stripAnsi(fromCatalog(catalog, 40))
+
+      for (const line of output.split('\n')) expect(getVisualLength(line)).toBeLessThanOrEqual(40)
+      expect(output.replace(/\s/g, '')).toContain(`catalog:${catalog})`)
     })
   })
 

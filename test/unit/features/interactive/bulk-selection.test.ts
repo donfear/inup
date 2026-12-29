@@ -100,6 +100,28 @@ describe('BulkSelection', () => {
     expect(late.selectedOption).toBe('latest')
   })
 
+  it('starts afresh after u: nothing from before holds a row back from a later press', () => {
+    const bulk = new BulkSelection()
+    const one = row()
+    bulk.remember('range', everything, [one])
+    bulk.forget()
+    // The next press has nothing for it yet, as with "vulnerable only" before the audit.
+    bulk.remember('range', everything, [])
+    bulk.apply([one])
+    expect(one.selectedOption).toBe('range')
+  })
+
+  it('names the key that waits for the audit, whatever was pressed since', () => {
+    const bulk = new BulkSelection()
+    expect(bulk.awaitingAudit).toBeNull()
+    bulk.remember('range', everything, [], true)
+    bulk.remember('latest', everything, [])
+    expect(bulk.active).toBe('l')
+    expect(bulk.awaitingAudit).toBe('m')
+    bulk.forget()
+    expect(bulk.awaitingAudit).toBeNull()
+  })
+
   it('names the key that was pressed last', () => {
     const bulk = new BulkSelection()
     expect(bulk.active).toBeNull()

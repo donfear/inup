@@ -232,12 +232,21 @@ export async function runInteractiveSession(
       stateManager.shiftRows(index - stateManager.getUIState().currentRow, filteredStates.length)
     }
 
+    /**
+     * The remembered `m` or `l` that can still pick a row. Once every package is there, rows only
+     * turn up where "vulnerable only" waits for the audit.
+     */
+    const liveBulkKey = (): 'm' | 'l' | null => {
+      if (loadingProgress?.isLoading) return selection.bulkSelection.active
+      const { isRunning } = vulnerabilityAuditController.getProgress()
+      return isRunning ? selection.bulkSelection.awaitingAudit : null
+    }
+
     // `m` and `l` pressed while packages load count for the rows that came since, too: before
     // anything shows or counts the selection.
     const selectArrivals = () => {
       selection.bulkSelection.apply(states)
-      const { isRunning: auditing } = vulnerabilityAuditController.getProgress()
-      if (!loadingProgress?.isLoading && !auditing) selection.bulkSelection.forget()
+      if (!liveBulkKey()) selection.bulkSelection.forget()
     }
 
     // A scan that finished without one upgradable row leaves nothing to pick, so the session
@@ -377,7 +386,7 @@ export async function runInteractiveSession(
             cooldownHeldListed: countListedHolds(),
             columnWidths: columnLayout.get(selection.arrivals, terminalWidth),
             selectedCount: states.filter((state) => state.selectedOption !== 'none').length,
-            bulkKey: selection.bulkSelection.active,
+            bulkKey: liveBulkKey(),
           },
           uiState.notice
         )

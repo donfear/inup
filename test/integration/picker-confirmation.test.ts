@@ -159,10 +159,12 @@ describe('the confirmation', () => {
     slow = ['zod']
     write('package-lock.json', '{}\n')
     const dependencies = { lodash: '^4.17.0', react: '^18.0.0', zod: '^3.0.0' }
-    write('package.json', { name: 'root', dependencies })
+    // Two rows for one package: what is missing is counted in packages, not in rows.
+    const peerDependencies = { lodash: '^4.17.0' }
+    write('package.json', { name: 'root', dependencies, peerDependencies })
 
     const run = new UpgradeRunner({ cwd: root, audit: false }).run()
-    await loaded(2)
+    await loaded(3)
     await stdin.sendKeys('m\r')
     await until('Ready to upgrade 2 package(s)')
     expect(asked()).toEqual([
@@ -177,7 +179,7 @@ describe('the confirmation', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     stdout.clear()
     await stdin.sendKeys('n')
-    await loaded(3)
+    await loaded(4)
     await stdin.sendKeys('\r')
     await until('Ready to upgrade 3 package(s)')
     expect(asked()).toEqual([
@@ -193,5 +195,25 @@ describe('the confirmation', () => {
       react: '^18.3.1',
       zod: '^3.9.0',
     })
+  }, 30_000)
+
+  it('goes on filling the list after N, without waiting for a key', async () => {
+    slow = ['zod']
+    write('package-lock.json', '{}\n')
+    write('package.json', { name: 'root', dependencies: { lodash: '^4.17.0', zod: '^3.0.0' } })
+
+    const run = new UpgradeRunner({ cwd: root, audit: false }).run()
+    await loaded(1)
+    await stdin.sendKeys(' \r')
+    await until('Ready to upgrade 1 package(s)')
+    stdout.clear()
+    await stdin.sendKeys('n')
+    await loaded(1)
+
+    // Without an audit, nothing but the lookups themselves can draw the list again.
+    answer.zod()
+    await loaded(2)
+    await stdin.sendKeys('q')
+    await run
   }, 30_000)
 })

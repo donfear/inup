@@ -81,7 +81,8 @@ export function dispatchAction(action: InputAction, ctx: DispatchContext): boole
     stateManager.bulkSelect(filteredStates, target)
     // For the rows still to come as well. The session forgets it once there are none.
     const filter = stateManager.currentFilter(vulnerabilityDisplayOptions)
-    bulkSelection.remember(target, filter, filteredStates)
+    const awaitsAudit = stateManager.isVulnerableFilterActive()
+    bulkSelection.remember(target, filter, filteredStates, awaitsAudit)
   }
   /** Before a change by hand to the row under the cursor, which no remembered `m` or `l` undoes. */
   const leaveToTheUser = () => {

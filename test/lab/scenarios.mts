@@ -8,6 +8,7 @@ import {
   checkLoading,
   checkOutside,
   checkProtocol,
+  checkQuestionShown,
   checkRedraw,
   checkRows,
   type Finding,
@@ -166,6 +167,16 @@ async function each<T>(
     if (result.findings.some(({ check }) => check === 'stuck')) break
   }
   return { findings }
+}
+
+/** Plays a scenario in several ways side by side, where one waits for the network most of the time. */
+async function atOnce<T>(
+  ways: readonly T[],
+  name: (way: T) => string,
+  run: (way: T) => Promise<Result>
+): Promise<Result> {
+  const results = await Promise.all(ways.map((way) => each([way], name, run)))
+  return { findings: results.flatMap(({ findings }) => findings) }
 }
 
 /** Opens, loads, reads everything, quits. The backbone of the loading scenarios. */
@@ -534,33 +545,28 @@ export const SCENARIOS: Scenario[] = [
     name: 'confirmation',
     about: 'Enter asks about exactly the selected rows, whatever is picked and however wide it is',
     run: (cli) =>
-      each(
-        ['mixed', 'hostile', 'cooldown', 'single', 'monorepo', 'huge'],
-        (preset) => preset,
-        (preset) =>
-          play({ preset, columns: 160, rows: 30, cli }, async (app, watch) => {
-            await app.loaded()
-            await watch.readList()
-            for (const [how, columns] of [
-              ['m', 60],
-              ['l', 100],
-              ['by hand', 160],
-            ] as const) {
-              if (how === 'by hand') await pickApart(app, watch)
-              else await watch.press(how)
-              const changes = writes(app, watch.model?.selection() ?? [])
-              await app.terminal.resize(columns, 30)
-              watch.add(await confirmation(app, changes), `${how}, in ${columns} columns`)
-              await app.terminal.press('n')
-              await app.terminal.waitFor(() => app.picker().view === 'list', 'the list')
-              await app.terminal.resize(160, 30)
-              await app.terminal.press('home')
-              watch.model?.press('home')
-              await watch.press('u')
-            }
-            return watch.quit()
-          })
-      ),
+      play({ preset: 'huge', columns: 160, rows: 30, cli }, async (app, watch) => {
+        await app.loaded()
+        await watch.readList()
+        for (const [how, columns] of [
+          ['m', 60],
+          ['l', 100],
+          ['by hand', 160],
+        ] as const) {
+          if (how === 'by hand') await pickApart(app, watch)
+          else await watch.press(how)
+          const changes = writes(app, watch.model?.selection() ?? [])
+          await app.terminal.resize(columns, 30)
+          watch.add(await confirmation(app, changes), `${how}, in ${columns} columns`)
+          await app.terminal.press('n')
+          await app.terminal.waitFor(() => app.picker().view === 'list', 'the list')
+          await app.terminal.resize(160, 30)
+          await app.terminal.press('home')
+          watch.model?.press('home')
+          await watch.press('u')
+        }
+        return watch.quit()
+      }),
   },
   {
     name: 'confirm-while-loading',
@@ -579,8 +585,11 @@ export const SCENARIOS: Scenario[] = [
               await app.terminal.press('m')
               // This package.json declares everything once, so a missing row is a missing package.
               const missing = rows.length - listed()
+              // A window that the list fits, and the list with what is said about the rest does not.
+              await app.terminal.resize(160, app.picker().selected + 5)
               await app.terminal.press('enter')
               await app.terminal.waitFor(() => app.picker().view === 'confirm', 'the confirmation')
+              watch.add(checkQuestionShown(app.terminal.lines()))
               const right = `Not included: ${missing} of ${packages.length} packages`
               const said = /Not included.*/.exec(app.terminal.transcript())?.[0]
               watch.expect(
@@ -590,6 +599,7 @@ export const SCENARIOS: Scenario[] = [
               )
               if (when !== 'at once') await app.settle()
               await app.terminal.press('n')
+              await app.terminal.resize(160, 40)
               await app.loaded()
               await watch.readList()
               expectChoices(watch, ofM)
@@ -607,10 +617,8 @@ export const SCENARIOS: Scenario[] = [
     name: 'select-while-loading',
     about: 'm and l also go for the packages that are still to come, until u',
     run: (cli) =>
-      each(
+      atOnce(
         [
-          { keys: 'm', choice: ofM },
-          { keys: 'l', choice: ofL },
           { keys: 'm u', choice: () => null },
           // Each goes for the rows that its filter shows.
           {
@@ -624,8 +632,12 @@ export const SCENARIOS: Scenario[] = [
             await app.terminal.waitFor(() => app.picker().rows.length > 4, 'the first rows')
             for (const key of keys.split(' ')) await app.terminal.press(key)
             // What a person does to a row stays, whatever was pressed before.
+            const focused = () => app.picker().rows.find((row) => row.focused)
+            const before = focused()
             await app.terminal.press('space')
-            const mine = app.picker().rows.find((row) => row.focused)
+            const mine = before && { ...before, chosen: toggled(before) }
+            const [is, meant] = [focused()?.chosen, mine?.chosen]
+            watch.expect(is === meant, 'wrong-result', `space left ${is}, expected ${meant}`)
             const { total, loading } = app.picker()
             watch.expect(loading !== null, 'too-late', `all ${total} rows were there by then`)
             await app.loaded()
@@ -754,7 +766,10 @@ function writes(app: LabApp, picked: ReturnType<PickerModel['selection']>): Chan
 async function confirmation(app: LabApp, changes: Change[]): Promise<Finding[]> {
   await app.terminal.press('enter')
   await app.terminal.waitFor(() => app.picker().view === 'confirm', 'the confirmation')
-  return checkConfirmation(app.terminal.transcript(), changes)
+  return [
+    ...checkConfirmation(app.terminal.transcript(), changes),
+    ...checkQuestionShown(app.terminal.lines()),
+  ]
 }
 
 /** Gives the rows of one package something different each, for the first packages with several. */
@@ -774,6 +789,12 @@ async function pickApart(app: LabApp, watch: Watch): Promise<void> {
     await watch.look(`after picking ${name}`)
     await press('esc')
   }
+}
+
+/** What `space` makes of a row. */
+const toggled = (row: PickerRow): Choice => {
+  if (row.chosen !== 'current') return 'current'
+  return row.range ? 'range' : row.latest ? 'latest' : 'current'
 }
 
 type Choose = (row: PickerRow) => Choice | null

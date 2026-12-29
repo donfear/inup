@@ -300,6 +300,14 @@ export function checkConfirmation(text: string, changes: Change[]): Finding[] {
   ].map((detail) => ({ check: 'wrong-confirmation', detail }))
 }
 
+/** However low the window: the question begins on the screen, or says how long the list is. */
+export function checkQuestionShown(screen: string[]): Finding[] {
+  const text = screen.join(' ').replace(/\s+/g, ' ')
+  if (/Ready to upgrade|package\(s\) in all/.test(text)) return []
+  const detail = 'the top of the question has scrolled away, and nothing says so'
+  return [{ check: 'wrong-confirmation', detail }]
+}
+
 /** What inup says about an upgrade: the confirmation, when there was one, and the last line. */
 export function checkAnnounced(text: string, changes: Change[], confirmed: boolean): Finding[] {
   const findings = confirmed ? checkConfirmation(text, changes) : []
