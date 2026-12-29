@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs'
 import { dirname, join, posix, relative, sep } from 'node:path'
 import { findUp } from './fs/find-up'
-import { readOptionalFile, type UnreadableFileError } from './fs/io'
-import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
+import { needTable, readOptionalFile, type UnreadableFileError } from './fs/io'
+import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 import type { PackageManager } from './types'
 
 /*
@@ -14,6 +14,10 @@ import type { PackageManager } from './types'
 
 export interface PnpmWorkspace {
   root: string
+  /** Its pnpm-workspace.yaml. */
+  file: string
+  /** What is in there. */
+  settings: Record<string, unknown>
   /** Whether the workspace lists the project as one of its members. */
   lists: boolean
   /** Why nobody can tell. */
@@ -26,10 +30,11 @@ export function findPnpmWorkspace(dir: string): PnpmWorkspace | null {
     const file = join(root, PNPM_WORKSPACE_FILE)
     if (!existsSync(file)) return undefined
     try {
-      const yaml = readOptionalFile<{ packages?: unknown }>(file, 'YAML', loadYaml().parse)
-      return { root, lists: lists(yaml?.packages, root, dir, 'pnpm') }
+      const data = readOptionalFile(file, 'YAML', (text) => parseYaml(text, { merge: true }))
+      const settings = needTable(data, file, 'it')
+      return { root, file, settings, lists: lists(settings.packages, root, dir, 'pnpm') }
     } catch (error) {
-      return { root, lists: false, unreadable: error as UnreadableFileError }
+      return { root, file, settings: {}, lists: false, unreadable: error as UnreadableFileError }
     }
   })
   return found ?? null

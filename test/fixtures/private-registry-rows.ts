@@ -8,11 +8,12 @@ import type { RecordedRequest } from '../helpers/registry-recorder'
  *
  * The project declares `@acme/secret` and `tools`; each row names all registries that hear of either
  * one, from a lookup or from the security audit. What the rows about package managers expect is what
- * npm 10 and 12, pnpm 9 to 12, Bun 1.5 and Yarn 1 did with the same files. Where they send a name to
- * a registry without knowing that it is the right one, inup asks nobody and says why. One thing is
- * not from them: Yarn 2 and newer read no `.npmrc` at all. In a project that its workspace does not
- * list, `pnpm install` of version 9 and 10 does nothing, so there it is what `pnpm add` and
- * `pnpm update` did.
+ * npm 10 and 12, pnpm 9 to 12, Bun 1.1 to 1.5 and Yarn 1 to 4 did with the same files. Where they send
+ * a name to a registry without knowing that it is the right one, inup asks nobody and says why. Three
+ * things are not from them: Yarn 2 and newer read no `.npmrc` at all, pnpm 11 and newer no
+ * `npm_config_registry`, and Bun no global `npmrc`. inup goes by those where the package manager would
+ * ask the public registry. In a project that its workspace does not list, `pnpm install` of version 9
+ * and 10 does nothing, so there it is what `pnpm add` and `pnpm update` did.
  */
 
 const COMPANY = 'https://npm.company.example/'
@@ -24,7 +25,7 @@ const PUBLIC = 'https://registry.npmjs.org/'
 const WINDOWS = process.platform === 'win32'
 // Windows has no such permissions, and root may read everything.
 const CAN_LOCK = !WINDOWS && process.getuid?.() !== 0
-const NODE_PREFIX = WINDOWS ? 'node/bin' : 'node'
+export const NODE_PREFIX = WINDOWS ? 'node/bin' : 'node'
 
 export const BOTH = ['@acme/secret', 'tools']
 export const APP = { name: 'app', dependencies: { '@acme/secret': '^1.0.0', tools: '^1.0.0' } }
@@ -48,6 +49,10 @@ export interface Row {
   packageManager?: string
   /** Every registry that was asked something, with the names it was asked about. */
   asked: Record<string, string[]>
+  /** The package manager would ask the public registry instead, or nobody. */
+  unlikeTheTool?: boolean
+  /** The package manager asks nobody, either: it stops at the same file. */
+  toolStops?: boolean
   /** What inup says about the npm config, `<root>` standing for the folder of the test. */
   warns?: string[]
 }
@@ -94,6 +99,61 @@ const member = (
   asked,
   ...rest,
 })
+
+/** A project that says which version of its package manager it uses, or only which one. */
+const projectOf = (
+  name: string,
+  packageManager: string,
+  files: Row['files'],
+  asked: Row['asked'],
+  rest: Partial<Row> = {}
+): Row => ({
+  name,
+  files: {
+    'app/package.json': { ...APP, ...(packageManager.includes('@') && { packageManager }) },
+    ...files,
+  },
+  asked,
+  ...(!packageManager.includes('@') && { packageManager }),
+  ...rest,
+})
+
+const YARN_4 = 'yarn@4.19.0'
+const YARN_3 = 'yarn@3.8.7'
+const PNPM_12 = 'pnpm@12.31.0'
+const BUN = 'bun@1.5.0'
+
+/** A `.yarnrc.yml` or `pnpm-workspace.yaml`: JSON is YAML, too. */
+const yml = JSON.stringify
+/** The `npmScopes` of a `.yarnrc.yml` with a registry for @acme. */
+const yarnScope = (address: string) => ({ npmScopes: { acme: { npmRegistryServer: address } } })
+const bunfig = (address: string, scope?: string) =>
+  `[install]\nregistry = "${address}"\n${scope ? `[install.scopes]\nacme = "${scope}"\n` : ''}`
+const XDG = { XDG_CONFIG_HOME: '<root>/xdg' }
+/** A registry in a `.bunfig.toml` or `bunfig.toml`, and credentials for @acme without an address. */
+const BUN_SCOPE_TOKEN = `[install]\nregistry = "${COMPANY}"\nscopes.acme = { token = "made-up" }\n`
+
+/** A file with a setting of the wrong kind, at which the package manager stops, too. */
+const wrongKind = (
+  packageManager: string,
+  file: string,
+  content: string,
+  problem: string,
+  rest: Partial<Row> = {}
+): Row =>
+  projectOf(
+    `${packageManager}: ${problem}, in ${JSON.stringify(content)}`,
+    packageManager,
+    { [file]: content },
+    {},
+    {
+      toolStops: true,
+      warns: [
+        `could not read <root>/${file} (${problem}), so packages whose registry it may name are not looked up`,
+      ],
+      ...rest,
+    }
+  )
 
 export const ROWS: Record<string, Row[]> = {
   'one project': [
@@ -534,7 +594,8 @@ export const ROWS: Record<string, Row[]> = {
         'work/yarn.lock': '',
         'work/.npmrc': `registry=${ROOT}`,
       },
-      { [ROOT]: BOTH }
+      { [ROOT]: BOTH },
+      { unlikeTheTool: true }
     ),
     member(
       'pnpm, with neither a lockfile nor `packageManager`',
@@ -693,7 +754,7 @@ export const ROWS: Record<string, Row[]> = {
     member(
       'pnpm 11 and newer ignore it',
       {
-        'work/package.json': { packageManager: 'pnpm@11.0.0' },
+        'work/package.json': { packageManager: 'pnpm@11.29.1' },
         'work/pnpm-workspace.yaml': PNPM_WORKSPACE,
         'work/.npmrc': `registry=${ROOT}`,
         'work/packages/app/.npmrc': `registry=${MEMBER}`,
@@ -778,7 +839,7 @@ export const ROWS: Record<string, Row[]> = {
             'work/pnpm-workspace.yaml': PNPM_WORKSPACE,
             'work/pnpm-lock.yaml': '',
             'work/.npmrc': `registry=${OUTER}\n//outer.example/:_authToken=t`,
-            'work/examples/r/package.json': { ...APP, packageManager: 'pnpm@11.0.0' },
+            'work/examples/r/package.json': { ...APP, packageManager: 'pnpm@11.29.1' },
             'work/examples/r/.git/HEAD': '',
           },
           { [COMPANY]: BOTH }
@@ -855,16 +916,35 @@ export const ROWS: Record<string, Row[]> = {
       member(
         'pnpm does not look at "workspaces" in package.json',
         {
-          'work/package.json': { ...NPM_WORKSPACE, packageManager: 'pnpm@11.0.0' },
+          'work/package.json': { ...NPM_WORKSPACE, packageManager: 'pnpm@11.29.1' },
           'work/.npmrc': `registry=${OUTER}`,
           'work/packages/app/.npmrc': `@acme:registry=${MEMBER}`,
         },
         { [MEMBER]: ['@acme/secret'], [COMPANY]: ['tools'] }
       ),
+      ...['pnpm@11.27.0', 'pnpm@12.5.0'].map((packageManager) => ({
+        ...member(
+          `except in ${packageManager}, which ignores the one of the project, too`,
+          {
+            'work/package.json': { packageManager },
+            'work/pnpm-workspace.yaml': PNPM_WORKSPACE,
+            'work/.npmrc': `registry=${OUTER}`,
+            'work/examples/r/package.json': APP,
+            'work/examples/r/.npmrc': `@acme:registry=${MEMBER}`,
+          },
+          { [OUTER]: BOTH },
+          {
+            warns: [
+              '<root>/work/examples/r/.npmrc is ignored: in a workspace, only the .npmrc of the root counts',
+            ],
+          }
+        ),
+        dir: 'work/examples/r',
+      })),
       member(
         'pnpm, listed again after an exclusion',
         {
-          'work/package.json': { packageManager: 'pnpm@11.0.0' },
+          'work/package.json': { packageManager: 'pnpm@11.29.1' },
           'work/pnpm-workspace.yaml': JSON.stringify({
             packages: ['packages/*', '!packages/app', 'packages/app'],
           }),
@@ -896,7 +976,7 @@ export const ROWS: Record<string, Row[]> = {
       member(
         'a pnpm-workspace.yaml with settings only',
         {
-          'work/package.json': { packageManager: 'pnpm@11.0.0' },
+          'work/package.json': { packageManager: 'pnpm@11.29.1' },
           'work/pnpm-workspace.yaml': 'nodeLinker: hoisted\n',
           'work/.npmrc': `registry=${OUTER}`,
         },
@@ -1038,6 +1118,1063 @@ export const ROWS: Record<string, Row[]> = {
       '',
       { [COMPANY]: BOTH },
       { env: { NPM_CONFIG_REGISTRY: COMPANY } }
+    ),
+  ],
+
+  'Yarn 2 and newer: .yarnrc.yml': [
+    projectOf(
+      'a registry for the scope',
+      YARN_4,
+      { 'app/.yarnrc.yml': yml(yarnScope(COMPANY)) },
+      { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] }
+    ),
+    projectOf(
+      'a default registry',
+      YARN_4,
+      { 'app/.yarnrc.yml': yml({ npmRegistryServer: COMPANY }) },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'known by its lockfile only',
+      'yarn',
+      {
+        'app/yarn.lock': '__metadata:\n  version: 8\n',
+        'app/.yarnrc.yml': yml({ npmRegistryServer: COMPANY }),
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'the default of the project, the scope of the user',
+      YARN_4,
+      {
+        'app/.yarnrc.yml': yml({ npmRegistryServer: OUTER }),
+        'home/.yarnrc.yml': yml({ npmRegistryServer: MEMBER, ...yarnScope(COMPANY) }),
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] }
+    ),
+    projectOf(
+      'a folder above comes before the user',
+      YARN_4,
+      {
+        '.yarnrc.yml': yml({ npmRegistryServer: OUTER, ...yarnScope(COMPANY) }),
+        'home/.yarnrc.yml': yml({ npmRegistryServer: MEMBER, ...yarnScope(MEMBER) }),
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] }
+    ),
+    projectOf(
+      'it beats an .npmrc, also one that names the scope',
+      YARN_4,
+      {
+        'app/.yarnrc.yml': yml({ npmRegistryServer: COMPANY }),
+        'app/.npmrc': `registry=${OUTER}\n@acme:registry=${OUTER}`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'an .npmrc still counts for what no .yarnrc.yml names',
+      YARN_4,
+      { 'app/.yarnrc.yml': yml(yarnScope(COMPANY)), 'app/.npmrc': `registry=${OUTER}` },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
+      { unlikeTheTool: true }
+    ),
+    projectOf(
+      'a variable, and what stands in for one that is not set',
+      YARN_4,
+      {
+        'app/.yarnrc.yml': yml({
+          npmRegistryServer: '${INUP_TEST_URL}',
+          ...yarnScope(`\${INUP_TEST_UNSET:-${COMPANY}}`),
+        }),
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
+      { env: { INUP_TEST_URL: OUTER } }
+    ),
+    projectOf(
+      'YARN_NPM_REGISTRY_SERVER beats the files, but not the registry of a scope',
+      YARN_4,
+      { 'app/.yarnrc.yml': yml({ npmRegistryServer: OUTER, ...yarnScope(COMPANY) }) },
+      { [COMPANY]: ['@acme/secret'], [ROOT]: ['tools'] },
+      { env: { YARN_NPM_REGISTRY_SERVER: ROOT } }
+    ),
+    projectOf(
+      'another name for the file, which Yarn 4 does not use in the folder of the user',
+      YARN_4,
+      {
+        'app/.other.yml': yml(yarnScope(COMPANY)),
+        'app/.yarnrc.yml': yml(yarnScope(OUTER)),
+        'home/.other.yml': yml({ npmRegistryServer: OUTER }),
+        'home/.yarnrc.yml': yml({ npmRegistryServer: ROOT }),
+      },
+      { [COMPANY]: ['@acme/secret'], [ROOT]: ['tools'] },
+      { env: { YARN_RC_FILENAME: '.other.yml' } }
+    ),
+    projectOf(
+      'the same with Yarn 3, which uses it there, too',
+      YARN_3,
+      {
+        'app/.other.yml': yml(yarnScope(COMPANY)),
+        'home/.other.yml': yml({ npmRegistryServer: OUTER }),
+        'home/.yarnrc.yml': yml({ npmRegistryServer: ROOT }),
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
+      { env: { YARN_RC_FILENAME: '.other.yml' } }
+    ),
+    member(
+      'a member puts its own file first, then the one of the root',
+      {
+        'work/package.json': { ...NPM_WORKSPACE, packageManager: YARN_4 },
+        'work/.yarnrc.yml': yml({ npmRegistryServer: ROOT, ...yarnScope(ROOT) }),
+        'work/packages/app/.yarnrc.yml': yml({ npmRegistryServer: MEMBER }),
+      },
+      { [ROOT]: ['@acme/secret'], [MEMBER]: ['tools'] }
+    ),
+    projectOf(
+      'a scope in two files: Yarn 4 puts them together',
+      YARN_4,
+      {
+        'app/.yarnrc.yml': yml({ npmScopes: { acme: { npmAlwaysAuth: true } } }),
+        'home/.yarnrc.yml': yml(yarnScope(COMPANY)),
+      },
+      { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] }
+    ),
+    projectOf(
+      'the same with Yarn 3, which goes by the nearer file and so to the public registry',
+      YARN_3,
+      {
+        'app/.yarnrc.yml': yml({
+          npmRegistryServer: OUTER,
+          npmScopes: { acme: { npmAlwaysAuth: true } },
+        }),
+        'home/.yarnrc.yml': yml(yarnScope(COMPANY)),
+      },
+      { [OUTER]: ['tools'], [PUBLIC]: ['@acme/secret'] }
+    ),
+    projectOf(
+      'the same with a registry for the scope in an .npmrc',
+      YARN_3,
+      {
+        'app/.yarnrc.yml': yml({ npmScopes: { acme: { npmAlwaysAuth: true } } }),
+        'app/.npmrc': `@acme:registry=${COMPANY}`,
+      },
+      { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
+      { unlikeTheTool: true }
+    ),
+  ],
+
+  'Yarn 2 and newer: a setting that is there twice': [
+    ...[YARN_4, YARN_3].map((version) =>
+      projectOf(
+        `the last one counts, in ${version}`,
+        version,
+        {
+          'app/.yarnrc.yml': `npmRegistryServer: "${OUTER}"\nnpmRegistryServer: "${COMPANY}"\n`,
+        },
+        { [COMPANY]: BOTH }
+      )
+    ),
+  ],
+
+  'Yarn 2 and newer: nobody is asked': [
+    projectOf(
+      'a variable that is not set, although the user has a registry',
+      YARN_4,
+      {
+        'app/.yarnrc.yml': yml({ npmRegistryServer: '${INUP_TEST_UNSET}' }),
+        'home/.yarnrc.yml': yml({ npmRegistryServer: COMPANY }),
+        'home/.npmrc': `registry=${COMPANY}`,
+      },
+      {},
+      {
+        warns: [
+          `registry in <root>/app/.yarnrc.yml uses \${INUP_TEST_UNSET}, which is not set, ${NO_DEFAULT}`,
+        ],
+      }
+    ),
+    projectOf(
+      'no web address for the scope',
+      YARN_4,
+      { 'app/.yarnrc.yml': yml(yarnScope('npm.company.example')) },
+      { [PUBLIC]: ['tools'] },
+      { warns: [`@acme:registry in <root>/app/.yarnrc.yml is not a web address, ${NO_ACME}`] }
+    ),
+    projectOf(
+      'an empty variable for the registry',
+      YARN_4,
+      {},
+      {},
+      {
+        // Windows has no empty variables.
+        env: { YARN_NPM_REGISTRY_SERVER: WINDOWS ? 'x' : '' },
+        warns: [
+          `registry in the environment is ${WINDOWS ? 'not a web address' : 'empty'}, ${NO_DEFAULT}`,
+        ],
+      }
+    ),
+    projectOf(
+      'a file with a mistake',
+      YARN_4,
+      {
+        'app/.yarnrc.yml': 'npmRegistryServer: [\n',
+        'home/.yarnrc.yml': yml({ npmRegistryServer: COMPANY }),
+      },
+      {},
+      {
+        warns: [
+          'could not read <root>/app/.yarnrc.yml (it is not valid YAML), so packages whose registry it may name are not looked up',
+        ],
+      }
+    ),
+    ...(CAN_LOCK
+      ? [
+          projectOf(
+            'a file of the user that nobody may read',
+            YARN_4,
+            { 'home/.yarnrc.yml': '' },
+            {},
+            {
+              locked: ['home/.yarnrc.yml'],
+              warns: [
+                'could not read <root>/home/.yarnrc.yml (EACCES), so packages whose registry it may name are not looked up',
+              ],
+            }
+          ),
+        ]
+      : []),
+    projectOf(
+      'a Yarn of unknown version',
+      'yarn',
+      { 'app/.yarnrc.yml': yml(yarnScope(COMPANY)), 'app/.npmrc': `registry=${OUTER}` },
+      { [OUTER]: ['tools'] },
+      {
+        warns: [
+          `which of <root>/app/.yarnrc.yml and <root>/app/.npmrc names the registry depends on the version of yarn, ${NO_ACME}. ${VERSION}`,
+        ],
+      }
+    ),
+  ],
+
+  'Yarn 2 and newer: files that say nothing about a registry': [
+    projectOf(
+      'a file with a mistake',
+      YARN_4,
+      { 'app/.yarnrc.yml': 'nodeLinker: [\n' },
+      { [PUBLIC]: BOTH },
+      { unlikeTheTool: true }
+    ),
+    projectOf(
+      'npmScopes with nothing in it',
+      YARN_4,
+      { 'app/.yarnrc.yml': `npmRegistryServer: "${COMPANY}"\nnpmScopes:\nnpmRegistries:\n` },
+      { [COMPANY]: BOTH }
+    ),
+  ],
+
+  'Yarn 1: .yarnrc': [
+    projectOf(
+      'a registry for the scope, and a default one',
+      'yarn@1.22.22',
+      {
+        'app/.yarnrc': `# yarn\r\nregistry "${OUTER}" # default\r\n"@acme:registry" "${COMPANY}"\r\n`,
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] }
+    ),
+    projectOf(
+      'an .npmrc comes first, also the one of the user',
+      'yarn@1.22.22',
+      {
+        'app/.yarnrc': `registry "${OUTER}"\n"@acme:registry" "${COMPANY}"\n`,
+        'home/.npmrc': `registry=${ROOT}`,
+      },
+      { [COMPANY]: ['@acme/secret'], [ROOT]: ['tools'] }
+    ),
+    projectOf(
+      'the user comes before the folders above',
+      'yarn@1.22.22',
+      {
+        'home/.yarnrc': `registry "${COMPANY}"\n`,
+        '.yarnrc': `registry "${OUTER}"\n"@acme:registry" "${ROOT}"\n`,
+      },
+      { [ROOT]: ['@acme/secret'], [COMPANY]: ['tools'] }
+    ),
+    projectOf(
+      'the file of the machine',
+      'yarn@1.22.22',
+      { [`${NODE_PREFIX}/etc/yarnrc`]: `registry "${COMPANY}"\n` },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'YARN_REGISTRY beats the files, but not the registry of a scope',
+      'yarn@1.22.22',
+      {
+        'app/.npmrc': `registry=${OUTER}`,
+        'app/.yarnrc': `"@acme:registry" "${COMPANY}"\n`,
+      },
+      { [COMPANY]: ['@acme/secret'], [ROOT]: ['tools'] },
+      { env: { YARN_REGISTRY: ROOT } }
+    ),
+    projectOf(
+      '--registry in a .yarnrc beats an .npmrc',
+      'yarn@1.22.22',
+      { 'app/.npmrc': `registry=${PUBLIC}`, 'home/.yarnrc': `--registry "${COMPANY}"\n` },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      '--registry of the user beats the one of the project',
+      'yarn@1.22.22',
+      {
+        'app/.yarnrc': `--registry "${PUBLIC}"\n`,
+        'home/.yarnrc': `--registry "${COMPANY}"\n`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      '--registry in a folder above beats the one of the machine, but not the one of the project',
+      'yarn@1.22.22',
+      {
+        'work/.yarnrc': `--registry "${COMPANY}"\n`,
+        'work/app/package.json': { ...APP, packageManager: 'yarn@1.22.22' },
+        '.yarnrc': `--registry "${OUTER}"\n`,
+        [`${NODE_PREFIX}/etc/yarnrc`]: `--registry "${PUBLIC}"\n`,
+      },
+      { [COMPANY]: BOTH },
+      { dir: 'work/app' }
+    ),
+    projectOf(
+      'npm_config_registry beats YARN_REGISTRY',
+      'yarn@1.22.22',
+      {},
+      { [COMPANY]: BOTH },
+      { env: { npm_config_registry: COMPANY, YARN_REGISTRY: PUBLIC } }
+    ),
+    projectOf(
+      'a registry without quotes, which Yarn cannot read',
+      'yarn@1.22.22',
+      { 'app/.yarnrc': `env:\n  registry "${OUTER}"\n  registry ${OUTER}\nregistry ${COMPANY}\n` },
+      { [COMPANY]: BOTH },
+      { unlikeTheTool: true }
+    ),
+    projectOf(
+      'a variable, which Yarn does not fill in: nobody is asked',
+      'yarn@1.22.22',
+      { 'app/.yarnrc': 'registry "https://${INUP_TEST_URL}/"\n' },
+      {},
+      {
+        env: { INUP_TEST_URL: 'npm.company.example' },
+        warns: [
+          `registry in <root>/app/.yarnrc has a variable in it, which is not filled in there, ${NO_DEFAULT}`,
+        ],
+      }
+    ),
+    ...[`"${COMPANY}`, `"${COMPANY}\\x"`].map((value) =>
+      projectOf(
+        `${JSON.stringify(value)}, which is no text in quotes: nobody is asked`,
+        'yarn@1.22.22',
+        { 'app/.yarnrc': `registry ${value}\n` },
+        {},
+        {
+          warns: [
+            'could not read <root>/app/.yarnrc (it is not valid Yarn config), so packages whose registry it may name are not looked up',
+          ],
+        }
+      )
+    ),
+  ],
+
+  'pnpm-workspace.yaml': [
+    ...['pnpm@10.34.10', 'pnpm@11.29.1', PNPM_12, 'pnpm'].map((version) =>
+      projectOf(
+        `registries, in ${version.includes('@') ? version : 'a pnpm of unknown version'}`,
+        version,
+        {
+          'app/pnpm-workspace.yaml': yml({ registries: { default: OUTER, '@acme': COMPANY } }),
+          'app/.npmrc': `registry=${ROOT}\n@acme:registry=${ROOT}`,
+        },
+        { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
+        { env: { npm_config_registry: MEMBER } }
+      )
+    ),
+    projectOf(
+      'only a scope in it, and the default in an .npmrc',
+      'pnpm',
+      {
+        'app/pnpm-workspace.yaml': yml({ registries: { '@acme': COMPANY } }),
+        'app/.npmrc': `registry=${ROOT}`,
+      },
+      { [COMPANY]: ['@acme/secret'], [ROOT]: ['tools'] }
+    ),
+    projectOf(
+      'registries by their address',
+      PNPM_12,
+      {
+        'app/pnpm-workspace.yaml': yml({
+          registries: { [OUTER]: { scopes: ['@'] }, [COMPANY]: { scopes: ['@acme'] }, [ROOT]: {} },
+        }),
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] }
+    ),
+    ...['pnpm@10.34.10', 'pnpm@11.29.1', PNPM_12].map((version) =>
+      projectOf(
+        `registries merged from another place in the file, in ${version}`,
+        version,
+        {
+          'app/pnpm-workspace.yaml': `catalogs:\n  a: &a { default: "${COMPANY}" }\nregistries:\n  <<: *a\n`,
+        },
+        { [COMPANY]: BOTH }
+      )
+    ),
+    projectOf(
+      'registries with nothing in it',
+      PNPM_12,
+      { 'app/pnpm-workspace.yaml': 'registries:\n', 'app/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'registry, which beats the default one in registries',
+      PNPM_12,
+      {
+        'app/pnpm-workspace.yaml': yml({ registry: COMPANY, registries: { default: OUTER } }),
+        'app/.npmrc': `registry=${ROOT}`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'registry, which pnpm 10 ignores',
+      'pnpm@10.34.10',
+      {
+        'app/pnpm-workspace.yaml': yml({ registry: OUTER }),
+        'app/.npmrc': `registry=${COMPANY}`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'registry, in a pnpm of unknown version: nobody is asked',
+      'pnpm',
+      { 'app/pnpm-workspace.yaml': yml({ registry: COMPANY }) },
+      {},
+      {
+        warns: [
+          `whether <root>/app/pnpm-workspace.yaml names the registry depends on the version of pnpm, ${NO_DEFAULT}. ${VERSION}`,
+        ],
+      }
+    ),
+    projectOf(
+      'a default registry: pnpm 12 still goes by the .npmrc for a scope',
+      PNPM_12,
+      {
+        'app/pnpm-workspace.yaml': yml({ registries: { default: OUTER } }),
+        'home/.npmrc': `@acme:registry=${COMPANY}`,
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] }
+    ),
+    projectOf(
+      'a default registry: pnpm 10 forgets the scope in the .npmrc',
+      'pnpm@10.34.10',
+      {
+        'app/pnpm-workspace.yaml': yml({ registries: { default: OUTER } }),
+        'home/.npmrc': `@acme:registry=${COMPANY}`,
+      },
+      { [OUTER]: BOTH }
+    ),
+    member(
+      'a member',
+      {
+        'work/package.json': { packageManager: PNPM_12 },
+        'work/pnpm-workspace.yaml': yml({
+          packages: ['packages/*'],
+          registries: { '@acme': ROOT },
+        }),
+        'work/packages/app/.npmrc': '',
+      },
+      { [ROOT]: ['@acme/secret'], [COMPANY]: ['tools'] }
+    ),
+    ...['pnpm@10.34.10', 'pnpm@11.27.0', 'pnpm@11.28.0', 'pnpm@12.5.0', 'pnpm@12.6.0'].map(
+      (packageManager) => {
+        // The last versions that take every project below the file for a member.
+        const isOuter = /@(10|11\.27|12\.5)\./.test(packageManager)
+        return {
+          ...member(
+            `a project that the workspace does not list, with ${packageManager}`,
+            {
+              'work/package.json': { packageManager },
+              'work/pnpm-workspace.yaml': yml({
+                packages: ['packages/*'],
+                registries: { '@acme': ROOT },
+              }),
+              'work/examples/r/package.json': APP,
+            },
+            isOuter ? { [ROOT]: ['@acme/secret'], [COMPANY]: ['tools'] } : { [COMPANY]: BOTH }
+          ),
+          dir: 'work/examples/r',
+          // pnpm 10 stops there: `registries` names no default one.
+          unlikeTheTool: packageManager.startsWith('pnpm@10'),
+        }
+      }
+    ),
+    projectOf(
+      'a variable, which pnpm does not fill in there: nobody is asked',
+      PNPM_12,
+      {
+        'app/pnpm-workspace.yaml': yml({ registries: { '@acme': '${INUP_TEST_URL}' } }),
+        'app/.npmrc': `registry=${COMPANY}`,
+      },
+      { [COMPANY]: ['tools'] },
+      {
+        env: { INUP_TEST_URL: COMPANY },
+        warns: [
+          `@acme:registry in <root>/app/pnpm-workspace.yaml has a variable in it, which is not filled in there, ${NO_ACME}`,
+        ],
+      }
+    ),
+    projectOf(
+      'nothing for the scope: nobody is asked',
+      PNPM_12,
+      {
+        'app/pnpm-workspace.yaml': 'registries:\n  "@acme":\n',
+        'app/.npmrc': `registry=${COMPANY}`,
+      },
+      { [COMPANY]: ['tools'] },
+      { warns: [`@acme:registry in <root>/app/pnpm-workspace.yaml is empty, ${NO_ACME}`] }
+    ),
+  ],
+
+  'npm_config_registry with pnpm': [
+    projectOf(
+      'it does not beat an .npmrc in pnpm 12',
+      PNPM_12,
+      { 'app/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { env: { npm_config_registry: PUBLIC } }
+    ),
+    projectOf(
+      'it does in pnpm 10',
+      'pnpm@10.34.10',
+      { 'app/.npmrc': `registry=${OUTER}` },
+      { [COMPANY]: BOTH },
+      { env: { npm_config_registry: COMPANY } }
+    ),
+    projectOf(
+      'in a pnpm of unknown version, nobody is asked',
+      'pnpm',
+      { 'app/.npmrc': `registry=${COMPANY}` },
+      {},
+      {
+        env: { npm_config_registry: PUBLIC },
+        warns: [
+          `which of <root>/app/.npmrc and the environment names the registry depends on the version of pnpm, ${NO_DEFAULT}. ${VERSION}`,
+        ],
+      }
+    ),
+    ...['pnpm', PNPM_12].map((version) =>
+      projectOf(
+        `it counts where no file names a registry, in ${version}`,
+        version,
+        {},
+        { [COMPANY]: BOTH },
+        { env: { npm_config_registry: COMPANY }, unlikeTheTool: true }
+      )
+    ),
+  ],
+
+  'Bun: bunfig.toml': [
+    ...['bun@1.3.14', BUN, 'bun'].map((version) =>
+      projectOf(
+        `a registry for the scope, and a default one, in ${version}`,
+        version,
+        { 'app/bunfig.toml': bunfig(OUTER, COMPANY) },
+        { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] }
+      )
+    ),
+    projectOf(
+      'as tables',
+      BUN,
+      {
+        'app/bunfig.toml': `[install.registry]\nurl = '${OUTER}' # default\n[install.scopes]\n"@acme" = {\n  url = "${COMPANY}",\n  token = "t"\n}\n`,
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] }
+    ),
+    projectOf(
+      'the default of the project, the scope of the user',
+      BUN,
+      { 'app/bunfig.toml': bunfig(OUTER), 'home/.bunfig.toml': bunfig(ROOT, COMPANY) },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] }
+    ),
+    projectOf(
+      'the file of the user in XDG_CONFIG_HOME, which replaces the one in their folder',
+      BUN,
+      { 'xdg/.bunfig.toml': bunfig(COMPANY), 'home/.bunfig.toml': bunfig(OUTER, OUTER) },
+      { [COMPANY]: BOTH },
+      { env: XDG }
+    ),
+    ...['bun@1.3.14', 'bun@1.4.0', BUN].map((version) =>
+      projectOf(
+        `an .npmrc in XDG_CONFIG_HOME, which replaces the one in their folder, too, in ${version}`,
+        version,
+        { 'xdg/.npmrc': `registry=${COMPANY}`, 'home/.npmrc': `@acme:registry=${PUBLIC}` },
+        { [COMPANY]: BOTH },
+        { env: XDG }
+      )
+    ),
+    projectOf(
+      'without one there, Bun before 1.4 passes over the .npmrc in the folder of the user',
+      'bun@1.3.14',
+      { 'app/bunfig.toml': bunfig(COMPANY), 'home/.npmrc': `registry=${PUBLIC}` },
+      { [COMPANY]: BOTH },
+      { env: XDG }
+    ),
+    ...['bun@1.4.0', BUN].map((version) =>
+      projectOf(
+        `newer versions read it, in ${version}`,
+        version,
+        { 'app/bunfig.toml': bunfig(OUTER), 'home/.npmrc': `@acme:registry=${COMPANY}` },
+        { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
+        { env: XDG }
+      )
+    ),
+    projectOf(
+      'XDG_CONFIG_HOME that is no full path counts as not set',
+      BUN,
+      {
+        'home/.bunfig.toml': bunfig(COMPANY),
+        'home/.npmrc': `@acme:registry=${OUTER}`,
+        'app/xdg/.bunfig.toml': bunfig(MEMBER, MEMBER),
+      },
+      { [OUTER]: ['@acme/secret'], [COMPANY]: ['tools'] },
+      { env: { XDG_CONFIG_HOME: 'xdg' } }
+    ),
+    projectOf(
+      'but Bun before 1.4.4 reads no .bunfig.toml then',
+      'bun@1.4.0',
+      {
+        'home/.bunfig.toml': bunfig(PUBLIC, PUBLIC),
+        'home/.npmrc': `registry=${COMPANY}`,
+        'app/xdg/.bunfig.toml': bunfig(MEMBER, MEMBER),
+      },
+      { [COMPANY]: BOTH },
+      { env: { XDG_CONFIG_HOME: 'xdg' } }
+    ),
+    projectOf(
+      'and Bun before 1.4 no .npmrc in the folder of the user, either',
+      'bun@1.3.14',
+      { 'app/bunfig.toml': bunfig(COMPANY), 'home/.npmrc': `registry=${PUBLIC}` },
+      { [COMPANY]: BOTH },
+      { env: { XDG_CONFIG_HOME: 'xdg' } }
+    ),
+    projectOf(
+      'npm_config_userconfig names the .npmrc of the user',
+      BUN,
+      { 'start/rc': `registry=${COMPANY}`, 'home/.npmrc': `@acme:registry=${PUBLIC}` },
+      { [COMPANY]: BOTH },
+      { env: { npm_config_userconfig: '<root>/start/rc' } }
+    ),
+    projectOf(
+      'but not for Bun before 1.4.4',
+      'bun@1.4.0',
+      { 'start/rc': `@acme:registry=${PUBLIC}`, 'home/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { env: { npm_config_userconfig: '<root>/start/rc' } }
+    ),
+    projectOf(
+      'the global npmrc, which Bun does not read, does not beat a bunfig.toml',
+      'bun@1.3.14',
+      {
+        'app/bunfig.toml': bunfig(COMPANY),
+        [`${NODE_PREFIX}/etc/npmrc`]: `registry=${PUBLIC}\n@acme:registry=${PUBLIC}`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'it counts where nothing else names a registry',
+      BUN,
+      { [`${NODE_PREFIX}/etc/npmrc`]: `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { unlikeTheTool: true }
+    ),
+    projectOf(
+      'so does the .npmrc in the folder of the user that npm_config_userconfig replaces',
+      BUN,
+      { 'start/rc': '', 'home/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { env: { npm_config_userconfig: '<root>/start/rc' }, unlikeTheTool: true }
+    ),
+    projectOf(
+      'Bun 1.4 and newer put it before an .npmrc',
+      'bun@1.4.0',
+      {
+        'home/.bunfig.toml': bunfig(COMPANY),
+        'app/.npmrc': `registry=${OUTER}`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'older versions put it after an .npmrc',
+      'bun@1.3.14',
+      { 'app/bunfig.toml': bunfig(OUTER), 'home/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'a Bun of unknown version, where the files disagree: nobody is asked',
+      'bun',
+      { 'app/bunfig.toml': bunfig(OUTER), 'app/.npmrc': `registry=${COMPANY}` },
+      {},
+      {
+        warns: [
+          `which of <root>/app/bunfig.toml and <root>/app/.npmrc names the registry depends on the version of bun, ${NO_DEFAULT}. ${VERSION}`,
+        ],
+      }
+    ),
+    projectOf(
+      'BUN_CONFIG_REGISTRY beats npm_config_registry and the files, but not the registry of a scope',
+      BUN,
+      { 'app/bunfig.toml': bunfig(OUTER, COMPANY) },
+      { [COMPANY]: ['@acme/secret'], [ROOT]: ['tools'] },
+      { env: { BUN_CONFIG_REGISTRY: ROOT, npm_config_registry: OUTER } }
+    ),
+    ...['bun@1.3.14', BUN].flatMap((version) =>
+      ['BUN_CONFIG_REGISTRY', 'npm_config_registry'].map((variable) =>
+        projectOf(
+          `a scope with only a token uses the default registry of the files, not ${variable}, in ${version}`,
+          version,
+          { 'app/bunfig.toml': BUN_SCOPE_TOKEN },
+          { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
+          { env: { [variable]: PUBLIC } }
+        )
+      )
+    ),
+    ...['token = "$NOT_SET"', 'username = "made-up"', 'password = "made-up"'].map((login) =>
+      projectOf(
+        `the same with ${login}`,
+        BUN,
+        { 'app/bunfig.toml': bunfig(COMPANY).concat(`scopes.acme = { ${login} }\n`) },
+        { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
+        { env: { BUN_CONFIG_REGISTRY: PUBLIC } }
+      )
+    ),
+    ...['""', '{}', '{ url = "", token = "" }'].map((entry) =>
+      projectOf(
+        `a scope with nothing uses the one of BUN_CONFIG_REGISTRY, too: ${entry}`,
+        BUN,
+        { 'app/bunfig.toml': bunfig(PUBLIC).concat(`[install.scopes]\nacme = ${entry}\n`) },
+        { [COMPANY]: BOTH },
+        { env: { BUN_CONFIG_REGISTRY: COMPANY } }
+      )
+    ),
+    projectOf(
+      'but not before 1.4.4',
+      'bun@1.4.3',
+      { 'app/bunfig.toml': bunfig(COMPANY).concat('[install.scopes]\nacme = {}\n') },
+      { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
+      { env: { BUN_CONFIG_REGISTRY: PUBLIC } }
+    ),
+    projectOf(
+      'a scope with an address from an empty variable: nobody is asked',
+      BUN,
+      { 'app/bunfig.toml': bunfig(COMPANY).concat('[install.scopes]\nacme = "$EMPTY"\n') },
+      { [COMPANY]: ['tools'] },
+      {
+        env: { EMPTY: '' },
+        toolStops: true,
+        warns: [
+          '@acme:registry in <root>/app/bunfig.toml is empty, so @acme packages are not looked up',
+        ],
+      }
+    ),
+    projectOf(
+      'a scope with only a token beats the registry that an .npmrc has for it',
+      BUN,
+      { 'app/bunfig.toml': BUN_SCOPE_TOKEN, 'home/.npmrc': `@acme:registry=${PUBLIC}` },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'before 1.4 it does not',
+      'bun@1.3.14',
+      { 'app/bunfig.toml': BUN_SCOPE_TOKEN, 'home/.npmrc': `@acme:registry=${OUTER}` },
+      { [OUTER]: ['@acme/secret'], [COMPANY]: ['tools'] }
+    ),
+    projectOf(
+      'it beats the one that the user has for it, too',
+      BUN,
+      { 'app/bunfig.toml': BUN_SCOPE_TOKEN, 'home/.bunfig.toml': bunfig(PUBLIC, PUBLIC) },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'where no file names a default registry, the one for the scope in an .npmrc counts',
+      BUN,
+      {
+        'app/bunfig.toml': '[install.scopes]\nacme = { token = "made-up" }\n',
+        'app/.npmrc': `@acme:registry=${COMPANY}`,
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
+      { env: { BUN_CONFIG_REGISTRY: OUTER }, unlikeTheTool: true }
+    ),
+    projectOf(
+      'or else the one of a variable',
+      BUN,
+      { 'app/bunfig.toml': '[install.scopes]\nacme = { token = "made-up" }\n' },
+      { [COMPANY]: BOTH },
+      { env: { BUN_CONFIG_REGISTRY: COMPANY }, unlikeTheTool: true }
+    ),
+    projectOf(
+      'a default registry that cannot be used is not used for such a scope, either',
+      BUN,
+      {
+        'app/bunfig.toml': '[install]\nregistry = "npm.company"\nscopes.acme = { token = "t" }\n',
+      },
+      { [PUBLIC]: ['tools'] },
+      {
+        env: { BUN_CONFIG_REGISTRY: PUBLIC },
+        warns: [`registry in <root>/app/bunfig.toml is not a web address, ${NO_DEFAULT}`],
+      }
+    ),
+    projectOf(
+      'a Bun of unknown version, where the files agree but for a login in the address',
+      'bun',
+      {
+        'app/bunfig.toml': bunfig(COMPANY.replace('//', '//user:made-up@')),
+        'app/.npmrc': `registry=${COMPANY}`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'a file with a BOM',
+      BUN,
+      { 'app/bunfig.toml': `\uFEFF# registries\n${bunfig(COMPANY)}` },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      '[[install]], which Bun passes over',
+      BUN,
+      {
+        'app/bunfig.toml': `[[install]]\nregistry = "${OUTER}"\n[[a]]\n[[a]]\n[a.b]\nc = 1\n`,
+        'app/.npmrc': `registry=${COMPANY}`,
+      },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      '[install] twice, which Bun took before 1.4',
+      'bun@1.3.14',
+      { 'app/bunfig.toml': `[install]\nregistry = "${COMPANY}"\n[install]\nexact = true\n` },
+      { [COMPANY]: BOTH }
+    ),
+    projectOf(
+      'a file with a mistake that names no registry',
+      BUN,
+      { 'app/bunfig.toml': '[test]\npreload =\n', 'app/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { unlikeTheTool: true }
+    ),
+    member(
+      'in a member, the file of the root counts',
+      {
+        'work/package.json': { ...NPM_WORKSPACE, packageManager: BUN },
+        'work/bunfig.toml': bunfig(ROOT),
+        'work/packages/app/bunfig.toml': bunfig(MEMBER, MEMBER),
+      },
+      { [ROOT]: BOTH }
+    ),
+    member(
+      'a package.json that cannot be read above a member: nobody is asked',
+      {
+        'work/package.json': '{',
+        'work/bunfig.toml': bunfig(ROOT),
+        'work/packages/app/bun.lock': '',
+      },
+      {},
+      {
+        warns: [
+          `which of <root>/home/.npmrc and <root>/work/bunfig.toml names the registry depends on <root>/work/package.json, which could not be read (it is not valid JSON), ${NO_DEFAULT}`,
+        ],
+      }
+    ),
+    projectOf(
+      'the one of a folder above does not count',
+      BUN,
+      { 'bunfig.toml': bunfig(OUTER) },
+      { [PUBLIC]: BOTH }
+    ),
+    projectOf(
+      'a variable',
+      BUN,
+      { 'app/bunfig.toml': bunfig('$INUP_TEST_URL') },
+      { [COMPANY]: BOTH },
+      { env: { INUP_TEST_URL: COMPANY } }
+    ),
+    projectOf(
+      'a variable that is not set: nobody is asked',
+      BUN,
+      {
+        'app/bunfig.toml': '[install.scopes]\nacme = { url = "$INUP_TEST_UNSET" }\n',
+        'app/.npmrc': `registry=${COMPANY}`,
+      },
+      { [COMPANY]: ['tools'] },
+      {
+        warns: [
+          `@acme:registry in <root>/app/bunfig.toml uses \${INUP_TEST_UNSET}, which is not set, ${NO_ACME}`,
+        ],
+      }
+    ),
+    projectOf(
+      'a file with a mistake: nobody is asked',
+      BUN,
+      { 'app/bunfig.toml': `[install\nregistry = "${COMPANY}"\n` },
+      {},
+      {
+        warns: [
+          'could not read <root>/app/bunfig.toml (it is not valid TOML), so packages whose registry it may name are not looked up',
+        ],
+      }
+    ),
+  ],
+
+  'a setting of the wrong kind: nobody is asked': [
+    ...[YARN_4, YARN_3].flatMap((version) =>
+      [
+        [`npmRegistryServer: ["${COMPANY}"]\n`, 'npmRegistryServer is not text'],
+        [yml({ npmRegistryServer: { url: COMPANY } }), 'npmRegistryServer is not text'],
+        [yml({ npmScopes: COMPANY }), 'npmScopes is not a table'],
+        [yml({ npmScopes: [yarnScope(COMPANY).npmScopes] }), 'npmScopes is not a table'],
+        [yml({ npmScopes: { acme: COMPANY } }), 'an entry of npmScopes is not a table'],
+        [
+          `x: &x\n  npmRegistryServer: "${COMPANY}"\nnpmScopes:\n  acme:\n    <<: *x\n`,
+          'an entry of npmScopes has a merge key',
+        ],
+        [
+          `x: &x\n  acme:\n    npmRegistryServer: "${COMPANY}"\nnpmScopes:\n  <<: *x\n`,
+          'npmScopes has a merge key',
+        ],
+        [`x: &x\n  npmRegistryServer: "${COMPANY}"\n<<: *x\n`, 'it has a merge key'],
+        [yml({ npmRegistries: [COMPANY] }), 'npmRegistries is not a table'],
+        [yml({ npmRegistries: { [COMPANY]: 't' } }), 'an entry of npmRegistries is not a table'],
+        [yml({ npmRegistryServer: COMPANY, npmAuthToken: ['t'] }), 'npmAuthToken is not text'],
+        [yml({ npmRegistryServer: COMPANY, npmAuthIdent: { a: 't' } }), 'npmAuthIdent is not text'],
+        [yml([{ npmRegistryServer: COMPANY }]), 'it is not a table'],
+      ].map(([content, problem]) => wrongKind(version, 'app/.yarnrc.yml', content, problem))
+    ),
+    wrongKind(YARN_4, 'home/.yarnrc.yml', yml({ npmScopes: 'acme' }), 'npmScopes is not a table'),
+    // Yarn 4 lets a file say with this what becomes of the same setting in the other files.
+    ...[
+      [{ npmScopes: { onConflict: 'reset', ...yarnScope(COMPANY).npmScopes } }, 'npmScopes'],
+      [{ npmScopes: { acme: { onConflict: 'reset' } } }, 'an entry of npmScopes'],
+      [{ npmRegistries: { onConflict: 'reset' } }, 'npmRegistries'],
+    ].map(([settings, name]) =>
+      wrongKind(YARN_4, 'app/.yarnrc.yml', yml(settings), `${name} has onConflict in it`, {
+        toolStops: false,
+      })
+    ),
+    ...['pnpm@10.34.10', 'pnpm@11.29.1', PNPM_12].flatMap((version) =>
+      [
+        [yml({ registries: COMPANY }), 'registries is not a table'],
+        [yml({ registries: [COMPANY] }), 'registries is not a table'],
+        [yml({ registries: 5 }), 'registries is not a table'],
+        [yml({ registries: { default: [COMPANY] } }), 'an entry of registries is not text'],
+        [yml({ registries: { default: 5 } }), 'an entry of registries is not text'],
+        [yml({ registries: { [COMPANY]: '@acme' } }), 'an entry of registries is not a table'],
+        [
+          yml({ registries: { [COMPANY]: { scopes: '@acme' } } }),
+          'scopes in an entry of registries is not a list',
+        ],
+        [yml([{ registries: { default: COMPANY } }]), 'it is not a table'],
+        ['registries\n', 'it is not a table'],
+      ].map(([content, problem]) => wrongKind(version, 'app/pnpm-workspace.yaml', content, problem))
+    ),
+    wrongKind(
+      PNPM_12,
+      'app/pnpm-workspace.yaml',
+      yml({ registry: [COMPANY] }),
+      'registry is not text'
+    ),
+    ...['bun@1.3.14', BUN].flatMap((version) =>
+      [
+        [`[install]\nregistry = ["${COMPANY}"]\n`, 'install.registry is not text'],
+        ['[install]\nregistry = 5\n', 'install.registry is not text'],
+        [`[install.registry]\nurl.x = "${COMPANY}"\n`, 'url in install.registry is not text'],
+        [`[install]\nregistry = { url = ["${COMPANY}"] }\n`, 'url in install.registry is not text'],
+        [
+          `[install]\nregistry = { url = "${COMPANY}", token = {} }\n`,
+          'token in install.registry is not text',
+        ],
+        [
+          `[install]\nregistry = { url = "${COMPANY}", username = [{}], password = "t" }\n`,
+          'username in install.registry is not text',
+        ],
+        [`[install]\nscopes = "${COMPANY}"\n`, 'install.scopes is not a table'],
+        [`[[install.scopes]]\nacme = "${COMPANY}"\n`, 'install.scopes is not a table'],
+        [`[install.scopes]\nacme = ["${COMPANY}"]\n`, 'an entry of install.scopes is not text'],
+        [
+          `[install.scopes.acme.url]\nx = "${COMPANY}"\n`,
+          'url in an entry of install.scopes is not text',
+        ],
+      ].map(([content, problem]) => wrongKind(version, 'app/bunfig.toml', content, problem))
+    ),
+    ...['bun@1.3.14', BUN].flatMap((version) =>
+      [
+        `[install]\nregistry = "${COMPANY}"\n[[install]]\nexact = true\n`,
+        `[[install]]\nregistry = "${COMPANY}"\n[install]\nexact = true\n`,
+        `[install]\nregistry = "${COMPANY}"\nregistry = "${PUBLIC}"\n`,
+      ].map((content) => wrongKind(version, 'app/bunfig.toml', content, 'it is not valid TOML'))
+    ),
+    wrongKind(
+      BUN,
+      'home/.bunfig.toml',
+      '[install.scopes.acme]\nurl.x = "a"\n',
+      'url in an entry of install.scopes is not text'
+    ),
+  ],
+
+  'nothing but its file tells the package manager': [
+    {
+      name: 'a .yarnrc of Yarn 1, which newer versions ignore: nobody is asked',
+      files: { 'app/package.json': APP, 'app/.yarnrc': `registry "${COMPANY}"\n` },
+      asked: {},
+      warns: [
+        `whether <root>/app/.yarnrc names the registry depends on the version of yarn, ${NO_DEFAULT}. ${VERSION}`,
+      ],
+    },
+    {
+      name: 'a .yarnrc.yml, which Yarn 1 ignores: nobody is asked',
+      files: { 'app/package.json': APP, 'app/.yarnrc.yml': yml({ npmRegistryServer: COMPANY }) },
+      asked: {},
+      warns: [
+        `whether <root>/app/.yarnrc.yml names the registry depends on the version of yarn, ${NO_DEFAULT}. ${VERSION}`,
+      ],
+    },
+    {
+      name: 'a pnpm-workspace.yaml',
+      files: {
+        'app/package.json': APP,
+        'app/pnpm-workspace.yaml': yml({ registries: { default: COMPANY } }),
+      },
+      asked: { [COMPANY]: BOTH },
+    },
+    {
+      name: 'a bunfig.toml',
+      files: { 'app/package.json': APP, 'app/bunfig.toml': bunfig(COMPANY) },
+      asked: { [COMPANY]: BOTH },
+    },
+  ],
+
+  'the files of the others do not count': [
+    ...['npm@12.2.3', 'yarn@1.22.22', YARN_4, PNPM_12, BUN].map((packageManager) =>
+      projectOf(
+        packageManager,
+        packageManager,
+        {
+          ...(!packageManager.startsWith('yarn') && {
+            'app/.yarnrc': `registry "${OUTER}"\n`,
+            'app/.yarnrc.yml': yml({ npmRegistryServer: OUTER }),
+          }),
+          ...(packageManager === 'yarn@1.22.22' && {
+            'app/.yarnrc.yml': yml({ npmRegistryServer: OUTER }),
+          }),
+          ...(packageManager === YARN_4 && { 'app/.yarnrc': `registry "${OUTER}"\n` }),
+          ...(packageManager !== PNPM_12 && {
+            'app/pnpm-workspace.yaml': yml({ registry: OUTER, registries: { default: OUTER } }),
+          }),
+          ...(packageManager !== BUN && { 'app/bunfig.toml': bunfig(OUTER, OUTER) }),
+          'home/.npmrc': `registry=${COMPANY}`,
+        },
+        { [COMPANY]: BOTH },
+        { unlikeTheTool: packageManager === YARN_4 }
+      )
     ),
   ],
 }

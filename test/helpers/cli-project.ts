@@ -28,21 +28,47 @@ const SHUFFLED_DISK = join(__dirname, 'shuffled-disk.cjs')
 /**
  * npm for a project whose packages have no code: it "installs" the lowest version that each range
  * allows, or the one in `npm-locked.json`, as with a lockfile; null there leaves nothing in
- * node_modules, as Yarn Plug'n'Play does. A manifest with the text in `npm-refuses` can't be installed.
+ * node_modules. Like npm it links the members of a workspace in the root's node_modules, puts there
+ * what they declare unless another version is there already, and follows `overrides` before a range.
+ * A manifest with the text in `npm-refuses` can't be installed.
  */
 const FAKE_NPM = `
-const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs')
+const { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } = require('node:fs')
+const { basename, dirname, resolve } = require('node:path')
 const manifest = readFileSync('package.json', 'utf-8')
 if (existsSync('npm-refuses') && manifest.includes(readFileSync('npm-refuses', 'utf-8').trim())) {
   console.error('npm error code ERESOLVE')
   process.exit(1)
 }
 const locked = existsSync('npm-locked.json') ? JSON.parse(readFileSync('npm-locked.json', 'utf-8')) : {}
-for (const [name, range] of Object.entries(JSON.parse(manifest).dependencies ?? {})) {
-  if (locked[name] === null) continue
-  mkdirSync('node_modules/' + name, { recursive: true })
-  const version = locked[name] ?? range.replace(/^[^0-9]+/, '')
-  writeFileSync('node_modules/' + name + '/package.json', JSON.stringify({ name, version }))
+const { workspaces = [], overrides = {} } = JSON.parse(manifest)
+const members = workspaces.flatMap((pattern) => {
+  const folder = dirname(pattern)
+  return pattern.endsWith('/*') ? readdirSync(folder).map((name) => folder + '/' + name) : [pattern]
+})
+const hoisted = {}
+for (const folder of ['.', ...members]) {
+  let member
+  try {
+    member = JSON.parse(readFileSync(folder + '/package.json', 'utf-8'))
+  } catch {
+    continue
+  }
+  if (folder !== '.') {
+    const link = 'node_modules/' + (member.name ?? basename(folder))
+    mkdirSync(dirname(link), { recursive: true })
+    rmSync(link, { recursive: true, force: true })
+    symlinkSync(resolve(folder), link, 'junction')
+  }
+  for (const [name, range] of Object.entries(member.dependencies ?? {})) {
+    rmSync(folder + '/node_modules/' + name, { recursive: true, force: true })
+    if (locked[name] === null) continue
+    const version = overrides[name] ?? locked[name] ?? range.replace(/^[^0-9]+/, '')
+    hoisted[name] ??= version
+    const place = (hoisted[name] === version ? '.' : folder) + '/node_modules/' + name
+    mkdirSync(place, { recursive: true })
+    writeFileSync(place + '/package.json', JSON.stringify({ name, version }))
+  }
 }
 `
 
