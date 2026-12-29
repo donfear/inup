@@ -15,6 +15,34 @@
 'use strict'
 const { INUP_LAB_CLI, INUP_LAB_ORIGIN, INUP_LAB_OUTSIDE, INUP_LAB_PROBE } = process.env
 
+/**
+ * The native core as inup is to see it. It connects by itself, past everything here, so what it is
+ * asked to fetch from a public host is pointed at the lab on the way in. `taken` hears `true` when
+ * inup takes the core: only then does it look for `fetchPackument`, having checked `abiVersion` and
+ * `decodePackument`. It hears `false` when the core leaves a fetch to inup after all.
+ */
+function throughTheLab(core, origin, taken) {
+  let left = false
+  const fetchThroughTheLab = async (request) => {
+    const url = request.url.replace(/^https:\/\//, `${origin}/__host/`)
+    const outcome = await core.fetchPackument({ ...request, url })
+    if (outcome.kind === 'fallback') {
+      left = true
+      taken(false)
+    }
+    return outcome
+  }
+  return Object.create(core, {
+    fetchPackument: {
+      get: () => {
+        taken(!left)
+        return core.fetchPackument && fetchThroughTheLab
+      },
+    },
+  })
+}
+module.exports = { throughTheLab }
+
 // Only inup itself: NODE_OPTIONS is inherited, and package managers and workers are Node too.
 if (process.argv[1] === INUP_LAB_CLI && require('node:worker_threads').isMainThread) {
   const realFetch = globalThis.fetch
@@ -31,8 +59,16 @@ if (process.argv[1] === INUP_LAB_CLI && require('node:worker_threads').isMainThr
     return http.request({ hostname, port, path, headers, method, signal }, onResponse)
   }
 
-  process.dlopen = () => {
-    throw new Error('the lab runs without the native core')
+  // With INUP_LAB_NATIVE it may load it, and a run says whether inup took the core. Loading is not
+  // enough: inup turns an incompatible one down and runs TypeScript.
+  let isNative = false
+  const { dlopen } = process
+  process.dlopen = (module, ...rest) => {
+    if (!process.env.INUP_LAB_NATIVE) throw new Error('the lab runs without the native core')
+    dlopen.call(process, module, ...rest)
+    module.exports = throughTheLab(module.exports, INUP_LAB_ORIGIN, (is) => {
+      isNative = is
+    })
   }
   const { Socket } = require('node:net')
   const { connect } = Socket.prototype
@@ -79,7 +115,7 @@ if (process.argv[1] === INUP_LAB_CLI && require('node:worker_threads').isMainThr
     const { user, system } = process.cpuUsage()
     const cpuMs = Math.round((user + system) / 1000)
     const memoryMb = Math.round(process.resourceUsage().maxRSS / 1024)
-    const report = { startedAt: performance.timeOrigin, blocked, cpuMs, memoryMb }
+    const report = { startedAt: performance.timeOrigin, blocked, cpuMs, memoryMb, isNative }
     require('node:fs').writeFileSync(INUP_LAB_PROBE, JSON.stringify(report))
   })
 }
