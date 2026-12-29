@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import type { HeadlessVulnerability } from '../../../src/features/audit'
 import type { HeadlessReport, HeadlessReportEntry } from '../../../src/features/headless'
+import { describeNotOffered } from '../../../src/shared/offers'
+import type { NotOffered, NotOfferedFix } from '../../../src/shared/types'
 import { codeSpan } from '../../../src/shared/untrusted-text'
 import { isBreakingUpgrade } from '../../../src/shared/versions'
 import { CODE, MARK } from '../../helpers/agent-report'
@@ -479,6 +481,268 @@ describe('what is left out of the pull request', () => {
     expect(body).toContain('**2** package.json file(s) could not be read')
     expect(body).toContain(': `/elsewhere/package.json`, `a/package.json`.')
     expect(body).toContain('No upgrades were found.')
+  })
+})
+
+const NOT_OFFERED = '🚫 Newer versions that inup does not offer'
+
+/** A version above the registry's latest tag, which is on `tag`. */
+const above = (version: string, tag = '1.5.0'): NotOffered => ({
+  version,
+  reason: 'aboveLatestTag',
+  latestTag: tag,
+})
+const fixNotOffered = (version: string, more: Partial<NotOfferedFix> = {}): NotOfferedFix => ({
+  ...above(version),
+  clears: 1,
+  ...more,
+})
+const bare = (text: string) => text.replaceAll('`', '')
+
+describe('newer versions that inup does not offer', () => {
+  const leftOut = (one: NotOffered, name = 'a', current = '^1.0.0') => ({
+    name,
+    current,
+    type: 'dependencies',
+    packageJsonPath: '/repo/package.json',
+    ...one,
+  })
+  const listedIn = (report: object) => sectionIn(render(report), NOT_OFFERED).map(bare)
+
+  it('are each listed with the reason, in the words of the other reports', () => {
+    const reasons = [
+      'aboveLatestTag',
+      'deprecated',
+      'prerelease',
+      'otherChannel',
+      'notNewest',
+    ] as const
+    const all: NotOffered[] = reasons.flatMap((reason) =>
+      [{}, { inCooldown: true as const }, { majorIgnored: true as const }, { deprecated: 'gone' }]
+        .concat([{ inCooldown: true, majorIgnored: true, deprecated: 'gone' } as object])
+        .map((more) => ({ version: '2.0.0', reason, latestTag: '1.5.0', ...more }))
+    )
+    for (const one of all) {
+      const message = one.deprecated ? `: ${one.deprecated}` : ''
+      expect(listedIn(reportOf([], { notOffered: [leftOut(one)] }))).toEqual([
+        `- a 2.0.0 (current ^1.0.0): ${describeNotOffered(one)}${message}`,
+      ])
+    }
+  })
+
+  it('have one line for a version, with every range, in an order that is always the same', () => {
+    const notOffered = [
+      leftOut(above('10.0.0'), 'b'),
+      leftOut(above('9.0.0'), 'b'),
+      leftOut(above('2.0.0'), 'a', '~1.0.0'),
+      leftOut(above('2.0.0'), 'a'),
+      leftOut(above('2.0.0'), 'a'),
+    ]
+    const report = reportOf([], { notOffered })
+    const tag = "above the registry's latest tag (1.5.0)"
+    expect(listedIn(report)).toEqual([
+      `- a 2.0.0 (current ^1.0.0, ~1.0.0): ${tag}`,
+      `- b 9.0.0 (current ^1.0.0): ${tag}`,
+      `- b 10.0.0 (current ^1.0.0): ${tag}`,
+    ])
+    for (const seed of [1, 2, 3]) expect(render(shuffled(report, seed))).toBe(render(report))
+  })
+
+  it('are not up to date, although there is nothing to upgrade', () => {
+    const body = render(reportOf([], { notOffered: [leftOut(above('2.0.0'))] }))
+    expect(body).not.toContain('Everything is up to date')
+    expect(body).toContain('No upgrades were found.')
+    expect(render(reportOf([], { notOffered: [] }))).toContain('Everything is up to date. 🎉')
+  })
+
+  it('are cut like every other list', () => {
+    const notOffered = Array.from({ length: 3000 }, (_, i) => leftOut(above('2.0.0'), `p-${i}`))
+    const body = render(reportOf([], { notOffered }))
+    expect(body.length).toBeLessThanOrEqual(65_000)
+    expect(sectionIn(body, NOT_OFFERED).at(-1)).toMatch(/^- and \*\*\d+\*\* more$/)
+  })
+
+  it('are quoted, whatever a registry puts into them', () => {
+    const [text] = Object.values(ATTACKS)
+    const hostile = {
+      ...leftOut({ version: text, reason: 'aboveLatestTag', latestTag: text, deprecated: text }),
+      name: text,
+      current: text,
+    }
+    const unknown = leftOut({ version: '2.0.0', reason: text as NotOffered['reason'] }, 'z')
+    for (const one of [hostile, unknown]) {
+      const body = render(reportOf([], { notOffered: [one] }))
+      expect(body).toContain(MARK)
+      expect(strangersIn(body)).toEqual([])
+    }
+  })
+
+  const found = (more: Partial<HeadlessVulnerability>) =>
+    vulnerability([advisory(1, { fixedByRange: false, fixedByLatest: false })], more)
+  const words = (version: string, does = 'fixes it') =>
+    `${version} ${does}, but inup does not offer it, because it is above the registry's latest tag (1.5.0)`
+  const stuck = (more: object = {}) => ({
+    name: 'a',
+    current: '^1.0.0',
+    type: 'dependencies',
+    packageJsonPath: '/repo/package.json',
+    latest: '1.0.0',
+    reason: 'notOffered',
+    vulnerability: found({ notOfferedFix: fixNotOffered('2.0.0') }),
+    ...more,
+  })
+
+  it('name the one that fixes a vulnerability without an update', () => {
+    const body = render(reportOf([], { vulnerableWithoutUpdate: [stuck()] }))
+    expect(body).not.toContain('Everything is up to date')
+    const [row] = cellsIn(body, '🔓 Known vulnerabilities without an upgrade')
+    expect(bare(row[3])).toBe(words('2.0.0'))
+
+    const partly = found({ count: 3, notOfferedFix: fixNotOffered('2.0.0', { adds: 1 }) })
+    const other = render(
+      reportOf([], { vulnerableWithoutUpdate: [stuck({ vulnerability: partly })] })
+    )
+    expect(bare(other)).toContain(words('2.0.0', 'fixes 1, has 1 of its own'))
+  })
+
+  it('name it next to an upgrade that does not fix everything', () => {
+    const open = entry({
+      applied: '^1.5.0',
+      vulnerability: found({ notOfferedFix: fixNotOffered('2.0.0') }),
+    })
+    const body = bare(render(reportOf([open])))
+    expect(body).toContain(`🔴 not fixed by any upgrade on offer, ${words('2.0.0')}`)
+    expect(body).toContain('— not cleared by any upgrade on offer')
+    expect(body).not.toMatch(/not (fixed|cleared) by any upgrade(?! on offer)/)
+
+    const latestDoesLess = entry({
+      latest: '2.0.0',
+      hasMajorUpdate: true,
+      vulnerability: vulnerability(
+        [advisory(1, { fixedByRange: false }), advisory(2, { fixedByRange: false })],
+        { fixedByLatest: true, notOfferedFix: fixNotOffered('3.0.0', { clears: 2 }) }
+      ),
+    })
+    expect(bare(render(reportOf([latestDoesLess])))).toContain(
+      `only 2.0.0 would fix it (major), ${words('3.0.0')}`
+    )
+  })
+
+  it.each([
+    ['heldByCooldown', { heldFix: { version: '1.1.0', clears: 1 } }],
+    ['installedInCooldown', {}],
+  ])('name it in the warning about %s', (which, more) => {
+    const hold = { version: '1.1.0', publishedAt: '2026-01-01T00:00:00.000Z', ageMinutes: 5 }
+    const held = {
+      ...hold,
+      ...{ eligibleInMinutes: 5, count: 1, takeEarly: 'x' },
+    }
+    const open = found({
+      notOfferedFix: fixNotOffered('2.0.0', { clears: 1 }),
+      ...('heldFix' in more ? { heldFix: { ...held, clears: 0, adds: 1 } } : {}),
+    })
+    const place = stuck({ vulnerability: open })
+    const report = reportOf(
+      [],
+      which === 'heldByCooldown'
+        ? {
+            vulnerableWithoutUpdate: [{ ...place, reason: 'heldByCooldown' }],
+            heldByCooldown: [{ ...place, ...held }],
+          }
+        : { vulnerableWithoutUpdate: [{ ...place, installedInCooldown: hold }] }
+    )
+    const [warning] = render(report)
+      .split('\n\n')
+      .filter((part) => part.startsWith('> [!CAUTION]'))
+    expect(bare(warning)).toContain(`${words('2.0.0')}.`)
+  })
+
+  it.each([
+    ['^1.0.0', '1.5.1', true],
+    ['~1.5.0', '1.5.1', true],
+    ['^0.2.0', '0.2.9', true],
+    ['^1.0.0', '2.0.0', false],
+    ['~1.4.0', '1.5.1', false],
+    ['1.0.0', '1.5.1', false],
+    ['^1.6.0', '1.5.1', false],
+    ['^0.2.0', '0.3.0', false],
+    ['>=1.0.0', '1.5.1', false],
+  ])('name a fix within %s next to the one outside it: %s is %s', (current, version, isNamed) => {
+    const beyond = entry({
+      current,
+      latest: '3.0.0',
+      hasMajorUpdate: true,
+      vulnerability: vulnerability([advisory(1, { fixedByRange: false })]),
+      notOffered: [{ version, reason: 'deprecated', deprecated: 'x' }],
+      advisoriesByVersion: { [version]: [] },
+    })
+    const body = bare(render(reportOf([beyond])))
+    const also = `; ${version} fixes it too, but inup does not offer it, because it is deprecated`
+    if (isNamed) {
+      expect(body).toContain(`🟠 3.0.0 would fix it (major)${also}`)
+      expect(body).toContain('— 3.0.0 would clear it (major)')
+      expect(body).not.toContain('only 3.0.0')
+    } else {
+      expect(body).toContain('🟠 only 3.0.0 would fix it (major)')
+      expect(body).not.toContain('fixes it too')
+    }
+  })
+
+  it('name the lowest of those, however the report lists them', () => {
+    const beyond = entry({
+      latest: '3.0.0',
+      vulnerability: vulnerability([advisory(1, { fixedByRange: false })]),
+      notOffered: [above('1.10.0'), above('1.9.0'), above('1.9.1+build')],
+      advisoriesByVersion: { '1.10.0': [], '1.9.0': [], '1.9.1+build': [] },
+    })
+    const report = reportOf([beyond])
+    expect(bare(render(report))).toContain('; 1.9.0 fixes it too')
+    for (const seed of [1, 2, 3]) expect(render(shuffled(report, seed))).toBe(render(report))
+  })
+
+  it('name it where ignoreMajor holds back the version that is on offer otherwise', () => {
+    const open = found({ fixedByLatest: true })
+    const place = {
+      latest: '2.0.0',
+      reason: 'ignoreMajor',
+      vulnerability: open,
+      notOffered: [above('1.5.1', '1.0.0')],
+      advisoriesByVersion: { '1.5.1': [] },
+    }
+    const also = `holds it back; 1.5.1 fixes it too, but inup does not offer it, because it is above the registry's latest tag (1.0.0)`
+    const body = bare(render(reportOf([], { vulnerableWithoutUpdate: [stuck(place)] })))
+    expect(body).toContain(`2.0.0 fixes it, ignoreMajor ${also} |`)
+
+    const fresh = {
+      ...place,
+      installedInCooldown: { publishedAt: '2026-01-01T00:00:00.000Z', ageMinutes: 5 },
+    }
+    const warned = bare(render(reportOf([], { vulnerableWithoutUpdate: [stuck(fresh)] })))
+    expect(warned).toContain(`**2.0.0** fixes it, but ignoreMajor ${also}.`)
+  })
+
+  it('do not claim a fix that nothing is known of, or that has advisories of its own', () => {
+    for (const advisoriesByVersion of [undefined, {}, { '1.5.1': [advisory(2)] }]) {
+      const beyond = entry({
+        latest: '3.0.0',
+        vulnerability: vulnerability([advisory(1, { fixedByRange: false })]),
+        notOffered: [above('1.5.1')],
+        advisoriesByVersion,
+      })
+      expect(render(reportOf([beyond]))).not.toContain('fixes it too')
+    }
+  })
+
+  it('are not missed in a report of an older inup, which has none of this', () => {
+    const report = JSON.parse(
+      JSON.stringify(fullReport(), (key, value) =>
+        key === 'notOffered' || key === 'notOfferedFix' ? undefined : value
+      )
+    )
+    const body = render(report, { root: '/repo' })
+    expect(body).not.toContain(NOT_OFFERED)
+    expect(body).toContain('### Updates')
+    expect(strangersIn(body)).toEqual([])
   })
 })
 

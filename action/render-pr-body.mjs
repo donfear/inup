@@ -158,6 +158,59 @@ export function isBreaking(from, to) {
   return changed !== -1 && b[changed] > a[changed]
 }
 
+// ---- Newer versions that inup does not offer ----
+
+/** A copy of `describeNotOffered` in src/shared/offers.ts, with the tag quoted. */
+function whyNotOffered({ reason, latestTag, deprecated, inCooldown, majorIgnored }) {
+  const why = {
+    aboveLatestTag: md`above the registry's latest tag (${latestTag})`,
+    deprecated: md`deprecated`,
+    prerelease: md`a prerelease`,
+    otherChannel: md`a prerelease of another channel`,
+    notNewest: md`not the newest version`,
+  }
+  const reasons = [
+    Object.hasOwn(why, reason) ? why[reason] : md`${reason}`,
+    ...(inCooldown ? [md`still inside the cooldown`] : []),
+    ...(majorIgnored ? [md`held back by \`ignoreMajor\``] : []),
+    ...(deprecated && reason !== 'deprecated' ? [md`deprecated`] : []),
+  ]
+  const last = reasons.pop()
+  return reasons.length > 0 ? md`${reasons} and ${last}` : last
+}
+
+const notOfferedBecause = (one) => md`inup does not offer it, because it is ${whyNotOffered(one)}`
+
+/** Which version that inup does not offer would do more, if one does. */
+function notOfferedFix({ notOfferedFix: fix, count }) {
+  return fix && md`${fix.version} ${fixDoes(fix, count)}, but ${notOfferedBecause(fix)}`
+}
+
+const RANGE = /^([~^])(\d+)\.(\d+)\.(\d+)(?:[-+][\w.+-]*)?$/
+
+/**
+ * Whether a release is newer than what `range` starts at, and within it. Only `^` and `~` are read:
+ * of anything else nothing is said.
+ */
+function isWithin(range, version) {
+  const [, sign, ...from] = RANGE.exec(range) ?? []
+  const to = version.split(/[.+-]/, 3).map(Number)
+  const changed = from.findIndex((part, i) => Number(part) !== to[i])
+  if (!sign || changed === -1 || to[changed] < Number(from[changed])) return false
+  return sign === '~' ? changed === 2 : !isBreaking(range, version)
+}
+
+/**
+ * Where only an update outside the range fixes a vulnerability: the lowest version within it that
+ * inup does not offer and that has no known advisory. It changes less.
+ */
+function nearerNote({ current, notOffered = [], advisoriesByVersion: known }) {
+  const [nearer] = notOffered
+    .filter(({ version }) => isWithin(current, version) && known?.[version]?.length === 0)
+    .sort((a, b) => compare(a.version, b.version))
+  return nearer ? md`; ${nearer.version} fixes it too, but ${notOfferedBecause(nearer)}` : NOTHING
+}
+
 /** The version that `--apply` was after. For `patch` the report doesn't say which one that is. */
 function versionTried(entry, target) {
   if (target === 'patch') return undefined
@@ -313,10 +366,13 @@ function verdict(entry) {
   if (outcome === RAISED) return md`🟡 ${NOT_CONFIRMED}`
   if (outcome === STUCK) return md`🔴 not fixed, the installed ${installed} has it`
   if (outcome === IN_RANGE) return md`🟠 ${range} would fix it`
+  const nearer = outcome === BEYOND ? nearerNote(entry) : NOTHING
+  const onOffer = vulnerability.notOfferedFix ? md` on offer` : NOTHING
+  const beyond = md`${latest} would fix it${major(entry)}${isIgnored ? md`, but \`ignoreMajor\` holds it back` : NOTHING}`
   const found = {
-    [BEYOND]: md`🟠 only ${latest} would fix it${major(entry)}${isIgnored ? md`, but \`ignoreMajor\` holds it back` : NOTHING}`,
+    [BEYOND]: nearer === NOTHING ? md`🟠 only ${beyond}` : md`🟠 ${beyond}${nearer}`,
     [UNKNOWN]: md`⚪ not checked whether an upgrade fixes it`,
-    [OPEN]: md`🔴 not fixed by any upgrade`,
+    [OPEN]: md`🔴 not fixed by any upgrade${onOffer}`,
   }[outcome]
   const held = heldFix
     ? md`, ${heldFix.version} ${fixDoes(heldFix, count)} but is held by the cooldown`
@@ -324,7 +380,8 @@ function verdict(entry) {
   const ignored = ignoredFix
     ? md`, ${ignoredFix.version} ${fixDoes(ignoredFix, count)} but \`ignoreMajor\` and the cooldown hold it back`
     : NOTHING
-  return md`${found}${held}${ignored}`
+  const kept = notOfferedFix(vulnerability)
+  return md`${found}${held}${ignored}${kept ? md`, ${kept}` : NOTHING}`
 }
 
 /** What a table says about a row's security. A dash means that no vulnerability is known. */
@@ -399,10 +456,11 @@ function cooldownWarning(report) {
 function heldFixWarning(report, limit) {
   const held = (report.heldByCooldown ?? []).filter((entry) => entry.vulnerability?.heldFix)
   if (held.length === 0) return []
-  const rows = toRows(held, ({ vulnerability: { heldFix, ignoredFix } }) => [
+  const rows = toRows(held, ({ vulnerability: { heldFix, ignoredFix, notOfferedFix } }) => [
     heldFix.version,
     heldFix.takeEarly,
     ignoredFix?.version,
+    notOfferedFix?.version,
   ])
   const line = ({ name, declared, entries }) => {
     const { vulnerability, count: versions } = worst(
@@ -414,7 +472,7 @@ function heldFixWarning(report, limit) {
     const some = clears === count && !adds ? NOTHING : md`, ${fixDoes(heldFix, count)}`
     const left = eligibleInMinutes > 0 ? md`, ${age(eligibleInMinutes)} left` : NOTHING
     const more = versions > 1 ? md` (+${versions - 1} more held)` : NOTHING
-    return md`- ${name} ${listed(declared, limit)} → **${version}** — ${count} advisory(ies)${some}, highest ${severityBadge(highestSeverity)}, published ${age(ageMinutes)} ago${left}${more}. To take it now: ${takeEarly}.${ignoredFixNote(vulnerability)}`
+    return md`- ${name} ${listed(declared, limit)} → **${version}** — ${count} advisory(ies)${some}, highest ${severityBadge(highestSeverity)}, published ${age(ageMinutes)} ago${left}${more}. To take it now: ${takeEarly}.${beyondNote(vulnerability)}`
   }
   return caution(
     md`The ${cooldownLabel(report)} holds back the fix for a known vulnerability. It is **not applied**.`,
@@ -433,18 +491,23 @@ const caution = (what, lines) => [
 /** A vulnerable version that is itself inside the cooldown, and that nothing fixes. */
 const isFreshVulnerable = (e) => Boolean(e.installedInCooldown && !e.vulnerability.heldFix)
 
-/** Which version that `ignoreMajor` and the cooldown both keep out would do more, if one does. */
-function ignoredFixNote({ ignoredFix, count }) {
-  if (!ignoredFix) return NOTHING
-  return md` **${ignoredFix.version}** ${fixDoes(ignoredFix, count)}, but \`ignoreMajor\` and the cooldown hold it back.`
+/** A sentence about the version that would do more, if waiting doesn't bring it. */
+function beyondNote(vulnerability) {
+  const { ignoredFix, count } = vulnerability
+  if (ignoredFix) {
+    return md` **${ignoredFix.version}** ${fixDoes(ignoredFix, count)}, but \`ignoreMajor\` and the cooldown hold it back.`
+  }
+  const kept = notOfferedFix(vulnerability)
+  return kept ? md` ${kept}.` : NOTHING
 }
 
 /** What is known of the versions that the config or the cooldown keeps out. */
-function verdictOnNewer({ reason, latest, heldByCooldown: held, vulnerability }) {
+function verdictOnNewer(entry) {
+  const { reason, latest, heldByCooldown: held, vulnerability } = entry
   if (reason === 'ignoreMajor') {
-    return md` **${latest}** fixes it, but \`ignoreMajor\` holds it back.`
+    return md` **${latest}** fixes it, but \`ignoreMajor\` holds it back${nearerNote(entry)}.`
   }
-  if (vulnerability.ignoredFix) return ignoredFixNote(vulnerability)
+  if (vulnerability.ignoredFix || vulnerability.notOfferedFix) return beyondNote(vulnerability)
   if (!held) return NOTHING
   return reason === 'notChecked'
     ? md` Whether **${held.version}**, which is held back, fixes it was not checked.`
@@ -595,9 +658,9 @@ function advisoryVerdict({ outcome, entry }) {
     [RAISED]: NOT_CONFIRMED,
     [STUCK]: md`not cleared, the installed ${entry.installed} has it`,
     [IN_RANGE]: md`${entry.range} would clear it`,
-    [BEYOND]: md`only ${entry.latest} would clear it${major(entry)}`,
+    [BEYOND]: md`${nearerNote(entry) === NOTHING ? md`only ` : NOTHING}${entry.latest} would clear it${major(entry)}`,
     [UNKNOWN]: md`not checked whether an upgrade clears it`,
-    [OPEN]: md`not cleared by any upgrade`,
+    [OPEN]: md`not cleared by any upgrade${entry.vulnerability.notOfferedFix ? md` on offer` : NOTHING}`,
   }[outcome]
 }
 
@@ -606,12 +669,17 @@ function advisoryVerdict({ outcome, entry }) {
  * cooldown, and a version that is itself inside it, are in the warnings at the top.
  */
 function unfixedSection(report, limit) {
-  const why = ({ reason, latest, vulnerability: { ignoredFix, count } }) => {
-    if (reason === 'ignoreMajor') return md`${latest} fixes it, \`ignoreMajor\` holds it back`
+  const why = (entry) => {
+    const { reason, latest, vulnerability } = entry
+    const { ignoredFix, count } = vulnerability
+    if (reason === 'ignoreMajor') {
+      return md`${latest} fixes it, \`ignoreMajor\` holds it back${nearerNote(entry)}`
+    }
     if (reason === 'ignoreMajorAndCooldown') {
       return md`${ignoredFix.version} ${fixDoes(ignoredFix, count)}, \`ignoreMajor\` and the cooldown hold it back`
     }
     if (reason === 'notChecked') return md`not checked whether a version fixes it`
+    if (reason === 'notOffered') return notOfferedFix(vulnerability)
     return md`no version on offer fixes it`
   }
   const open = (report.vulnerableWithoutUpdate ?? []).filter(
@@ -750,6 +818,16 @@ function heldSection(report, outdated, limit) {
   ])
 }
 
+/** One line for each version that is left out, however many files declare the package. */
+function notOfferedSection({ notOffered = [] }, limit) {
+  const message = ({ deprecated }) => (deprecated ? md`: ${deprecated}` : NOTHING)
+  const reason = (one) => md`${whyNotOffered(one)}${message(one)}`
+  const rows = toRows(notOffered, (one) => [one.version, show(reason(one))])
+  const line = ({ name, declared, entries: [one] }) =>
+    md`- ${name} ${one.version} (current ${listed(declared, limit)}): ${reason(one)}`
+  return section(md`### 🚫 Newer versions that inup does not offer`, bullets(rows, limit, line))
+}
+
 /**
  * The numbers are those of `summary`, which counts every place that declares a package, like the
  * Action's outputs. So they are the same here, in the log and for whoever reads the report.
@@ -782,7 +860,8 @@ function stateOfNothing(report, unchecked) {
   if (report.heldByCooldown?.length > 0) {
     return md`No upgrades were applied, but the cooldown is holding versions back.`
   }
-  return report.vulnerableWithoutUpdate?.length > 0 || unchecked.length > 0
+  const isOpen = report.vulnerableWithoutUpdate?.length > 0 || report.notOffered?.length > 0
+  return isOpen || unchecked.length > 0
     ? md`No upgrades were found.`
     : md`Everything is up to date. 🎉`
 }
@@ -825,6 +904,7 @@ export function render(report, { target = 'minor', root = process.cwd() } = {}) 
       ...revertedSection(outdated, target, limit),
       ...patchedSection(outdated, target, limit),
       ...heldSection(report, outdated, limit),
+      ...notOfferedSection(report, limit),
       ...(report.ignored?.length > 0
         ? [
             md`Not checked, because the config ignores them: ${listed(unique(report.ignored), 5)}.`,
