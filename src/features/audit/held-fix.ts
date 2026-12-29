@@ -128,6 +128,20 @@ export function checkable(notOffered: NotOffered[] = []): NotOffered[] {
 }
 
 /**
+ * The one of the versions that are not offered that fixes everything within the declared range. Next
+ * to an update that leaves the range it is worth a word: it changes less.
+ */
+export function unofferedFixInRange(
+  declared: string,
+  notOffered: NotOffered[] | undefined,
+  isFix: (version: string) => boolean
+): NotOffered | undefined {
+  return notOffered?.find(
+    ({ version }) => isFix(version) && findRangeTargetVersion(declared, [version]) !== null
+  )
+}
+
+/**
  * What a held version does about the `count` advisories of a package. It "fixes it" only when it has
  * no known advisory at all.
  */

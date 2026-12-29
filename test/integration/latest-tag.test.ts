@@ -76,6 +76,8 @@ const PACKAGES: Record<string, Record<string, number>> = {
   between: published('1.0.0', '1.1.0', '1.2.0'),
   hopeless: published('1.0.0', '1.1.0'),
   hasty: { '1.0.0': OLD, '1.1.0': 1 },
+  // Two versions have the fix: the author took back the near one, and the other one is a major update.
+  retracted: published('1.0.0', '1.0.1', '2.0.0'),
   steps: published('1.0.0', '2.0.0', '3.0.0'),
   // The release candidate is out, and somebody is still on the previews.
   preview: published('0.9.0', '1.0.0-preview.2', '1.0.0-rc.1', '1.0.0-rc-2363bc2b-20261105'),
@@ -117,6 +119,7 @@ const DEPRECATED = {
   taken: { '1.0.2': 'broken build', '1.2.0': 'use 1.1.0' },
   abandoned: { '1.0.0': 'no longer maintained', '1.1.0': 'no longer maintained' },
   withdrawn: { '1.1.0': 'use another' },
+  retracted: { '1.0.1': 'use 2.x' },
   hopeless: { '1.1.0': 'use another' },
   recalled: { '2.0.0-beta.1': 'broken' },
 }
@@ -129,6 +132,7 @@ const ADVISORIES = {
   between: affected('1.0.0 || 1.2.0'),
   hopeless: affected('>=1.0.0'),
   hasty: affected('<1.1.0'),
+  retracted: affected('<1.0.1'),
   steps: affected('1.0.0 || 3.0.0'),
 }
 
@@ -512,6 +516,31 @@ describe('the version on offer is the one the author means', () => {
     },
     30_000
   )
+
+  it('says of a fix outside the range that a deprecated version in it is one too', async () => {
+    const dependencies = { retracted: '^1.0.0' }
+    const { stdout } = await run({ dependencies }, { check: true })
+    expect(stdout).toContain(
+      'retracted  ^1.0.0 → 2.0.0  [dependencies] (major)  [vuln: 1 high → fixed by latest, and by 1.0.1, which is deprecated]'
+    )
+    const agent = await run({ dependencies }, { agent: true })
+    expect(agent.stdout).toContain('## Vulnerable: a breaking update fixes it\n')
+    expect(agent.stdout).toContain(
+      '- retracted ^1.0.0 → 2.0.0: high, 1 advisory; 1.0.1 fixes it too, but inup does not offer it, because it is deprecated\n'
+    )
+    const [entry] = JSON.parse((await run({ dependencies }, { json: true })).stdout).outdated
+    expect(entry).toMatchObject({
+      advisoriesByVersion: { '1.0.1': [], '2.0.0': [] },
+      notOffered: [{ version: '1.0.1', reason: 'deprecated' }],
+      vulnerability: { fixedByRange: false, fixedByLatest: true },
+    })
+
+    // Both of these start above it.
+    for (const range of ['1.0.1', '^1.0.1']) {
+      const fixed = await run({ dependencies: { retracted: range } }, { check: true })
+      expect(fixed.stdout).not.toContain('vuln')
+    }
+  }, 30_000)
 
   it('says that nothing fixes a hole only when that is true for every version', async () => {
     const manifest = { dependencies: { hopeless: '^1.0.0' } }

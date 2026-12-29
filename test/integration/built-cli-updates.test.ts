@@ -49,7 +49,7 @@ describe('the built CLI', () => {
         const { stdout } = await project.inup(['--agent'])
         expect(stdout).toContain('with a compatible update: 1, with a breaking one: 2')
         expect(section(stdout, 'Vulnerable: a compatible update fixes it')).toBeUndefined()
-        expect(section(stdout, 'Vulnerable: only a breaking update fixes it')).toContain(
+        expect(section(stdout, 'Vulnerable: a breaking update fixes it')).toContain(
           '- zero-only 0.2.3 → 0.9.0: high, 1 advisory\n'
         )
         expect(stdout).toContain('- zero 0.2.3 → 0.2.9, breaking 0.9.0\n')

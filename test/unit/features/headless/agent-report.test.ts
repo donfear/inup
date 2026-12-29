@@ -6,7 +6,10 @@ import {
   buildHeadlessReport,
   renderAgentReport,
 } from '../../../../src/features/headless'
-import type { HeadlessRunFindings } from '../../../../src/features/headless/report'
+import {
+  type HeadlessRunFindings,
+  renderPlainReport,
+} from '../../../../src/features/headless/report'
 import type { NotOffered, PackageInfo } from '../../../../src/shared/types'
 import { makePackageInfo } from '../../../fixtures/package-info-factory'
 import { makeAdvisory as advisory, knownFor } from '../../../helpers/known-advisories'
@@ -154,7 +157,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
         '- worse ^1.0.0 → 1.1.0: critical, 2 advisories, worst: `Hole 2` https://github.com/advisories/GHSA-2',
         '- easy ^1.0.0 → 1.1.0: low, `Hole 1` https://github.com/advisories/GHSA-1',
       ])
-      expect(section(report, 'Vulnerable: only a breaking update fixes it')).toEqual([
+      expect(section(report, 'Vulnerable: a breaking update fixes it')).toEqual([
         '- hard ^1.0.0 → 1.1.0, breaking 2.0.0: high, 2 advisories, worst: `Hole 4` https://github.com/advisories/GHSA-4',
       ])
       expect(section(report, 'Vulnerable: no update fixes everything')).toEqual([
@@ -168,7 +171,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
     it('list every advisory in a short report', () => {
       const report = render([hard], {}, { holes })
 
-      expect(section(report, 'Vulnerable: only a breaking update fixes it')).toEqual([
+      expect(section(report, 'Vulnerable: a breaking update fixes it')).toEqual([
         '- hard ^1.0.0 → 1.1.0, breaking 2.0.0: high, 2 advisories',
         '  - high: `Hole 4` (affects <2.0.0) https://github.com/advisories/GHSA-4',
         '  - high: `Hole 5` (affects <1.0.1) https://github.com/advisories/GHSA-5',
@@ -279,11 +282,68 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       const holes = new Map([zod, vite].map((one) => [one, [advisory(1, '<1.5.0')]]))
       const report = render([zod, vite], {}, { holes })
       expect(
-        section(report, 'Vulnerable: only an update outside the declared range fixes it')?.[0]
+        section(report, 'Vulnerable: an update outside the declared range fixes it')?.[0]
       ).toBe('- zod ~1.0.0 → 1.9.0: high, 1 advisory')
-      expect(section(report, 'Vulnerable: only a breaking update fixes it')?.[0]).toBe(
+      expect(section(report, 'Vulnerable: a breaking update fixes it')?.[0]).toBe(
         '- vite ^1.0.0 → 2.0.0: high, 1 advisory'
       )
+    })
+
+    describe('that fix a vulnerability, next to a version in the range that is not offered', () => {
+      const gone = (version: string): NotOffered => ({ version, reason: 'deprecated' })
+      const says = (
+        affected: string,
+        overrides: Partial<PackageInfo>,
+        inUse?: string
+      ): { agent?: string; text?: string } => {
+        const vite = breaking('vite', overrides)
+        const [all, holes] = [[vite], new Map([[vite, [advisory(1, affected)]]])]
+        const installed = new Map([[vite, inUse]])
+        const known = knownFor(all, holes, installed, true)
+        const vulnerabilities = summarizeVulnerabilities(all, known, installed)
+        const text = renderPlainReport(all, vulnerabilities, all, { known, installed })
+        const [agent] = render(all, {}, { holes, installed }).match(/^- vite .*/m) ?? []
+        return { agent, text: /→ (fixed .*)\]/.exec(text)?.[1] }
+      }
+
+      it('name that one, because it changes less', () => {
+        expect(says('<1.0.1', { notOffered: [gone('1.0.1')] })).toEqual({
+          agent:
+            '- vite ^1.0.0 → 2.0.0: high, 1 advisory; 1.0.1 fixes it too, but inup does not offer it, because it is deprecated',
+          text: 'fixed by latest, and by 1.0.1, which is deprecated',
+        })
+      })
+
+      it.each([
+        ['it has the hole as well', '<1.0.2', { notOffered: [gone('1.0.1')] }, undefined],
+        ['it is outside the range too', '<1.0.1', { notOffered: [gone('2.1.0')] }, undefined],
+        ['it is a prerelease', '<1.0.1', { notOffered: [gone('1.0.2-rc.1')] }, undefined],
+        ['it is older than the installed one', '<1.0.1', { notOffered: [gone('1.0.1')] }, '1.0.2'],
+      ])('do not when %s', (_, affected, overrides, inUse) => {
+        const { agent, text } = says(affected, overrides, inUse)
+        expect(agent).toMatch(/^- vite \^1\.0\.0 → 2\.0\.0: high, 1 advisory/)
+        expect(agent).not.toContain('too')
+        expect(text).toBe('fixed by latest')
+      })
+
+      it('say it once when nothing on offer is a fix', () => {
+        const notOffered = [gone('1.0.1')]
+        const { agent, text } = says('1.0.0 || 2.0.0', {
+          notOffered,
+          newerVersions: () => notOffered,
+        })
+        expect(agent).toBe(
+          '- vite ^1.0.0 → 2.0.0: high, 1 advisory; 1.0.1 fixes it, but inup does not offer it, because it is deprecated'
+        )
+        expect(text).toBe('fixed by 1.0.1, which is deprecated')
+      })
+
+      it('do not when a compatible update is enough', () => {
+        const both = { rangeVersion: '1.0.2', hasRangeUpdate: true, notOffered: [gone('1.0.1')] }
+        const { agent, text } = says('<1.0.1', both)
+        expect(agent).toBe('- vite ^1.0.0 → 1.0.2, breaking 2.0.0: high, 1 advisory')
+        expect(text).toBe('fixed by range upgrade')
+      })
     })
 
     it('says when the range allows one that may break', () => {
@@ -370,7 +430,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
     it('is no fix', () => {
       const holes = new Map([[both, [advisory(1, '<1.1.0'), advisory(2, '1.1.0 || 1.1.1', 'low')]]])
       const report = render([both], {}, { holes })
-      expect(section(report, 'Vulnerable: only a breaking update fixes it')?.[0]).toBe(
+      expect(section(report, 'Vulnerable: a breaking update fixes it')?.[0]).toBe(
         '- both ^1.0.0 → 1.1.0, breaking 2.0.0: high, 1 advisory; 1.1.0 has a known vulnerability too: low, `Hole 2` https://github.com/advisories/GHSA-2'
       )
       expect(section(report, 'Next steps')?.join()).not.toContain('only the updates that fix')

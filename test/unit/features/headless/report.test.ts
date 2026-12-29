@@ -181,7 +181,7 @@ describe('renderPlainReport', () => {
     const text = renderPlainReport([byRange, byLatest, unfixed], vulns)
 
     expect(text).toContain('[vuln: 1 high → fixed by range upgrade]')
-    expect(text).toContain('[vuln: 2 high → fixed by latest only]')
+    expect(text).toContain('[vuln: 2 high → fixed by latest]')
     expect(text).toContain('[vuln: 2 high → not fixed by upgrade]')
     expect(text).toContain('3 with known vulnerabilities')
 

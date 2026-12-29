@@ -170,11 +170,11 @@ describe('what is said about the vulnerabilities of a version', () => {
         ])
 
         const { stdout } = await agent({ swiper: '^6.5.0' })
-        expect(section(stdout, 'Vulnerable: only a breaking update fixes it')).toContain(
+        expect(section(stdout, 'Vulnerable: a breaking update fixes it')).toContain(
           '- swiper ^6.5.0 → 6.8.4, breaking 12.1.2: critical, 1 advisory; 6.8.4 has a known vulnerability too: critical, GHSA-next https://github.com/advisories/GHSA-next\n'
         )
         const plain = await run({ swiper: '^6.5.0' }, { flags: ['--check'] })
-        expect(plain.stdout).toContain('[vuln: 1 critical → fixed by latest only]')
+        expect(plain.stdout).toContain('[vuln: 1 critical → fixed by latest]')
       },
       SLOW
     )
@@ -187,7 +187,7 @@ describe('what is said about the vulnerabilities of a version', () => {
           swiper: '^6.8.4',
         })
         expect(stdout).toContain('vulnerable: 1.')
-        expect(section(stdout, 'Vulnerable: only a breaking update fixes it')).toContain(
+        expect(section(stdout, 'Vulnerable: a breaking update fixes it')).toContain(
           '- swiper ^6.8.4 → 12.1.2: critical, 1 advisory, the installed 6.8.4 is affected too\n  - critical: GHSA-next'
         )
 

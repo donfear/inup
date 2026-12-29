@@ -1,6 +1,6 @@
 import { countHeldPackages, type Held, packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
-import { notOfferedLines } from '../../shared/offers'
+import { describeNotOffered, notOfferedLines } from '../../shared/offers'
 import type { CooldownHold, HeldVersion, PackageInfo } from '../../shared/types'
 import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
 import {
@@ -14,7 +14,9 @@ import {
   describeFix,
   fixOutOfReach,
   type HeadlessVulnerability,
+  isUpgrade,
   type KnownAdvisories,
+  unofferedFixInRange,
   type VersionAdvisory,
 } from '../audit'
 import type { ReleaseHistory } from '../changelog'
@@ -273,8 +275,9 @@ export function renderPlainReport(
   outdated: PackageInfo[],
   vulnerabilities: VulnerabilityMap,
   all: PackageInfo[] = outdated,
-  { cooldown, auditFailures = [], unreadable = [], ignored = [] }: HeadlessRunFindings = {}
+  findings: HeadlessRunFindings = {}
 ): string {
+  const { cooldown, auditFailures = [], unreadable = [], ignored = [] } = findings
   const failed = failedLookupNames(all).length
   const notices = cooldown
     ? describeCooldownNotices(cooldownNotices(vulnerabilities), cooldown)
@@ -315,7 +318,7 @@ export function renderPlainReport(
         // With ignoreMajor in effect the actionable target is the in-range bump,
         // so the arrow points there instead of at the suppressed major.
         const displayTarget = pkg.majorIgnored ? pkg.rangeVersion : pkg.latestVersion
-        return `${pkg.name}  ${pkg.currentVersion} → ${displayTarget}  [${pkg.type}]${major}${vulnMarker(pkg, vulnerabilities.get(pkg))}${deprecated}`
+        return `${pkg.name}  ${pkg.currentVersion} → ${displayTarget}  [${pkg.type}]${major}${vulnMarker(pkg, vulnerabilities.get(pkg), findings)}${deprecated}`
       })
     )
     const fileCount = new Set(outdated.map((pkg) => pkg.packageJsonPath)).size
@@ -452,14 +455,27 @@ function unfixedLines(unfixed: ReturnType<typeof withoutUpdate>): string[] {
 }
 
 /** A compact `[vuln: N sev → verdict]` tag for the plain report; '' when there are none. */
-function vulnMarker(pkg: PackageInfo, vulnerability: HeadlessVulnerability | undefined): string {
+function vulnMarker(
+  pkg: PackageInfo,
+  vulnerability: HeadlessVulnerability | undefined,
+  { known, installed }: HeadlessRunFindings
+): string {
   if (!vulnerability) return ''
   const { count, highestSeverity, fixedByRange, fixedByLatest, fixUnknown, heldFix } = vulnerability
+  const { name, currentVersion } = pkg
+  const nearer = unofferedFixInRange(
+    currentVersion,
+    pkg.notOffered,
+    (version) =>
+      known?.of(name, version)?.length === 0 &&
+      isUpgrade(currentVersion, version, installed?.get(pkg))
+  )
+  const too = nearer ? `, and by ${nearer.version}, which is ${describeNotOffered(nearer)}` : ''
   // Prefer the cheaper fix: if the in-range bump already clears it, that's the safer action.
   const verdict = fixedByRange
     ? 'fixed by range upgrade'
     : fixedByLatest
-      ? 'fixed by latest only'
+      ? `fixed by latest${too}`
       : (fixOutOfReach(pkg, vulnerability) ??
         (fixUnknown ? 'not checked whether an upgrade fixes it' : 'not fixed by upgrade'))
   let held = ''

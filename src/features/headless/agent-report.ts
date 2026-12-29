@@ -6,7 +6,7 @@ import { isPackageName } from '../../shared/package-names'
 import { shellArgument } from '../../shared/shell-argument'
 import { longestBacktickRun } from '../../shared/untrusted-text'
 import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
-import { isAffected, type VersionAdvisory, worstFirst } from '../audit'
+import { isAffected, unofferedFixInRange, type VersionAdvisory, worstFirst } from '../audit'
 import type { ReleaseHistory } from '../changelog'
 import { quoted } from './quoted-report'
 import type { HeadlessReport, HeadlessReportEntry, HeadlessVulnerableWithoutUpdate } from './types'
@@ -63,8 +63,8 @@ type Entry = HeadlessReportEntry &
 /** What a vulnerable package needs, in the order of the report. */
 const OUTLOOKS = {
   compatible: 'a compatible update fixes it',
-  beyond: 'only an update outside the declared range fixes it',
-  breaking: 'only a breaking update fixes it',
+  beyond: 'an update outside the declared range fixes it',
+  breaking: 'a breaking update fixes it',
   held: 'the fix is held back',
   notOffered: 'the fix is a version that inup does not offer',
   none: 'no update fixes everything',
@@ -196,18 +196,24 @@ function openAdvisories(
   }
 }
 
-/** Which version fixes everything, as far as the registries were asked about it. */
-function outlookOf({ compatible, beyond, breaks, known, installed, entry }: Row): string {
-  const { majorIgnored, latest, vulnerability } = entry
-  const targets = { compatible, [breaks ? 'breaking' : 'beyond']: beyond }
-  const isFix = (version: string | undefined) =>
+/** Whether a version fixes everything, as far as the registries were asked about it. */
+function isFix({ known, installed }: Row, version: string | undefined): boolean {
+  return (
     version !== undefined &&
     known.get(version)?.length === 0 &&
     // One that is older than the installed version is no way forward.
     ![...installed].some((one) => one !== undefined && newer(one, version))
-  const [fix] = Object.entries(targets).find(([, version]) => isFix(version)) ?? []
+  )
+}
+
+/** Which version fixes everything. */
+function outlookOf(row: Row): string {
+  const { compatible, beyond, breaks, known, entry } = row
+  const { majorIgnored, latest, vulnerability } = entry
+  const targets = { compatible, [breaks ? 'breaking' : 'beyond']: beyond }
+  const [fix] = Object.entries(targets).find(([, version]) => isFix(row, version)) ?? []
   if (fix) return fix
-  if (vulnerability?.heldFix || vulnerability?.ignoredFix || (majorIgnored && isFix(latest))) {
+  if (vulnerability?.heldFix || vulnerability?.ignoredFix || (majorIgnored && isFix(row, latest))) {
     return 'held'
   }
   if (vulnerability?.notOfferedFix) return 'notOffered'
@@ -247,7 +253,7 @@ function describe(row: Row, detailed: boolean): string[] {
     const too = isVulnerable ? ' too' : ''
     facts.push(`${version} has ${holes}${too}: ${vulnerabilityFact(more, false)}`)
   }
-  if (isVulnerable) facts.push(...noFixFacts(row))
+  if (isVulnerable) facts.push(...noFixFacts(row), ...nearerFixFacts(row))
   if (compatible && [...row.declared].some((one) => isBreakingUpgrade(one, compatible))) {
     facts.push(`the range allows ${compatible}, but every 0.0.x release may break something`)
   }
@@ -354,6 +360,18 @@ function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
     )
   }
   return facts
+}
+
+/** Where only an update outside the range is on offer: the version in it that has the fix as well. */
+function nearerFixFacts(row: Row): string[] {
+  if (isFix(row, row.compatible) || !isFix(row, row.beyond)) return []
+  const [declared] = row.declared
+  const nearer = unofferedFixInRange(declared, row.entry.notOffered, (one) => isFix(row, one))
+  return nearer
+    ? [
+        `${nearer.version} fixes it too, but inup does not offer it, because it is ${describeNotOffered(nearer)}`,
+      ]
+    : []
 }
 
 function vulnerabilityFact(advisories: VersionAdvisory[], detailed: boolean): string {
