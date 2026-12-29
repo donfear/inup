@@ -231,6 +231,8 @@ describe('registry-config', () => {
       for (const name of names) registryTargetFor(name)
       return npmConfigIssues()
     }
+    /** Its path in slashes: a backslash before `${` keeps the variable from being filled in. */
+    const inApp = (name: string) => `${app.replaceAll('\\', '/')}/${name}`
     const emptyIn = (name: string) =>
       `registry in ${name} is empty, so packages without a registry of their own scope are not looked up`
 
@@ -261,14 +263,14 @@ describe('registry-config', () => {
     it.each(['userconfig', 'npm_globalconfig', 'prefix'])(
       'does the same for %s in a variable',
       (name) => {
-        vi.stubEnv(`npm_config_${name}`, join(app, '${INUP_TEST_SECRET}'))
+        vi.stubEnv(`npm_config_${name}`, inApp('${INUP_TEST_SECRET}'))
         const folder = name === 'prefix' ? join(app, SECRET, 'etc') : app
         mkdirSync(folder, { recursive: true })
         writeFileSync(join(folder, name === 'prefix' ? 'npmrc' : SECRET), 'registry=\n')
 
         const issues = issuesFor(['plain'])
         expect(issues).toHaveLength(1)
-        expect(issues[0]).toContain(`=${join(app, '${INUP_TEST_SECRET}')} in the environment`)
+        expect(issues[0]).toContain(`=${inApp('${INUP_TEST_SECRET}')} in the environment`)
         expect(issues[0]).not.toContain(SECRET)
       }
     )
@@ -322,14 +324,14 @@ describe('registry-config', () => {
     })
 
     it('names it the same way where the versions of a package manager disagree', () => {
-      vi.stubEnv('npm_config_userconfig', join(app, '${INUP_TEST_SECRET}.rc'))
+      vi.stubEnv('npm_config_userconfig', inApp('${INUP_TEST_SECRET}.rc'))
       writeFileSync(join(app, `${SECRET}.rc`), 'registry=https://user.example/\n')
       const yarnrc = join(app, '.yarnrc.yml')
       writeFileSync(yarnrc, 'npmRegistryServer: "https://yarnrc.example"\n')
       useNpmConfigFrom(app, 'yarn')
       registryTargetFor('plain')
 
-      const userconfig = join(app, '${INUP_TEST_SECRET}.rc')
+      const userconfig = inApp('${INUP_TEST_SECRET}.rc')
       expect(npmConfigIssues()).toEqual([
         `which of ${yarnrc} and the file named by userconfig=${userconfig} in the environment names the registry depends on the version of yarn, so packages without a registry of their own scope are not looked up. "packageManager" in package.json can say which version it is`,
       ])

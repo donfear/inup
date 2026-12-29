@@ -225,7 +225,8 @@ describe('inup --agent when something could not be checked', () => {
     return { ...run, everything: [run.stdout, run.stderr, ...log].join('\n') }
   }
 
-  it(
+  // Windows calls a name that is too long a missing file, and a missing file is no error.
+  it.skipIf(process.platform === 'win32')(
     'never fills a variable into the path of a file that it names',
     async () => {
       const written = `./${'a'.repeat(240)}${'${MADEUP_TOKEN}'}`
