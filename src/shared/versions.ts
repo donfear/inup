@@ -171,15 +171,22 @@ export function noteOn(
 }
 
 /**
- * Where in `versions`, the newest first, those begin that `isPast` holds for, as it does for all that
- * are older than one of them. A list can have thousands, and this reads a dozen.
+ * Where in `newestFirst` those begin that `isPast` holds for, as it does for all that are older than
+ * one of them. A list can have thousands, and this reads a dozen. What semver can't read counts for
+ * neither side: a list can end up with one before the place.
  */
-export function placeOf(versions: string[], isPast: (version: semver.SemVer) => boolean): number {
-  let [from, to] = [0, versions.length]
+export function placeOf(
+  newestFirst: string[],
+  isPast: (version: semver.SemVer) => boolean
+): number {
+  let [from, to] = [0, newestFirst.length]
   while (from < to) {
     const middle = (from + to) >> 1
-    if (isPast(new semver.SemVer(versions[middle]))) to = middle
-    else from = middle + 1
+    let probe = middle
+    let version = semver.parse(newestFirst[probe])
+    while (!version && probe + 1 < to) version = semver.parse(newestFirst[++probe])
+    if (!version || isPast(version)) to = middle
+    else from = probe + 1
   }
   return from
 }
@@ -405,34 +412,28 @@ function rangeTargetCeiling(
 }
 
 /**
- * Newest candidate above the installed version and below `ceiling` (exclusive). Compared by
- * semver precedence, so the input order does not matter and prereleases rank natively
- * (1.0.0-beta.2 < 1.0.0-rc.3 < 1.0.0).
+ * Newest candidate above the installed version and below `ceiling` (exclusive), by semver
+ * precedence, so prereleases rank natively (1.0.0-beta.2 < 1.0.0-rc.3 < 1.0.0).
+ *
+ * The candidates have to be the newest first, as the lists of `parseVersions` are: everything that
+ * is new enough to be out of reach is skipped by a binary search, and the first that fits is it.
  */
 function newestBelow(
   installed: semver.SemVer,
-  candidates: string[],
+  newestFirst: string[],
   ceiling: string
 ): string | null {
-  const installedIsStable = installed.prerelease.length === 0
   const upperBound = new semver.SemVer(ceiling)
-  let best: semver.SemVer | null = null
-  let bestVersion: string | null = null
-  for (const version of candidates) {
-    const parsed = semver.parse(version)
-    if (!parsed) continue // Skip invalid versions
+  const start = placeOf(newestFirst, (version) => version.compare(upperBound) < 0)
+  for (let place = start; place < newestFirst.length; place++) {
+    const version = semver.parse(newestFirst[place])
+    if (!version) continue
+    if (version.compare(installed) <= 0) return null
     // A stable install is never offered a prerelease, even if one leaks into the list.
-    if (installedIsStable && parsed.prerelease.length > 0) continue
-    if (
-      semver.gt(parsed, installed) &&
-      semver.lt(parsed, upperBound) &&
-      (best === null || semver.gt(parsed, best))
-    ) {
-      best = parsed
-      bestVersion = version
-    }
+    if (installed.prerelease.length === 0 && version.prerelease.length > 0) continue
+    return newestFirst[place]
   }
-  return bestVersion
+  return null
 }
 
 /**
@@ -444,14 +445,14 @@ function newestBelow(
  */
 export function findRangeTargetVersion(
   specifier: string,
-  candidates: string[],
+  newestFirst: string[],
   holdBreaking = false
 ): string | null {
   const installed = parseCurrentVersion(specifier)
   if (!installed) {
     return null
   }
-  return newestBelow(installed, candidates, rangeTargetCeiling(specifier, installed, holdBreaking))
+  return newestBelow(installed, newestFirst, rangeTargetCeiling(specifier, installed, holdBreaking))
 }
 
 /**
@@ -461,7 +462,7 @@ export function findRangeTargetVersion(
  */
 export function findHighestPatchVersion(
   installedVersion: string,
-  allVersions: string[],
+  newestFirst: string[],
   holdBreaking = false
 ): string | null {
   const installed = parseCurrentVersion(installedVersion)
@@ -472,7 +473,7 @@ export function findHighestPatchVersion(
   const rangeCeiling = rangeTargetCeiling(installedVersion, installed, holdBreaking)
   return newestBelow(
     installed,
-    allVersions,
+    newestFirst,
     semver.lt(rangeCeiling, nextMinor) ? rangeCeiling : nextMinor
   )
 }

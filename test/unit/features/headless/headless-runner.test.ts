@@ -77,7 +77,7 @@ const OUTDATED = {
   currentVersion: '^0.27.0',
   rangeVersion: '0.27.2',
   latestVersion: '1.16.1',
-  allVersions: ['0.27.0', '0.27.1', '0.27.2', '1.0.0', '1.16.1'],
+  allVersions: ['1.16.1', '1.0.0', '0.27.2', '0.27.1', '0.27.0'],
   type: 'dependencies',
   packageJsonPath: '/repo/package.json',
   isOutdated: true,
@@ -92,7 +92,7 @@ const MINOR_ONLY = {
   currentVersion: '~2.0.0',
   rangeVersion: '2.3.0',
   latestVersion: '2.3.0',
-  allVersions: ['2.0.0', '2.1.0', '2.3.0'],
+  allVersions: ['2.3.0', '2.1.0', '2.0.0'],
   type: 'dependencies',
   packageJsonPath: '/repo/package.json',
   isOutdated: true,
@@ -149,7 +149,7 @@ const LODASH_DEP = {
   currentVersion: '^4.0.0',
   rangeVersion: '4.18.1',
   latestVersion: '5.0.0',
-  allVersions: ['4.0.0', '4.0.1', '4.18.1', '5.0.0'],
+  allVersions: ['5.0.0', '4.18.1', '4.0.1', '4.0.0'],
   type: 'dependencies',
   packageJsonPath: '/repo/package.json',
   isOutdated: true,
@@ -880,7 +880,7 @@ describe('HeadlessRunner.run', () => {
     }
 
     it('reads up on each outdated package once, over everything the upgrade passes', async () => {
-      const older = { ...OUTDATED, currentVersion: '~0.26.0', allVersions: ['0.26.0', '0.26.1'] }
+      const older = { ...OUTDATED, currentVersion: '~0.26.0', allVersions: ['0.26.1', '0.26.0'] }
       // On the prerelease channel, so its newest version is a newer one.
       const newer = {
         ...OUTDATED,
@@ -1222,7 +1222,7 @@ describe('HeadlessRunner.run', () => {
       const held = {
         ...OUTDATED,
         latestVersion: '1.0.0', // 1.16.1 was withheld; the effective latest is older
-        allVersions: ['0.27.0', '0.27.1', '0.27.2', '1.0.0'],
+        allVersions: ['1.0.0', '0.27.2', '0.27.1', '0.27.0'],
         heldByCooldown: {
           version: '1.16.1',
           publishedAt: '2026-09-17T00:00:00.000Z',
@@ -1251,7 +1251,7 @@ describe('HeadlessRunner.run', () => {
       const held = {
         ...OUTDATED,
         latestVersion: '1.0.0',
-        allVersions: ['0.27.0', '0.27.1', '0.27.2', '1.0.0'],
+        allVersions: ['1.0.0', '0.27.2', '0.27.1', '0.27.0'],
         heldByCooldown: {
           version: '1.16.1',
           publishedAt: '2026-09-17T00:00:00.000Z',

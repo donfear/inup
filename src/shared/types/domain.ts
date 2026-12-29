@@ -118,7 +118,7 @@ export interface PackageInfo {
   deprecated?: string // npm deprecation message for the latest version, if any
   enginesNode?: string // declared engines.node range for the latest version, if any
   vulnerability?: VulnerabilitySummary // Security vulnerability info (loaded on demand)
-  allVersions?: string[] // The versions up to the ones on offer, as far as the package's own channel goes
+  allVersions?: string[] // Up to the ones on offer, of the own channel: the skipped ones first, then the newest first
   skippedVersions?: string[] // Of those, the newer ones that are not for every target: deprecated, or a prerelease only the latest goes to
   notOffered?: NotOffered[] // What would be on offer otherwise, and why it is not
   newerVersions?: () => NotOffered[] // Every newer stable version, the lowest first, with why it isn't on offer in case it isn't

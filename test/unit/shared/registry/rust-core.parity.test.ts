@@ -3,7 +3,14 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
+import * as semver from 'semver'
 import { afterAll, describe, expect, it } from 'vitest'
+import {
+  readEtag,
+  setEtagCacheEnabled,
+  setEtagCacheRoot,
+  writeEtag,
+} from '../../../../src/shared/http/etag-store'
 import {
   activeCore,
   configureNativeCore,
@@ -139,6 +146,56 @@ const encodings: Record<string, (body: Buffer) => Buffer> = {
 
 const tmp = mkdtempSync(join(tmpdir(), 'inup-rust-parity-'))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
+
+// The range and patch targets are found by a binary search, so this is what everything rests on.
+describe('the lists of versions are the newest first', () => {
+  // In no order, with some that semver can't read between them.
+  const numbers = Array.from({ length: 300 }, (_, i) => (i * 7919) % 300)
+  const keys = numbers.flatMap((n) => [
+    `${n % 4}.${n % 25}.${n % 3}`,
+    `${n % 3}.0.0-${['alpha', 'beta', 'rc'][n % 3]}.${n}`,
+    `1.0.0-canary.${n % 5}+${n}`,
+    ...(n % 50 ? [] : ['not-a-version', `0${n}.1.0`, `1.${n}`, `2.0.9007199254740992${n}`]),
+  ])
+  const text = JSON.stringify({ versions: Object.fromEntries(keys.map((key) => [key, {}])) })
+
+  const expectSorted = ({
+    allVersions,
+    prereleaseVersions = [],
+  }: ReturnType<typeof parseVersions>) => {
+    for (const list of [allVersions, prereleaseVersions]) {
+      expect(list.length).toBeGreaterThan(100)
+      expect(list.filter((version) => !semver.valid(version))).toEqual([])
+      expect(list.filter((version, i) => i > 0 && semver.gt(version, list[i - 1]))).toEqual([])
+    }
+  }
+
+  it('out of the registry document, and out of the cache entry written from it', () => {
+    setEtagCacheRoot(join(tmp, 'sorted'))
+    setEtagCacheEnabled(true)
+    const parsed = parseVersions(text)
+    expectSorted(parsed)
+    writeEtag('sorted', 'W/"1"', parsed)
+    expectSorted(readEtag('sorted')!.data)
+    setEtagCacheRoot(null)
+    setEtagCacheEnabled(false)
+  })
+
+  it.skipIf(!built && !required)('out of the native core, and out of its cache entry', async () => {
+    configureNativeCore({ enabled: true })
+    setRustCoreEnvironment({ load: testRequire, download: async () => 'unused' })
+    const file = join(tmp, 'sorted-native.json')
+    const result = await packumentDecoder()!({
+      raw: Buffer.from(text),
+      encoding: '',
+      cache: { file, etag: 'W/"1"' },
+    })
+    expectSorted(result)
+    expectSorted(JSON.parse(readFileSync(file, 'utf8')).data)
+    configureNativeCore({ enabled: false })
+    setRustCoreEnvironment(null)
+  })
+})
 
 describe.skipIf(!built && !required)('native core parity', () => {
   afterAll(() => {
