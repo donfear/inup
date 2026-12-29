@@ -10,9 +10,11 @@ import { describe, expect, it } from 'vitest'
 const ROOT = resolve(__dirname, '../..')
 const FOLDERS = ['src', 'action', 'scripts', 'test/lab']
 
-/** The calls that leave the language open. What a call is given ends at the first `)` for this. */
+/** The calls that leave the language open. What a call is given may have brackets of its own. */
 function callsWithoutLanguage(source: string): string[] {
-  const calls = source.matchAll(/(?:\.localeCompare|\.toLocale[A-Z]\w*|\bIntl\.\w+)\(([^)]*)\)/g)
+  const calls = source.matchAll(
+    /(?:\.localeCompare|\.toLocale[A-Z]\w*|\bIntl\.\w+)(?=\(((?:[^()]|\([^()]*\))*)\))/g
+  )
   return [...calls].filter(([, given]) => !/['"]en\b/.test(given)).map(([call]) => call)
 }
 
@@ -37,6 +39,7 @@ describe('the language of the machine', () => {
 
   it.each([
     'a.localeCompare(b)',
+    "a.localeCompare(b.toLocaleLowerCase(), 'en')",
     'a.localeCompare(b.name, undefined, { numeric: true })',
     'count.toLocaleString()',
     'name.toLocaleLowerCase()',
@@ -44,6 +47,7 @@ describe('the language of the machine', () => {
   ])('finds %s', (source) => expect(callsWithoutLanguage(source)).toEqual([expect.any(String)]))
 
   it.each([
+    "a.localeCompare(String(b), 'en')",
     "a.localeCompare(b, 'en')",
     "a.localeCompare(\n  b,\n  'en'\n)",
     "date.toLocaleDateString('en-GB')",

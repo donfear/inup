@@ -109,6 +109,7 @@ describe('the order of what the detector finds', () => {
     write('packages/c/package.json', { optionalDependencies: { shared: '2.0.0-beta.1' } })
     write('packages/d/package.json', { dependencies: { shared: 'catalog:new' } })
     write('packages/e/package.json', { dependencies: { shared: 'catalog:legacy' } })
+    write('packages/f/package.json', { optionalDependencies: { shared: '^2.0.0' } })
 
     const { packages, declaredVersions } = await scan()
 
@@ -119,6 +120,7 @@ describe('the order of what the detector finds', () => {
       '^2.0.0 dependencies legacy',
       '^2.0.0 dependencies new',
       '^2.0.0 devDependencies packages/b/package.json',
+      '^2.0.0 optionalDependencies packages/f/package.json',
       '^2.0.0 peerDependencies packages/a/package.json',
       '~2.0.0 dependencies packages/a-b/package.json',
       '^10.0.0 devDependencies package.json',
