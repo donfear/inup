@@ -4,7 +4,7 @@ import https from 'node:https'
 import { POOL_CONNECTIONS } from '../config/constants'
 
 /**
- * Minimal GET and POST client on Node's built-in `http`/`https` modules: the TypeScript
+ * Minimal GET client on Node's built-in `http`/`https` modules: the TypeScript
  * registry transport, used whenever the native one is not.
  *
  * - One keep-alive agent per protocol, capped at the adaptive controller's
@@ -31,9 +31,6 @@ export interface HttpResponse {
 }
 
 export interface HttpRequestOptions {
-  method?: 'GET' | 'POST'
-  /** What a POST sends. */
-  body?: string
   /** Path including query, e.g. `/@scope%2Fname`. */
   path: string
   headers: Record<string, string>
@@ -47,13 +44,10 @@ export class SilenceTimeoutError extends Error {
   override readonly name = 'SilenceTimeoutError'
 }
 
-const pool = (maxSockets: number) => ({
-  'http:': new http.Agent({ keepAlive: true, maxSockets, scheduling: 'lifo' }),
-  'https:': new https.Agent({ keepAlive: true, maxSockets, scheduling: 'lifo' }),
-})
-
-// A POST doesn't wait behind the lookups for a connection: its time limit would run meanwhile.
-const agents = { GET: pool(POOL_CONNECTIONS), POST: pool(Number.POSITIVE_INFINITY) }
+const agents = {
+  'http:': new http.Agent({ keepAlive: true, maxSockets: POOL_CONNECTIONS, scheduling: 'lifo' }),
+  'https:': new https.Agent({ keepAlive: true, maxSockets: POOL_CONNECTIONS, scheduling: 'lifo' }),
+}
 
 function bodyOf(response: IncomingMessage): HttpResponseBody {
   return {
@@ -74,7 +68,6 @@ export function httpRequest(origin: string, options: HttpRequestOptions): Promis
   const url = new URL(origin)
   const protocol = url.protocol === 'http:' ? 'http:' : 'https:'
   const client = protocol === 'http:' ? http : https
-  const { method = 'GET' } = options
 
   return new Promise((resolve, reject) => {
     const request = client.request(
@@ -84,9 +77,9 @@ export function httpRequest(origin: string, options: HttpRequestOptions): Promis
         hostname: url.hostname.replace(/^\[(.*)\]$/, '$1'),
         port: url.port || undefined,
         path: options.path,
-        method,
+        method: 'GET',
         headers: options.headers,
-        agent: agents[method][protocol],
+        agent: agents[protocol],
         signal: options.signal,
       },
       (response) => {
@@ -110,13 +103,9 @@ export function httpRequest(origin: string, options: HttpRequestOptions): Promis
         new SilenceTimeoutError(`no response headers within ${options.silenceTimeoutMs} ms`)
       )
     }, options.silenceTimeoutMs)
-    request.on('error', (error: NodeJS.ErrnoException) => {
+    request.on('error', (error) => {
       clearTimeout(timer)
-      // The server closed a kept connection as the request went out. A POST here only asks, so it is
-      // asked again. The lookups have retries of their own.
-      if (method === 'POST' && request.reusedSocket && error.code === 'ECONNRESET') {
-        resolve(httpRequest(origin, options))
-      } else reject(error)
+      reject(error)
     })
     // Every request closes, however it ends, and not every end is an `error` or a `response`: a
     // `101 Switching Protocols` answer is neither. After one of those two this changes nothing.
@@ -124,6 +113,6 @@ export function httpRequest(origin: string, options: HttpRequestOptions): Promis
       clearTimeout(timer)
       reject(new Error('the connection closed without an answer'))
     })
-    request.end(options.body)
+    request.end()
   })
 }

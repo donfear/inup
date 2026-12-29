@@ -29,6 +29,7 @@ vi.mock('../../src/shared/config', async (importOriginal) => ({
   AUDIT_BODY_TIMEOUT_MS: 800,
 }))
 
+import { VulnerabilityAuditController } from '../../src/features/audit/vulnerability-audit-controller'
 import {
   fetchVulnerabilities,
   type RegistryAuditFailure,
@@ -57,7 +58,7 @@ type Reply = (response: ServerResponse, asked: Asked) => void
 
 const listening: (() => Promise<void>)[] = []
 
-async function serve(reply: Reply) {
+async function serve(reply: Reply, host = '127.0.0.1') {
   const asked: Asked[] = []
   const server = createServer((incoming, response) => {
     const chunks: Buffer[] = []
@@ -74,12 +75,13 @@ async function serve(reply: Reply) {
       reply(response, one)
     })
   })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  await new Promise<void>((resolve) => server.listen(0, host, resolve))
   listening.push(async () => {
     server.closeAllConnections()
     await new Promise((resolve) => server.close(resolve))
   })
-  return { asked, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }
+  const { port } = server.address() as AddressInfo
+  return { asked, origin: `http://${host.includes(':') ? `[${host}]` : host}:${port}` }
 }
 
 const answer: Reply = (response) => {
@@ -132,6 +134,13 @@ describe('the advisory request', () => {
       },
     })
     expect(asked[0].headers['user-agent']).toBeTruthy()
+  })
+
+  it('asks a registry at an IPv6 address', async () => {
+    const server = await serve(answer, '::1')
+    target.origin = server.origin
+
+    expect((await audit()).found).toEqual([HOLE])
   })
 
   it.each([
@@ -191,9 +200,9 @@ describe('the advisory request', () => {
     expect(asked).toHaveLength(1)
   })
 
-  it('says that nothing answers there', async () => {
+  it.each(['http', 'https'])('says that nothing answers there over %s', async (protocol) => {
     // Port 9 (discard) is closed on any developer machine or CI runner.
-    target.origin = 'http://127.0.0.1:9'
+    target.origin = `${protocol}://127.0.0.1:9`
 
     expect(await audit()).toEqual({ found: undefined, messages: ['fetch failed'] })
   })
@@ -315,6 +324,26 @@ describe('the advisory request', () => {
     direct.mockRestore()
   })
 
+  it('says so when `fetch` gets an answer that is not ok', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:9')
+    const { found, messages } = await ask((response) => response.writeHead(500).end('broken'))
+
+    expect(found).toBeUndefined()
+    expect(messages).toEqual(['API returned HTTP 500'])
+  })
+
+  it('keeps the status of an answer whose body cannot even be let go of', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:9')
+    const cancel = vi.fn(() => Promise.reject(new TypeError('terminated')))
+    const direct = vi.spyOn(globalThis, 'fetch')
+    direct.mockResolvedValueOnce({ ok: false, status: 500, body: { cancel } } as never)
+    target.origin = 'http://127.0.0.1:9'
+
+    expect(await audit()).toEqual({ found: undefined, messages: ['API returned HTTP 500'] })
+    expect(cancel).toHaveBeenCalledOnce()
+    direct.mockRestore()
+  })
+
   it('gives up when the server closes every connection it is asked on', async () => {
     let closing = false
     const server = await serve((response, asked) => {
@@ -342,6 +371,29 @@ describe('the advisory request', () => {
 
     expect(await audit()).toEqual({ found: undefined, messages: ['no answer within 0.4 s'] })
     expect(asked).toBe(3)
+  })
+
+  it('hangs up when the picker is done, and asks nothing more', async () => {
+    let hungUp: Promise<unknown> | undefined
+    const server = await serve((_response, { socket }) => {
+      hungUp = new Promise((resolve) => socket.once('close', resolve))
+    })
+    target.origin = server.origin
+    const controller = new VulnerabilityAuditController()
+    controller.prefetch([{ name: 'vuln', version: '1.0.0' }])
+    await vi.waitFor(() => expect(server.asked).toHaveLength(1))
+
+    const from = Date.now()
+    controller.stop()
+    await hungUp
+    const audit = await controller.getDeclaredAudit()
+    // Well before the time limit, which is 400 ms here.
+    expect(Date.now() - from).toBeLessThan(300)
+    expect([...(audit?.failed ?? [])]).toEqual(['vuln@1.0.0'])
+
+    controller.prefetch([{ name: 'vuln', version: '1.0.0' }])
+    await controller.getDeclaredAudit()
+    expect(server.asked).toHaveLength(1)
   })
 
   it('sends no token that no header can carry, and does not quote it', async () => {
@@ -514,5 +566,126 @@ describe('the advisory request of the built CLI', () => {
 
     expect(vulnerable(trusted.report)).toEqual(['vuln'])
     expect(posted).toEqual(['{"vuln":["1.0.0"]}'])
+  })
+})
+
+/*
+ * An answer that inup is done with must not keep the process alive. Only a process of its own shows
+ * that: a connection that nobody reads stays open until the time limit for a silent one.
+ */
+describe('a run of the built CLI ends with its report', () => {
+  let project: Awaited<ReturnType<typeof createCliProject>>
+
+  beforeAll(async () => {
+    project = await createCliProject({})
+  }, 120_000)
+
+  afterAll(async () => {
+    await project.close()
+  })
+
+  const ADVISORIES = '/-/npm/v1/security/advisories/bulk'
+
+  async function report(reply: Reply, env: Record<string, string> = {}) {
+    const registry = await serve((response, asked) => {
+      if (asked.method === 'POST') return reply(response, asked)
+      response.setHeader('content-type', 'application/json')
+      const versions = ['1.0.0', '2.0.0'].map((version) => [version, { name: 'vuln', version }])
+      response.end(
+        JSON.stringify({
+          name: 'vuln',
+          'dist-tags': { latest: '2.0.0' },
+          versions: Object.fromEntries(versions),
+        })
+      )
+    })
+    project.reset({ 'package.json': { name: 'p', dependencies: { vuln: '1.0.0' } } })
+    project.write('.npmrc', `registry=${registry.origin}/\n`)
+    const run = await project.inup(['--json', '--minimum-release-age', '0'], { env })
+    const posts = registry.asked.filter((one) => one.method === 'POST')
+    return { ...run, report: JSON.parse(run.stdout), posts }
+  }
+
+  /** Headers and the start of a body whose rest never comes. */
+  const stalls =
+    (status: number, headers: Record<string, string> = {}): Reply =>
+    (response) => {
+      response.writeHead(status, headers)
+      response.write('{"error":')
+    }
+  const says =
+    (status: number, body = '', headers: Record<string, string> = {}): Reply =>
+    (response) => {
+      response.writeHead(status, headers).end(body)
+    }
+
+  /** A server that leaves HTTP, and the connection open. */
+  const switches: Reply = (_response, { socket }) => {
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
+    )
+  }
+
+  // With a proxy variable set the request is `fetch`; without `NODE_USE_ENV_PROXY` it goes direct.
+  const transports = [
+    ['node:http', {}],
+    ['fetch', { HTTP_PROXY: 'http://127.0.0.1:9' }],
+  ] as const
+
+  describe.each(transports)('over %s', (_transport, env) => {
+    it.each([
+      ['401', says(401, '{"error":"log in"}')],
+      ['403', says(403, 'no')],
+      ['an empty 404', says(404)],
+      ['500', says(500, '{}')],
+      ['500 whose body stops', stalls(500)],
+      ['a large 500', says(500, 'x'.repeat(5_000_000))],
+      ['302, which is not followed', says(302, 'moved', { location: '/moved' })],
+      ['302 whose body stops', stalls(302, { location: '/moved' })],
+      ['307 with no place to go', says(307, 'moved')],
+      ['307 to an unusable address', says(307, 'moved', { location: 'file:///etc' })],
+      ['200 that is no JSON', says(200, '<html>')],
+      ['200 of another shape', says(200, '[]')],
+      ['101 with an upgrade', switches],
+      ['101 without one', says(101)],
+      ['401 whose body stops', stalls(401)],
+      ['an upgrade that says 200', says(200, '', { upgrade: 'websocket', connection: 'upgrade' })],
+    ])(
+      'after %s',
+      async (_what, reply) => {
+        const run = await report(reply, env)
+
+        expect(run.report.unaudited.map((one: any) => one.packages)).toEqual([['vuln']])
+        expect(run.report.outdated[0].auditFailed).toBe(true)
+        expect(run.lingered).toBeLessThan(2000)
+      },
+      60_000
+    )
+
+    it('after a redirect whose own body stops', async () => {
+      const run = await report((response, asked) => {
+        if (asked.url === ADVISORIES) return stalls(307, { location: '/moved' })(response, asked)
+        answer(response, asked)
+      }, env)
+
+      expect(run.report.outdated[0].vulnerability.advisories).toHaveLength(1)
+      expect(run.lingered).toBeLessThan(2000)
+    }, 60_000)
+
+    it('after a connection that is reset while the answer comes, and does not ask again', async () => {
+      let answered = false
+      const run = await report((response, asked) => {
+        if (!answered) {
+          answered = true
+          return answer(response, asked)
+        }
+        response.writeHead(200, { 'content-length': '500' })
+        response.write('{', () => setTimeout(() => asked.socket.resetAndDestroy(), 50))
+      }, env)
+
+      expect(run.posts).toHaveLength(2)
+      expect(run.report.outdated[0].vulnerability.fixUnknown).toBe(true)
+      expect(run.lingered).toBeLessThan(2000)
+    }, 60_000)
   })
 })

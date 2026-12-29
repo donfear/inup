@@ -83,7 +83,8 @@ export class KnownAdvisories {
    */
   async ask(
     questions: Iterable<{ name: string; versions: string[] }>,
-    onFailure: (failure: AuditFailure) => void = () => undefined
+    onFailure: (failure: AuditFailure) => void = () => undefined,
+    signal?: AbortSignal
   ): Promise<void> {
     const open = new Map<string, Set<string>>()
     for (const { name, versions } of questions) {
@@ -104,6 +105,7 @@ export class KnownAdvisories {
     const failed = new Set<string>()
     const found = await fetchVulnerabilities(packages, {
       expected,
+      signal,
       onFailure: ({ registry, packages: names, message }) => {
         for (const name of names) failed.add(name)
         const versionsOf = (name: string) =>

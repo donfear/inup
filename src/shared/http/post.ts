@@ -1,6 +1,7 @@
+import http, { type IncomingHttpHeaders, type IncomingMessage } from 'node:http'
+import https from 'node:https'
 import { promisify } from 'node:util'
 import { brotliDecompress, gunzip, inflate, inflateRaw } from 'node:zlib'
-import { httpRequest } from './http-request'
 
 const unzip = promisify(gunzip)
 const unbrotli = promisify(brotliDecompress)
@@ -25,75 +26,154 @@ async function decompress(raw: Buffer, encoding = ''): Promise<Buffer> {
   return body
 }
 
-/** As much of a `fetch` response as a POST is read for. */
+/** A finished answer, as much of a `fetch` response as is read: nothing of it is left open. */
 export interface PostResponse {
   status: number
   ok: boolean
   headers: { get(name: string): string | null }
-  body: { cancel(): Promise<void> } | null
+  /** The body of an answer that is `ok`. No other body is read. */
   json(): Promise<unknown>
 }
 
 export interface PostOptions {
   headers: Record<string, string>
   body: string
+  /** Ends the request wherever it is. Every time limit is set by it. */
   signal: AbortSignal
-  /** For an answer that stops coming. Whoever asks sets the limit on the whole of it by `signal`. */
-  silenceTimeoutMs: number
+  /** Called when an answer that is `ok` has begun, before its body is waited for. */
+  onBody?: () => void
 }
 
 /** Node.js applies these to `fetch`, when it is told to, and not to a client of `node:http`. */
 const PROXY_VARIABLES = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']
 
+const agents = {
+  'http:': new http.Agent({ keepAlive: true }),
+  'https:': new https.Agent({ keepAlive: true }),
+}
+
+const isOk = (status: number) => status >= 200 && status < 300
+
+/** The body as `fetch` reads it: without a byte order mark. */
+const answerOf = (
+  status: number,
+  headers: PostResponse['headers'],
+  body: ArrayBuffer | Buffer
+): PostResponse => ({
+  status,
+  ok: isOk(status),
+  headers,
+  json: async () => JSON.parse(new TextDecoder().decode(body)),
+})
+
+interface Received {
+  status: number
+  headers: IncomingHttpHeaders
+  /** As it came, still packed. Empty unless the status is ok. */
+  body: Buffer
+}
+
 /**
- * A POST that answers as `fetch` does, and fails with its words. It goes over `node:http`, like the
- * registry lookups: loading `fetch` takes as much work as a fifth of a small report. With a proxy
- * set it is `fetch` all the same. A redirect is returned, not followed.
+ * One request over `node:http`, from its start to the last byte that is wanted of its answer. It is
+ * the only one that holds the request: every way to the end goes through `end`, which takes effect
+ * once, and a request whose answer was not read to its end is destroyed with its connection. So
+ * nothing is left that would keep Node.js running.
  */
-export async function post(url: URL, options: PostOptions): Promise<PostResponse> {
-  const { headers, body, signal, silenceTimeoutMs } = options
-  if (PROXY_VARIABLES.some((name) => process.env[name])) {
-    return fetch(url.href, { method: 'POST', headers, body, signal, redirect: 'manual' })
-  }
+function send(url: URL, options: PostOptions): Promise<Received> {
+  const { headers, body, signal, onBody } = options
+  const protocol = url.protocol === 'http:' ? 'http:' : 'https:'
 
-  /** An abort is told as itself: cut off half way, `node:http` calls it a lost connection. */
-  const failure = (message: string, cause: unknown) =>
-    signal.aborted ? signal.reason : new TypeError(message, { cause })
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason)
 
-  const response = await httpRequest(url.origin, {
+    // As options, not as the URL: what stands in front of `request` in a process reads those.
+    const request = (protocol === 'http:' ? http : https).request({
+      protocol,
+      // URL keeps IPv6 literals bracketed; the socket layer wants them bare.
+      hostname: url.hostname.replace(/^\[(.*)\]$/, '$1'),
+      port: url.port,
+      path: `${url.pathname}${url.search}`,
+      method: 'POST',
+      agent: agents[protocol],
+      headers: { ...headers, 'accept-encoding': 'gzip, deflate, br', 'user-agent': 'node' },
+    })
+    let response: IncomingMessage | undefined
+    let ended = false
+    const end = (settle: () => void) => {
+      if (ended) return
+      ended = true
+      signal.removeEventListener('abort', abort)
+      if (!response?.readableEnded) request.destroy()
+      settle()
+    }
+    const abort = () => end(() => reject(signal.reason))
+    const fail = (cause?: unknown) => {
+      const message = response ? 'terminated' : 'fetch failed'
+      end(() => reject(new TypeError(message, { cause })))
+    }
+    signal.addEventListener('abort', abort, { once: true })
+
+    request.on('response', (answer) => {
+      response = answer
+      const status = answer.statusCode as number
+      const chunks: Buffer[] = []
+      const done = () =>
+        end(() => resolve({ status, headers: answer.headers, body: Buffer.concat(chunks) }))
+      // Nothing is made of another answer's body, so none of it is waited for.
+      if (!isOk(status)) return done()
+
+      onBody?.()
+      answer.on('data', (chunk) => chunks.push(chunk))
+      answer.on('end', done)
+      answer.on('error', fail)
+    })
+    request.on('error', (error: NodeJS.ErrnoException) => {
+      // The server closed a kept connection as the request went out. It only asks, so it is asked
+      // again. Once an answer has begun, a lost connection is that answer's to report.
+      if (!response && request.reusedSocket && error.code === 'ECONNRESET') {
+        end(() => resolve(send(url, options)))
+      } else fail(error)
+    })
+    // Every request closes, however it ends: a `101 Switching Protocols` answer only does that.
+    request.on('close', () => {
+      if (!response) fail()
+    })
+    request.end(body)
+  })
+}
+
+async function postWithFetch(url: URL, options: PostOptions): Promise<PostResponse> {
+  const { headers, body, signal, onBody } = options
+  const answer = await fetch(url.href, {
     method: 'POST',
-    path: `${url.pathname}${url.search}`,
-    headers: { ...headers, 'accept-encoding': 'gzip, deflate, br', 'user-agent': 'node' },
+    headers,
     body,
     signal,
-    silenceTimeoutMs,
-  }).catch((error) => {
-    throw failure('fetch failed', error)
+    redirect: 'manual',
   })
+  if (!answer.ok) {
+    await answer.body?.cancel().catch(() => {})
+    return answerOf(answer.status, answer.headers, new ArrayBuffer(0))
+  }
+  onBody?.()
+  return answerOf(answer.status, answer.headers, await answer.arrayBuffer())
+}
 
-  const { statusCode: status, headers: received } = response
-  const read = async () => {
-    const chunks: Buffer[] = []
-    for await (const chunk of response.body) chunks.push(chunk)
-    return decompress(Buffer.concat(chunks), received['content-encoding'])
+/**
+ * A POST that answers as `fetch` does, and fails with its words. It goes over `node:http`: loading
+ * `fetch` takes as much work as a fifth of a small report. With a proxy set it is `fetch` all the
+ * same. A redirect is returned, not followed. The answer is complete when it is returned.
+ */
+export async function post(url: URL, options: PostOptions): Promise<PostResponse> {
+  if (PROXY_VARIABLES.some((name) => process.env[name])) return postWithFetch(url, options)
+
+  const { status, headers, body } = await send(url, options)
+  const plain = await decompress(body, headers['content-encoding']).catch((cause) => {
+    throw new TypeError('terminated', { cause })
+  })
+  const get = (name: string) => {
+    const value = headers[name]
+    return value === undefined ? null : String(value)
   }
-  return {
-    status,
-    ok: status >= 200 && status < 300,
-    headers: {
-      get: (name) => {
-        const value = received[name]
-        return value === undefined ? null : String(value)
-      },
-    },
-    // Nothing is made of it, so it doesn't matter whether all of it came.
-    body: { cancel: () => response.body.dump().catch(() => {}) },
-    json: async () => {
-      const raw = await read().catch((error) => {
-        throw failure('terminated', error)
-      })
-      // As `fetch` reads it: without a byte order mark.
-      return JSON.parse(new TextDecoder().decode(raw))
-    },
-  }
+  return answerOf(status, { get }, plain)
 }

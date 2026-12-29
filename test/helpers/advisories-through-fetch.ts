@@ -8,6 +8,10 @@ import type { PostOptions } from '../../src/shared/http/post'
  * with this turned off: test/integration/advisory-request.test.ts and advisory-report.test.ts.
  */
 vi.mock('../../src/shared/http/post', () => ({
-  post: (url: URL, { headers, body, signal }: PostOptions) =>
-    fetch(url.href, { method: 'POST', headers, body, signal, redirect: 'manual' }),
+  post: async (url: URL, { headers, body, signal, onBody }: PostOptions) => {
+    const init = { method: 'POST', headers, body, signal, redirect: 'manual' } as const
+    const answer = await fetch(url.href, init)
+    if (answer.ok) onBody?.()
+    return answer
+  },
 }))

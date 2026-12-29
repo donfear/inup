@@ -291,6 +291,7 @@ export class UpgradeRunner {
       process.exit(2)
     } finally {
       scanController.abort()
+      this.ui.stopSecurityAudit()
     }
   }
 
