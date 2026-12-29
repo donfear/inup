@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Scripted runs (`--json`, `--agent`, `--check`, `--apply`) finish a few milliseconds sooner: putting the package names in order no longer starts Node.js's language support. The order is the same, on every machine.
+
 ### Fixed
 
 - Reports and scripted runs take less processor time again. 1.9.2 used more than 1.9.1 on every one of them, from a fifth more on a small project to about three times as much in a workspace of 2,000 packages: it worked out the same answers again for each declaration. On five public projects, timed side by side with `--json --no-audit` in two rounds, a first run takes 2 to 65 % less time than with 1.9.2, and a repeated one 7 to 30 % less. Compared with 1.9.1, a first run still takes 0.03 to 0.1 seconds longer, in part because 1.9.1 did not apply the cooldown of your package manager, and a repeated one at most 0.06 seconds. The reports and what inup writes are the same.
