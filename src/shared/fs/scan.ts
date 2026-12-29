@@ -60,12 +60,21 @@ export interface PackageJsonScanOptions {
 interface Folder {
   /** The way to it from the root that the scan was given. */
   path: string
-  /** The same string where that is the same: there can be a hundred thousand of them. */
-  realPath: string
+  /**
+   * The same string where that is the same: there can be a hundred thousand of them. None where
+   * only the disk can tell.
+   */
+  realPath?: string
   depth: number
 }
 
 type PendingLink = Pick<Folder, 'path' | 'depth'> & { isDirectory: boolean }
+
+/**
+ * A name with such a character can come out of `readdir` in another form than out of `realpath`:
+ * exFAT and FAT32 take an accented letter apart in the one and not in the other.
+ */
+const BEYOND_ASCII = /[\u0080-\uffff]/
 
 /** What the names in `folder` follow, as `join` puts them together, but once for all of them. */
 const prefixOf = (folder: string) => join(folder, '_').slice(0, -1)
@@ -282,8 +291,12 @@ export async function findAllPackageJsonFilesAsync(
     }
   }
 
-  async function processDirectory({ path: dir, realPath, depth }: Folder): Promise<void> {
-    if (depth > maxDepth || visitedPaths.has(realPath)) {
+  async function processDirectory({ path: dir, realPath: known, depth }: Folder): Promise<void> {
+    if (depth > maxDepth) {
+      return
+    }
+    const realPath = await (known ?? realPathOf(dir))
+    if (realPath === null || visitedPaths.has(realPath)) {
       return
     }
     visitedPaths.add(realPath)
@@ -304,7 +317,8 @@ export async function findAllPackageJsonFilesAsync(
     reportProgress(dir)
 
     const prefix = prefixOf(dir)
-    // Of an entry that is no link, the real path follows from that of its folder: no need to ask.
+    // Of an entry that is no link, the real path follows from that of its folder. It is asked for
+    // only where the name can be written in two ways, so that a link to it gets the same one.
     const realPrefix = prefixOf(realPath)
     const isOwnPath = realPrefix === prefix
 
@@ -349,8 +363,12 @@ export async function findAllPackageJsonFilesAsync(
         continue
       }
       const real = isOwnPath ? fullPath : realPrefix + file
-      if (isDirectory) schedule({ path: fullPath, realPath: real, depth: depth + 1 })
-      else addPackageJson(fullPath, real)
+      if (!isDirectory) {
+        addPackageJson(fullPath, real)
+      } else {
+        const realPath = BEYOND_ASCII.test(file) ? undefined : real
+        schedule({ path: fullPath, realPath, depth: depth + 1 })
+      }
     }
   }
 

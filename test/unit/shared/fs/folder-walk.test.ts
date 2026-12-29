@@ -287,6 +287,41 @@ describe('a folder that two links lead to', () => {
   })
 })
 
+/**
+ * exFAT and FAT32 give a name with an accent out of readdir in two characters and out of realpath
+ * in one. A disk here keeps a name as it is, so realpath is made to answer like theirs.
+ */
+describe('a disk that writes a name in two ways', () => {
+  const asRead = 'cafe\u0301'
+
+  const composing = (fails = '') => {
+    const original = fsPromises.realpath.bind(fsPromises)
+    vi.spyOn(fsPromises, 'realpath').mockImplementation((async (path: string) => {
+      if (fails && path.endsWith(fails)) throw new Error('EPERM')
+      return (await original(path)).normalize('NFC')
+    }) as typeof fsPromises.realpath)
+  }
+
+  it('does not make two packages of one that a link leads to', async () => {
+    file('package.json')
+    file(`${asRead}/inner/package.json`)
+    link(asRead, 'linked')
+    composing()
+
+    const found = await findAllPackageJsonFilesAsync(root)
+
+    expect(found).toEqual([join(root, 'package.json'), join(root, asRead, 'inner', 'package.json')])
+  })
+
+  it('passes over such a folder without a real path, as any other', async () => {
+    file('package.json')
+    file(`${asRead}/package.json`)
+    composing(asRead)
+
+    expect(await findAllPackageJsonFilesAsync(root)).toEqual([join(root, 'package.json')])
+  })
+})
+
 describe('readFolder', () => {
   it('passes on the folders, the links and the package.json, in any case', async () => {
     for (const path of ['src', 'Package.json.d']) folder(path)

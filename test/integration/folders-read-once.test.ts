@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, promises, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  promises,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix, relative, sep } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
@@ -169,4 +177,31 @@ describe('the folders of a project', () => {
 
     expect(await run()).toEqual(before)
   })
+
+  // Such a folder can be entered, and its package.json read by that path. Windows and root can list
+  // it all the same.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
+    ['npm', []],
+    ['pnpm', [expect.stringContaining('packages/a is 1.0.0')]],
+  ] as const)(
+    "keep a member in a folder that can't be listed, in a %s workspace",
+    async (manager, warnings) => {
+      workspace(manager)
+      if (manager === 'pnpm') {
+        write('pnpm-workspace.yaml', 'packages:\n  - "**"\nlinkWorkspacePackages: true\n')
+      }
+      const member = join(root, 'packages/a')
+      chmodSync(member, 0o111)
+
+      try {
+        // `a` is not the one of the registry. What it depends on itself goes unchecked.
+        expect(await report('.')).toEqual(['b-dep'])
+      } finally {
+        chmodSync(member, 0o755)
+      }
+
+      expect(mocks.fetchPackageVersions.mock.calls.flatMap(([names]) => names)).toEqual(['b-dep'])
+      expect(vi.mocked(console.warn).mock.calls.map(String)).toEqual(warnings)
+    }
+  )
 })
