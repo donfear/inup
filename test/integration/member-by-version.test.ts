@@ -465,7 +465,7 @@ describe('what the detector says of a member', () => {
     cli.write('packages/broken/package.json', '{ "name": "broken",')
     const { warnings, packages } = await load()
 
-    expect(warnings).toContain(join('packages', 'broken', 'package.json'))
+    expect(warnings).toContain('packages/broken/package.json')
     expect(warnings.match(/broken/g)).toHaveLength(1)
     expect(packages.map((one) => one.name)).toEqual(['chalk'])
   })
