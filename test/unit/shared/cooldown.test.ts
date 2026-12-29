@@ -7,8 +7,9 @@ import {
   packagesWithHolds,
   releaseAgeExemption,
   takeEarlyHint,
+  versionsInCooldown,
 } from '../../../src/shared/cooldown'
-import type { ParsedVersions } from '../../../src/shared/versions'
+import type { OfferedVersions, ParsedVersions } from '../../../src/shared/versions'
 
 const NOW = Date.parse('2026-09-18T12:00:00.000Z')
 const minutesAgo = (n: number) => new Date(NOW - n * 60_000).toISOString()
@@ -29,7 +30,7 @@ const parsed = (over: Partial<ParsedVersions> = {}): ParsedVersions => ({
 })
 
 const run = (
-  data: ParsedVersions,
+  data: OfferedVersions,
   over: Partial<Parameters<typeof applyReleaseAgeCooldown>[1]> = {}
 ) =>
   applyReleaseAgeCooldown(data, {
@@ -102,17 +103,7 @@ describe('applyReleaseAgeCooldown', () => {
     expect(decision.data).toBe(data)
   })
 
-  it('drops the health signals when the cooldown moves the latest', () => {
-    // deprecated/enginesNode describe 1.2.0. Re-stamping them onto 1.1.0 would
-    // attribute a warning to a version it was never about.
-    const decision = run(parsed({ deprecated: 'use 2.x', enginesNode: '>=20' }))
-
-    expect(decision.data.latestVersion).toBe('1.1.0')
-    expect(decision.data.deprecated).toBeUndefined()
-    expect(decision.data.enginesNode).toBeUndefined()
-  })
-
-  it('keeps the health signals when only a version below the latest was withheld', () => {
+  it('keeps the latest when only a version below it was withheld', () => {
     const data = parsed({
       latestVersion: '2.0.0',
       allVersions: ['2.0.0', '1.0.5', '1.0.0'],
@@ -121,16 +112,12 @@ describe('applyReleaseAgeCooldown', () => {
         '1.0.5': minutesAgo(5), // a fresh backport, not the latest
         '1.0.0': minutesAgo(20_000),
       },
-      deprecated: 'really about 2.0.0',
-      enginesNode: '>=18',
     })
 
     const decision = run(data)
 
     expect(decision.data.latestVersion).toBe('2.0.0')
     expect(decision.data.allVersions).toEqual(['2.0.0', '1.0.0'])
-    expect(decision.data.deprecated).toBe('really about 2.0.0')
-    expect(decision.data.enginesNode).toBe('>=18')
   })
 
   it('falls back to the installed version when every release is too young', () => {
@@ -214,6 +201,32 @@ describe('applyReleaseAgeCooldown', () => {
       // 3.0.0 > 2.0.0-rc.2, and both were withheld.
       expect(decision.held).toMatchObject({ version: '3.0.0', count: 2 })
       expect(decision.withheldTotal).toBe(2)
+    })
+
+    it('holds the prerelease that the tag is on, and stays within the channel until then', () => {
+      const tagged = (age: number): OfferedVersions => ({
+        ...withPrereleases(),
+        latestVersion: '3.0.0-beta.1',
+        taggedPrerelease: '3.0.0-beta.1',
+        publishTimes: {
+          '2.0.0-rc.2': minutesAgo(5),
+          '2.0.0-rc.1': minutesAgo(10_000),
+          '3.0.0-beta.1': minutesAgo(age),
+        },
+      })
+      const onRc = { installed: semver.parse('2.0.0-rc.0'), specifier: '2.0.0-rc.0' }
+      const fresh = run(tagged(5), onRc)
+      expect(fresh.data).toMatchObject({ latestVersion: '2.0.0-rc.1', taggedPrerelease: undefined })
+      expect(fresh.held).toMatchObject({ version: '3.0.0-beta.1', count: 2 })
+      expect(fresh.withheldTotal).toBe(2)
+
+      const old = run(tagged(10_000), onRc)
+      expect(old.data).toMatchObject({
+        latestVersion: '3.0.0-beta.1',
+        taggedPrerelease: '3.0.0-beta.1',
+      })
+      // What the range would have got still counts.
+      expect(old.held).toMatchObject({ version: '2.0.0-rc.2', count: 1 })
     })
 
     it('never falls back onto the prerelease pool when the stable channel empties', () => {
@@ -367,8 +380,7 @@ describe('applyReleaseAgeCooldown', () => {
   })
 
   it('does not report a release that the project never takes anyway', () => {
-    // ignoreMajor: 2.0.0 would not be offered without the cooldown either. A 0.3.0 that an exact
-    // 0.2.3 reaches in range is offered, so it is reported.
+    // ignoreMajor: 2.0.0 would not be offered without the cooldown either.
     const data = freshBackport()
     data.publishTimes = { '2.0.0': minutesAgo(1), '1.0.2': minutesAgo(5) }
     const neverOffered = (version: string) => semver.gte(version, '2.0.0')
@@ -376,17 +388,27 @@ describe('applyReleaseAgeCooldown', () => {
       '1.0.2',
     ])
 
+    // Nor a version the range allows but the config doesn't: every 0.0.z is a breaking one.
     const below1 = parsed({
-      latestVersion: '0.3.0',
-      allVersions: ['0.3.0', '0.2.3'],
-      publishTimes: { '0.3.0': minutesAgo(5) },
+      latestVersion: '0.0.5',
+      allVersions: ['0.0.5', '0.0.3'],
+      publishTimes: { '0.0.5': minutesAgo(5) },
     })
-    const pinned = {
-      installed: semver.parse('0.2.3'),
-      specifier: '0.2.3',
-      neverOffered: () => true,
-    }
-    expect(run(below1, pinned).held).toMatchObject({ version: '0.3.0' })
+    const tilde = { installed: semver.parse('0.0.3'), specifier: '~0.0.3' }
+    expect(run(below1, tilde).held).toMatchObject({ version: '0.0.5' })
+    expect(run(below1, { ...tilde, neverOffered: () => true }).held).toBeUndefined()
+  })
+
+  it('lists such releases apart from the held ones, the lowest first', () => {
+    const data = freshBackport()
+    data.allVersions = ['3.0.0', ...data.allVersions]
+    data.publishTimes = { '3.0.0': minutesAgo(1), '2.0.0': minutesAgo(9), '1.0.2': minutesAgo(5) }
+    const neverOffered = (version: string) => semver.gte(version, '2.0.0')
+    expect(run(data, { neverOffered }).heldMajors).toEqual([
+      { version: '2.0.0', publishedAt: minutesAgo(9), ageMinutes: 9, eligibleInMinutes: 51 },
+      { version: '3.0.0', publishedAt: minutesAgo(1), ageMinutes: 1, eligibleInMinutes: 59 },
+    ])
+    expect(run(data).heldMajors).toEqual([])
   })
 
   it('still reports a hold that is newer than everything on offer', () => {
@@ -530,6 +552,25 @@ describe('versions exempt from the cooldown', () => {
   it('has nothing to exempt from a registry without publish times', () => {
     const data = parsed({ publishTimes: undefined })
     expect(run(data, { exemptRanges: ['1.2.0'] }).data).toBe(data)
+  })
+})
+
+describe('versionsInCooldown', () => {
+  const versions = ['1.0.0', '1.1.0', '1.2.0', '1.3.0']
+  const old = '2020-01-01T00:00:00.000Z'
+  const fresh = new Date().toISOString()
+  const times = { '1.0.0': old, '1.1.0': fresh, '1.2.0': fresh }
+
+  it('has the versions inside the window, without the exempt ones and those without a time', () => {
+    const window = { minimumReleaseAgeMinutes: WINDOW }
+    expect([...versionsInCooldown(versions, times, window)]).toEqual(['1.1.0', '1.2.0'])
+    const exempting = { ...window, exemptRanges: ['1.2.0'] }
+    expect([...versionsInCooldown(versions, times, exempting)]).toEqual(['1.1.0'])
+    expect(versionsInCooldown(versions, undefined, window).size).toBe(0)
+  })
+
+  it('has none without a cooldown', () => {
+    expect(versionsInCooldown(versions, times, { minimumReleaseAgeMinutes: 0 }).size).toBe(0)
   })
 })
 

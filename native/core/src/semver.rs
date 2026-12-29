@@ -9,8 +9,8 @@ use crate::packument::is_js_whitespace;
 const MAX_LENGTH: usize = 256;
 const MAX_SAFE_INTEGER: &str = "9007199254740991";
 
-/// `/^[0-9]+\.[0-9]+\.[0-9]+$/`: the stable-version filter in parseVersions.
-/// Leading zeros are allowed here, exactly like the regex.
+/// Three numbers and nothing else: the stable-version filter in parseVersions,
+/// for keys that `Version::parse` can read.
 pub fn is_strict_triple(s: &str) -> bool {
   let mut parts = 0;
   for part in s.split('.') {
@@ -37,16 +37,6 @@ pub struct Version<'a> {
 }
 
 impl<'a> Version<'a> {
-  /// For keys that already passed `is_strict_triple`.
-  pub fn from_triple(s: &'a str) -> Self {
-    let mut parts = s.splitn(3, '.');
-    let mut next = || parts.next().unwrap_or("0");
-    Version {
-      core: [next(), next(), next()],
-      prerelease: Vec::new(),
-    }
-  }
-
   /// `semver.valid(input) !== null` under node-semver's strict FULL grammar:
   /// optional `v`, no leading zeros, core numbers <= MAX_SAFE_INTEGER.
   pub fn parse(input: &'a str) -> Option<Self> {

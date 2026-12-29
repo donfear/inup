@@ -11,12 +11,36 @@ const HOUR = 3_600_000
  * JavaScript: `test/e2e` runs without a build step.
  *
  * `packages` has the hours since each version came out, `advisories` what the audit answers.
+ * `latest` is on the highest stable version, unless `tags` has another for the package, or null for
+ * none. `deprecated` has the message of each deprecated version.
  *
  * @param {Record<string, Record<string, number>>} packages
  * @param {Record<string, { severity: string, vulnerable_versions: string }>} advisories
+ * @param {{ tags?: Record<string, string | null>, deprecated?: Record<string, Record<string, string>> }} more
  */
-export async function startRegistry(packages, advisories = {}) {
-  const registry = { url: '', auditStatus: 200, close: async () => {} }
+export async function startRegistry(
+  packages,
+  advisories = {},
+  { tags = {}, deprecated = {} } = {}
+) {
+  const registry = {
+    url: '',
+    auditStatus: 200,
+    /** How many more requests to the audit are answered with 200, whatever `auditStatus` is. */
+    auditsAnswered: 0,
+    close: async () => {},
+  }
+
+  // Like npm's: only about the versions that were asked about, and with the same id every time.
+  // Unlike npm's, also about prereleases.
+  const advisoryFor = (name, versions) => {
+    const advisory = advisories[name]
+    const isAffected = (version) =>
+      semver.satisfies(version, advisory.vulnerable_versions, { includePrerelease: true })
+    if (!advisory || !versions.some(isAffected)) return undefined
+    const id = Object.keys(advisories).indexOf(name)
+    return { id, title: name, url: `u/${name}`, ...advisory }
+  }
 
   const server = createServer((request, response) => {
     const path = decodeURIComponent(new URL(String(request.url), 'http://localhost').pathname)
@@ -31,12 +55,17 @@ export async function startRegistry(packages, advisories = {}) {
       request.on('end', () => {
         const raw = Buffer.concat(chunks)
         const zipped = request.headers['content-encoding'] === 'gzip'
-        const asked = Object.keys(JSON.parse((zipped ? gunzipSync(raw) : raw).toString() || '{}'))
-        const found = asked.filter((name) => advisories[name])
-        const list = (name, id) => [{ id, title: name, url: `u/${name}`, ...advisories[name] }]
+        const asked = Object.entries(
+          JSON.parse((zipped ? gunzipSync(raw) : raw).toString() || '{}')
+        )
         answer(
-          Object.fromEntries(found.map((name, id) => [name, list(name, id)])),
-          registry.auditStatus
+          Object.fromEntries(
+            asked.flatMap(([name, versions]) => {
+              const found = advisoryFor(name, versions)
+              return found ? [[name, [found]]] : []
+            })
+          ),
+          registry.auditsAnswered-- > 0 ? 200 : registry.auditStatus
         )
       })
       return
@@ -49,9 +78,11 @@ export async function startRegistry(packages, advisories = {}) {
     const ages = packages[name]
     if (!ages) return answer({ error: 'not found' }, 404)
     const versions = semver.rsort(Object.keys(ages))
+    const highest = versions.find((v) => !semver.prerelease(v)) ?? versions[0]
+    const latest = name in tags ? tags[name] : highest
     const document = {
       name,
-      'dist-tags': { latest: versions.find((v) => !semver.prerelease(v)) ?? versions[0] },
+      'dist-tags': latest === null ? {} : { latest },
       versions: Object.fromEntries(
         versions.map((version) => {
           const file = tarball(name, version)
@@ -61,7 +92,8 @@ export async function startRegistry(packages, advisories = {}) {
             integrity: `sha512-${hash('sha512', 'base64')}`,
             shasum: hash('sha1', 'hex'),
           }
-          return [version, { name, version, dist }]
+          const message = deprecated[name]?.[version]
+          return [version, { name, version, dist, ...(message ? { deprecated: message } : {}) }]
         })
       ),
     }
@@ -86,7 +118,7 @@ export async function startRegistry(packages, advisories = {}) {
 }
 
 /** A package with nothing but its package.json in it. */
-function tarball(name, version) {
+export function tarball(name, version) {
   const body = Buffer.from(JSON.stringify({ name, version }))
   const octal = (value, length) => `${value.toString(8).padStart(length - 1, '0')}\0`
   const header = Buffer.alloc(512)

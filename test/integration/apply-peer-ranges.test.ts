@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 /**
  * `--apply` never rewrites a peer range. A peer range states which host versions a library
  * supports; raising its floor silently drops support for everything below it. The same package
- * declared as a dependency is still bumped.
+ * declared as a dependency is still bumped, and so is a pnpm catalog entry that is both.
  *
  * Runs the real chain — `runCli` → `PackageDetector` → `HeadlessRunner` → `PackageUpgrader` —
  * over a real temp manifest. Only the registry, the audit and the install are stubbed.
@@ -113,4 +113,31 @@ describe('--apply leaves peer ranges untouched', () => {
       logSpy.mockRestore()
     }
   )
+
+  it('raises one only through a pnpm catalog entry that others install, and says whose', async () => {
+    writeFileSync(
+      join(projectDir, 'pnpm-workspace.yaml'),
+      'catalog:\n  lodash: ^4.0.0\n  react: ^18.0.0\n'
+    )
+    const manifest = {
+      name: '@demo/ui',
+      peerDependencies: { lodash: 'catalog:', react: 'catalog:' },
+      devDependencies: { lodash: 'catalog:' },
+    }
+    writeFileSync(join(projectDir, 'package.json'), JSON.stringify(manifest))
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await runCli({ dir: projectDir, exclude: '', ignore: '', maxDepth: '10', apply: true })
+
+    expect(readFileSync(join(projectDir, 'pnpm-workspace.yaml'), 'utf-8')).toBe(
+      'catalog:\n  lodash: ^4.18.1\n  react: ^18.0.0\n'
+    )
+    expect(readManifest()).toEqual(manifest)
+    const warnings = errorSpy.mock.calls.map(([line]) => String(line)).join('\n')
+    expect(warnings).toContain('1 pnpm catalog entry is also a peer range')
+    expect(warnings).toContain('- lodash ^4.0.0 → ^4.18.1, in @demo/ui\n')
+    logSpy.mockRestore()
+    errorSpy.mockRestore()
+  })
 })

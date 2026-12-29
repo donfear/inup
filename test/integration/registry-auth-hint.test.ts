@@ -132,10 +132,10 @@ describe('registry auth failures (--json)', () => {
       const alphaHints = stderr.filter((line) => line.includes(alpha))
       const betaHints = stderr.filter((line) => line.includes(beta))
       expect(alphaHints).toEqual([
-        `Warning: ${alpha} refused access (401) for 2 package(s) — check the auth token for this registry in your .npmrc`,
+        `Warning: ${alpha} refused access (401) for 2 package(s) — check the auth token for this registry in the config of your package manager`,
       ])
       expect(betaHints).toEqual([
-        `Warning: ${beta} refused access (403) for 1 package(s) — check the auth token for this registry in your .npmrc`,
+        `Warning: ${beta} refused access (403) for 1 package(s) — check the auth token for this registry in the config of your package manager`,
       ])
       // A plain 404 is a missing package, not an auth problem.
       expect(stderr.some((line) => line.includes(gamma))).toBe(false)

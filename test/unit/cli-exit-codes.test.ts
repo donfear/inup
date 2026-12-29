@@ -1,4 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installFakeStdin } from '../helpers/fake-stdin'
+import { captureStdout } from '../helpers/terminal-capture'
 
 /**
  * Exit codes set outside `runCli`: commander's own usage errors and the process-level
@@ -51,6 +57,7 @@ describe('CLI exit codes', () => {
     ['an invalid --target choice', ['--target', 'foo']],
     ['an invalid --package-manager choice', ['--package-manager', 'nope']],
     ['a missing option value', ['--max-depth']],
+    ['two kinds of report at once', ['--agent', '--json']],
   ])('exits 2 on %s, not 1 ("updates exist")', (_label, args) => {
     expect(() => program.parse(['--check', ...args], { from: 'user' })).toThrow('process.exit(2)')
     expect(exitSpy).toHaveBeenCalledWith(2)
@@ -70,6 +77,14 @@ describe('CLI exit codes', () => {
     expect(out).not.toContain('.inuprc')
   })
 
+  it('tells agents which report is theirs in --help', () => {
+    expect(() => program.parse(['--help'], { from: 'user' })).toThrow('process.exit(0)')
+    expect(out).toContain('AI agents: `inup --agent`')
+    expect(out).toContain(
+      'Exit codes: 0 done, 1 updates exist or a security fix is held back (with --check), 2 error.'
+    )
+  })
+
   it.each([
     ['uncaughtException', new Error('boom')],
     ['unhandledRejection', new Error('boom')],
@@ -77,6 +92,38 @@ describe('CLI exit codes', () => {
     expect(() => handlerFor(event)(error)).toThrow('process.exit(2)')
     expect(errorSpy).toHaveBeenCalled()
   })
+
+  it.each([
+    ['the picker', []],
+    ['a scripted run', ['--json']],
+  ])(
+    'names the package.json that stops %s, without a stack trace',
+    async (_, args) => {
+      const dir = mkdtempSync(join(tmpdir(), 'inup-broken-root-'))
+      writeFileSync(join(dir, 'package.json'), '{ "name": "root", }')
+      writeFileSync(join(dir, 'package-lock.json'), '{}')
+      vi.stubEnv('CI', '')
+      const stdin = installFakeStdin()
+      const stdout = captureStdout({ columns: 80, rows: 24, isTTY: true })
+      try {
+        await expect(program.parseAsync([...args, '--dir', dir], { from: 'user' })).rejects.toThrow(
+          'process.exit(2)'
+        )
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+        const [message, ...more] = errorSpy.mock.calls[0]
+        expect(stripVTControlCharacters(String(message))).toMatch(/^Error: [^\n]+$/)
+        expect(message).toContain(`${join(dir, 'package.json')} could not be read: `)
+        expect(more).toEqual([])
+        expect(stdout.output()).toBe('')
+      } finally {
+        stdout.restore()
+        stdin.restore()
+        vi.unstubAllEnvs()
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+    30_000
+  )
 
   it.each([
     ['SIGINT', 130],

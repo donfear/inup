@@ -31,6 +31,7 @@ vi.mock('../../../../src/shared/fs', () => {
   return {
     findPackageJson: mocks.findPackageJson,
     readPackageJson: mocks.readPackageJson,
+    manifestReader: () => () => Promise.reject(new Error('no manifest')),
     findAllPackageJsonFilesAsync: (...args: any[]) =>
       Promise.resolve(mocks.findAllPackageJsonFilesAsync(...args)).then((files: string[]) => {
         firstManifest = files[0]
@@ -137,7 +138,8 @@ describe('PackageDetector streaming', () => {
       },
     ])
     mocks.findRangeTargetVersion.mockImplementation(
-      (version: string, versions: string[]) => versions[0] ?? version
+      (version: string, versions: string[]) =>
+        versions.find((one) => one.startsWith('1.')) ?? version
     )
     mocks.fetchPackageVersions.mockImplementation(
       async (
@@ -151,7 +153,7 @@ describe('PackageDetector streaming', () => {
 
         onPackageReady({
           packageName: '@scope/pkg',
-          data: { latestVersion: '2.0.0', allVersions: ['1.2.0', '1.0.0'] },
+          data: { latestVersion: '2.0.0', allVersions: ['2.0.0', '1.2.0', '1.0.0'] },
         })
 
         onPackageReady({
@@ -160,7 +162,7 @@ describe('PackageDetector streaming', () => {
         })
 
         return new Map([
-          ['@scope/pkg', { latestVersion: '2.0.0', allVersions: ['1.2.0', '1.0.0'] }],
+          ['@scope/pkg', { latestVersion: '2.0.0', allVersions: ['2.0.0', '1.2.0', '1.0.0'] }],
           ['zod', { latestVersion: 'unknown', allVersions: [] }],
         ])
       }
@@ -236,7 +238,7 @@ describe('PackageDetector streaming', () => {
       { name: 'b', version: '^1.0.0', type: 'dependencies', packageJsonPath: '/repo/package.json' },
       { name: 'c', version: '^1.0.0', type: 'dependencies', packageJsonPath: '/repo/package.json' },
     ])
-    const ok = { latestVersion: '2.0.0', allVersions: ['1.2.0', '1.0.0'] }
+    const ok = { latestVersion: '2.0.0', allVersions: ['2.0.0', '1.2.0', '1.0.0'] }
     const failed = { latestVersion: 'unknown', allVersions: [] }
     mocks.fetchPackageVersions.mockImplementation(async (_names: string[], options: any) => {
       options.onPackageReady({ packageName: 'a', data: ok })
@@ -312,7 +314,7 @@ describe('PackageDetector streaming', () => {
     ])
     let range = '1.5.0'
     mocks.fetchPackageVersions.mockImplementation(async (_names: string[], options: any) => {
-      const data = { latestVersion: '3.0.0', allVersions: [range, '1.0.0'] }
+      const data = { latestVersion: '3.0.0', allVersions: ['3.0.0', range, '1.0.0'] }
       options.onPackageReady({ packageName: 'shared', data })
       return new Map([['shared', data]])
     })
@@ -527,6 +529,41 @@ describe('PackageDetector streaming', () => {
     ])
   })
 
+  it('treats a catalog entry as a peer only while nothing but peers refer to it', async () => {
+    const reference = (type: string, name: string) => ({
+      name: 'shared-lib',
+      version: 'catalog:',
+      type,
+      packageJsonPath: `/repo/packages/${name}/package.json`,
+    })
+    mocks.loadPnpmCatalogs.mockReturnValue({
+      path: '/repo/pnpm-workspace.yaml',
+      resolve: () => ({ catalog: 'default', range: '^1.0.0' }),
+      entriesOf: () => [{ name: 'shared-lib', range: '^1.0.0' }],
+    })
+    mocks.fetchPackageVersions.mockImplementation(
+      async (_names: string[], options: { onPackageReady: (result: any) => void }) => {
+        const data = { latestVersion: '1.2.0', allVersions: ['1.2.0', '1.0.0'] }
+        options.onPackageReady({ packageName: 'shared-lib', data })
+        return new Map([['shared-lib', data]])
+      }
+    )
+    const typeFor = async (...types: string[]) => {
+      mocks.declaredDependencies.mockResolvedValue(
+        types.map((type, index) => reference(type, String(index)))
+      )
+      const packages = await new PackageDetector({ cwd: '/repo' }).streamOutdatedPackages(
+        logWarnings
+      )
+      return packages.map((pkg) => pkg.type)
+    }
+
+    // --apply never writes a peer, so which package the scan met first must not decide.
+    expect(await typeFor('peerDependencies', 'devDependencies')).toEqual(['devDependencies'])
+    expect(await typeFor('devDependencies', 'peerDependencies')).toEqual(['devDependencies'])
+    expect(await typeFor('peerDependencies', 'peerDependencies')).toEqual(['peerDependencies'])
+  })
+
   it('applies the ignore list to catalog entries', async () => {
     const { isPackageIgnored } = await import('../../../../src/shared/config')
     vi.mocked(isPackageIgnored).mockImplementation((name: string) => name === 'react')
@@ -601,7 +638,7 @@ describe('PackageDetector edge paths', () => {
     try {
       writeFileSync(
         join(repo, 'pnpm-workspace.yaml'),
-        'patchedDependencies:\n  zod@1.0.0: patches/zod@1.0.0.patch\n'
+        'packages: [apps/*]\npatchedDependencies:\n  zod@1.0.0: patches/zod@1.0.0.patch\n'
       )
       mocks.declaredDependencies.mockResolvedValue([
         dep('zod', '^1.0.0', join(repo, 'package.json')),
@@ -882,6 +919,58 @@ describe('PackageDetector edge paths', () => {
     }
   })
 
+  it('names the packages that the ignore list left out, of those the run is about', async () => {
+    const { isPackageIgnored } = await import('../../../../src/shared/config')
+    vi.mocked(isPackageIgnored).mockImplementation((name: string, patterns: string[]) =>
+      patterns.includes(name)
+    )
+    try {
+      const names = ['zod', 'react', 'axios', 'zod', 'left-pad']
+      mocks.declaredDependencies.mockResolvedValue(names.map((name) => dep(name, '^1.0.0')))
+      mocks.fetchPackageVersions.mockImplementation(async () => new Map())
+      const ignored = async (...onlyPackages: string[]) => {
+        const ignorePackages = ['zod', 'axios', 'nowhere']
+        const detector = new PackageDetector({ cwd: '/repo', onlyPackages, ignorePackages })
+        expect(detector.getIgnoredPackages()).toEqual([])
+        await detector.streamOutdatedPackages(logWarnings)
+        return detector.getIgnoredPackages()
+      }
+      expect(await ignored()).toEqual(['axios', 'zod'])
+      expect(await ignored('react', 'zod')).toEqual(['zod'])
+    } finally {
+      vi.mocked(isPackageIgnored).mockImplementation(() => false)
+    }
+  })
+
+  it("tells the repo's own unpublished packages from failed lookups", async () => {
+    mocks.declaredDependencies.mockImplementation(async (localNames: Set<string>) => {
+      localNames.add('own')
+      localNames.add('published')
+      return [dep('own', '^1.0.0'), dep('published', '^1.0.0'), dep('gone', '^1.0.0')]
+    })
+    mocks.fetchPackageVersions.mockImplementation(async (names: string[], opts: any) => {
+      for (const packageName of names) {
+        const found = packageName === 'published'
+        const data = found
+          ? { latestVersion: '1.0.0', allVersions: ['1.0.0'] }
+          : { latestVersion: 'unknown', allVersions: [] }
+        opts.onPackageReady({ packageName, data })
+      }
+      return new Map()
+    })
+    const packages = await new PackageDetector({ cwd: '/repo' }).streamOutdatedPackages(logWarnings)
+    const flags = packages.map(({ name, unpublished, lookupFailed }) => [
+      name,
+      unpublished,
+      lookupFailed,
+    ])
+    expect(flags).toEqual([
+      ['gone', undefined, true],
+      ['own', true, undefined],
+      ['published', undefined, undefined],
+    ])
+  })
+
   it('warns about nothing when every package filter matches', async () => {
     const { isPackageIgnored } = await import('../../../../src/shared/config')
     vi.mocked(isPackageIgnored).mockImplementation((name: string, patterns: string[]) =>
@@ -1060,28 +1149,6 @@ describe('PackageDetector edge paths', () => {
       .mocked(debugLog.warn)
       .mock.calls.filter((call) => String(call[1]).includes('no data returned for zod'))
     expect(noDataLogs).toHaveLength(1)
-  })
-
-  it('falls back to raw version strings when semver cannot coerce them', async () => {
-    mocks.declaredDependencies.mockResolvedValue([dep('zod', '^1.0.0')])
-    mocks.findRangeTargetVersion.mockReturnValue('weird-version')
-    mocks.fetchPackageVersions.mockImplementation(
-      async (_names: string[], options: { onPackageReady: (result: any) => void }) => {
-        const data = { latestVersion: 'next', allVersions: ['next'] }
-        options.onPackageReady({ packageName: 'zod', data })
-        return new Map([['zod', data]])
-      }
-    )
-
-    const detector = new PackageDetector({ cwd: '/repo' })
-    const packages = await detector.streamOutdatedPackages(logWarnings)
-
-    expect(packages[0]).toMatchObject({
-      currentVersion: '^1.0.0',
-      rangeVersion: 'weird-version',
-      latestVersion: 'next',
-      hasMajorUpdate: false,
-    })
   })
 
   it('detects a pure major update when no in-range version exists', async () => {
@@ -1288,8 +1355,8 @@ describe('PackageDetector edge paths', () => {
 
     expect(events.filter((event) => event !== 'status' && event !== 'package')).toEqual([
       'initial',
-      'Warning: https://a.example refused access (401/403) for 2 package(s) — check the auth token for this registry in your .npmrc',
-      'Warning: https://b.example refused access (403) for 1 package(s) — check the auth token for this registry in your .npmrc',
+      'Warning: https://a.example refused access (401/403) for 2 package(s) — check the auth token for this registry in the config of your package manager',
+      'Warning: https://b.example refused access (403) for 1 package(s) — check the auth token for this registry in the config of your package manager',
       'complete',
     ])
   })
@@ -1532,6 +1599,7 @@ describe('PackageDetector prerelease handling', () => {
     })
     // The registry answered; there is just nothing stable to offer. Not a failed lookup.
     expect(packages[0].lookupFailed).toBeUndefined()
+    expect(packages[0].notOffered).toEqual([{ version: '1.0.0-alpha.2', reason: 'prerelease' }])
   })
 
   it('skips wildcard specifiers instead of resolving them to 0.0.0', async () => {
@@ -1546,11 +1614,8 @@ describe('PackageDetector prerelease handling', () => {
     expect(await detector.streamOutdatedPackages(logWarnings)).toEqual([])
   })
 
-  it('surfaces a same-major cross-tuple prerelease as the latest update', async () => {
-    // 1.0.0-beta.2 installed, the project moved on to 1.1.0-alpha.1: no
-    // same-tuple bump exists and no major is crossed, but latest must still
-    // show it — otherwise headless --target latest writes a version the
-    // interactive UI never displayed.
+  it('never takes a prerelease to one of another version', async () => {
+    // 1.0.0-beta.2 is on its way to 1.0.0. 1.1.0-alpha.1 is something else that nobody asked for.
     mocks.declaredDependencies.mockResolvedValue([dep('lib', '^1.0.0-beta.2')])
     mockRegistry({
       lib: {
@@ -1564,41 +1629,31 @@ describe('PackageDetector prerelease handling', () => {
     const packages = await detector.streamOutdatedPackages(logWarnings)
 
     expect(packages[0]).toMatchObject({
-      isOutdated: true,
+      isOutdated: false,
       hasRangeUpdate: false,
-      hasMajorUpdate: true,
-      latestVersion: '1.1.0-alpha.1',
+      hasMajorUpdate: false,
+      latestVersion: '1.0.0-beta.2',
     })
   })
 
-  it('does not let ignoreMajor suppress a same-major prerelease latest', async () => {
-    const { isPackageIgnored } = await import('../../../../src/shared/config')
-    vi.mocked(isPackageIgnored).mockImplementation((name: string, patterns: string[]) =>
-      patterns.includes(name)
-    )
-    try {
-      mocks.declaredDependencies.mockResolvedValue([dep('lib', '^1.0.0-beta.2')])
-      mockRegistry({
-        lib: {
-          latestVersion: '0.19.5',
-          allVersions: ['0.19.5'],
-          prereleaseVersions: ['1.1.0-alpha.1', '1.0.0-beta.2'],
-        },
-      })
+  it('takes a prerelease to the newest stable version, past the prereleases of another', async () => {
+    mocks.declaredDependencies.mockResolvedValue([dep('lib', '^1.4.9-beta.1')])
+    mockRegistry({
+      lib: {
+        latestVersion: '4.0.0',
+        allVersions: ['4.0.0'],
+        prereleaseVersions: ['5.0.0-rc.1', '1.4.9-beta.1'],
+      },
+    })
 
-      const detector = new PackageDetector({ cwd: '/repo', ignoreMajorPackages: ['lib'] })
-      const packages = await detector.streamOutdatedPackages(logWarnings)
+    const detector = new PackageDetector({ cwd: '/repo' })
+    const packages = await detector.streamOutdatedPackages(logWarnings)
 
-      // 1.0.0-beta.2 → 1.1.0-alpha.1 never crosses a major; ignoreMajor must
-      // not hide it.
-      expect(packages[0]).toMatchObject({
-        hasMajorUpdate: true,
-        majorIgnored: false,
-        latestVersion: '1.1.0-alpha.1',
-      })
-    } finally {
-      vi.mocked(isPackageIgnored).mockImplementation(() => false)
-    }
+    expect(packages[0]).toMatchObject({
+      hasRangeUpdate: false,
+      hasMajorUpdate: true,
+      latestVersion: '4.0.0',
+    })
   })
 
   it('resolves prerelease-only packages instead of marking them unavailable', async () => {
@@ -1622,9 +1677,8 @@ describe('PackageDetector prerelease handling', () => {
     })
   })
 
-  it('falls back to the reported latest when the version lists are empty', async () => {
-    // Degenerate blob: a latest version but no version lists at all. The
-    // effective-latest computation must fall back rather than crash or blank.
+  it('stays at the installed version when the version lists are empty', async () => {
+    // Degenerate blob: a latest version but no version lists at all.
     mocks.declaredDependencies.mockResolvedValue([dep('lib', '^1.0.0-beta.2')])
     mockRegistry({
       lib: { latestVersion: '1.0.0-rc.3', allVersions: [] },
@@ -1634,8 +1688,8 @@ describe('PackageDetector prerelease handling', () => {
     const packages = await detector.streamOutdatedPackages(logWarnings)
 
     expect(packages[0]).toMatchObject({
-      latestVersion: '1.0.0-rc.3',
-      hasRangeUpdate: false,
+      latestVersion: '1.0.0-beta.2',
+      isOutdated: false,
     })
   })
 
@@ -1710,7 +1764,13 @@ describe('PackageDetector range target follows the specifier operator', () => {
     // Anything newer than the range target stays visible as the latest update.
     ['zero-lib', '^0.2.3', { rangeVersion: '0.2.9', hasRangeUpdate: true, hasMajorUpdate: true }],
     ['zero-lib', '^0.2.9', { rangeVersion: '^0.2.9', hasRangeUpdate: false, hasMajorUpdate: true }],
-    ['zero-lib', '0.2.3', { rangeVersion: '0.9.1', hasRangeUpdate: true, hasMajorUpdate: false }],
+    // An exact version goes as far as ^ would, and the breaking rest is the latest update.
+    ['zero-lib', '0.2.3', { rangeVersion: '0.2.9', hasRangeUpdate: true, hasMajorUpdate: true }],
+    ['zero-lib', '0.2.9', { rangeVersion: '0.2.9', hasRangeUpdate: false, hasMajorUpdate: true }],
+    ['zero-lib', '>=0.2.3', { rangeVersion: '0.2.9', hasRangeUpdate: true, hasMajorUpdate: true }],
+    ['zero-zero', '0.0.3', { rangeVersion: '0.0.3', hasRangeUpdate: false, hasMajorUpdate: true }],
+    // The declared range allows it, and the package manager would install it too.
+    ['zero-zero', '~0.0.3', { rangeVersion: '0.0.5', hasRangeUpdate: true, hasMajorUpdate: false }],
     [
       'zero-zero',
       '^0.0.3',
@@ -1751,6 +1811,25 @@ describe('PackageDetector range target follows the specifier operator', () => {
       expect(await resolve('zero-lib', '^0.2.9', 'zero-lib')).toMatchObject({
         isOutdated: false,
         majorIgnored: true,
+      })
+    })
+
+    it.each([
+      ['zero-lib', '0.2.3', '0.2.9'],
+      ['zero-lib', '=0.2.3', '0.2.9'],
+      ['zero-lib', '>=0.2.3', '0.2.9'],
+      ['zero-lib', '0.2.9', null],
+      ['zero-zero', '0.0.3', null],
+      // In range for ~, but every 0.0.z may break.
+      ['zero-zero', '~0.0.3', null],
+    ] as const)('holds %s %s to %s', async (name, specifier, range) => {
+      expect(await resolve(name, specifier, name)).toMatchObject({
+        isOutdated: range !== null,
+        hasRangeUpdate: range !== null,
+        rangeVersion: range ?? specifier,
+        hasMajorUpdate: false,
+        majorIgnored: true,
+        latestVersion: REGISTRY[name].latestVersion,
       })
     })
 
@@ -2033,16 +2112,17 @@ describe('PackageDetector release-age cooldown', () => {
       })
   })
 
-  it('drops deprecation and engines signals when the cooldown changes the latest', () => {
-    // Those signals describe the true latest; attributing them to an older
-    // effective latest would be a lie.
+  it('has the deprecation and the engines of the version on offer, not of the one held', () => {
     mocks.declaredDependencies.mockResolvedValue([dep('axios', '^1.0.0')])
     mockRegistry({
       axios: {
         latestVersion: '1.2.0',
         allVersions: ['1.2.0', '1.1.0'],
-        deprecated: 'use something else',
-        enginesNode: '>=22',
+        deprecations: [
+          { text: 'use something else', runs: [[0, 1]] },
+          { text: 'use 1.2', runs: [[1, 2]] },
+        ],
+        engines: [{ text: '>=22', runs: [[0, 1]] }],
         publishTimes: { '1.2.0': minutesAgo(5), '1.1.0': minutesAgo(20_000) },
       },
     })
@@ -2050,27 +2130,8 @@ describe('PackageDetector release-age cooldown', () => {
     return new PackageDetector({ cwd: '/repo', minimumReleaseAge: 60 })
       .streamOutdatedPackages(logWarnings)
       .then((packages) => {
-        expect(packages[0].deprecated).toBeUndefined()
+        expect(packages[0]).toMatchObject({ latestVersion: '1.1.0', deprecated: 'use 1.2' })
         expect(packages[0].enginesNode).toBeUndefined()
-      })
-  })
-
-  it('keeps health signals when the cooldown withheld only versions below the latest', () => {
-    mocks.declaredDependencies.mockResolvedValue([dep('axios', '^1.0.0')])
-    mockRegistry({
-      axios: {
-        latestVersion: '1.2.0',
-        allVersions: ['1.2.0', '1.1.0'],
-        deprecated: 'use something else',
-        publishTimes: { '1.2.0': minutesAgo(20_000), '1.1.0': minutesAgo(5) },
-      },
-    })
-
-    return new PackageDetector({ cwd: '/repo', minimumReleaseAge: 60 })
-      .streamOutdatedPackages(logWarnings)
-      .then((packages) => {
-        expect(packages[0].latestVersion).toBe('1.2.0')
-        expect(packages[0].deprecated).toBe('use something else')
       })
   })
 
@@ -2155,6 +2216,45 @@ describe('PackageDetector release-age cooldown', () => {
     }).streamOutdatedPackages(logWarnings)
 
     expect(packages[0].heldByCooldown).toMatchObject({ version: '7.0.0-dev.2', count: 1 })
+  })
+
+  it.each([
+    ['0.2.3', '0.2.9'],
+    ['>=0.2.3', '0.2.9'],
+    ['^0.2.3', '0.2.9'],
+    ['~0.0.3', undefined],
+    ['0.0.3', undefined],
+  ])('reports what ignoreMajor would let %s have: %s', async (specifier, held) => {
+    const { isPackageIgnored } = await import('../../../../src/shared/config')
+    vi.mocked(isPackageIgnored).mockImplementation((name: string, patterns: string[]) =>
+      patterns.includes(name)
+    )
+    mocks.declaredDependencies.mockResolvedValue([dep('early', specifier)])
+    const fresh = ['0.3.0', '0.2.9', '0.0.5']
+    mockRegistry({
+      early: {
+        latestVersion: '0.3.0',
+        allVersions: ['0.3.0', '0.2.9', '0.2.3', '0.0.5', '0.0.3'],
+        publishTimes: Object.fromEntries(fresh.map((version) => [version, minutesAgo(5)])),
+      },
+    })
+    const find = (ignoreMajorPackages: string[]) =>
+      new PackageDetector({
+        cwd: '/repo',
+        minimumReleaseAge: 60,
+        ignoreMajorPackages,
+      }).streamOutdatedPackages(logWarnings)
+
+    const [pkg] = await find(['early'])
+    expect(pkg.heldByCooldown?.version).toBe(held)
+    expect(pkg.heldUpgrades?.map(({ version }) => version) ?? []).toEqual(held ? [held] : [])
+    // The breaking one is no hold: the config keeps it out as well.
+    expect(pkg.heldMajors?.at(-1)?.version).toBe('0.3.0')
+    expect(pkg.heldMajors?.map(({ version }) => version)).not.toContain(held)
+    // Without ignoreMajor it is held back too, and said to be.
+    const [plain] = await find([])
+    expect(plain.heldByCooldown?.version).toBe('0.3.0')
+    expect(plain.heldMajors).toEqual([])
   })
 
   it('exempts packages matching minimumReleaseAgeExclude', async () => {
@@ -2346,17 +2446,18 @@ describe('PackageDetector release-age cooldown', () => {
     })
   })
 
-  it('counts every withheld version across both channels', () => {
+  it('counts the withheld versions of both channels that would be on offer', () => {
     mocks.declaredDependencies.mockResolvedValue([dep('early-lib', '^1.0.0-beta.1')])
     mockRegistry({
       'early-lib': {
         latestVersion: '1.0.0',
         allVersions: ['1.0.0', '0.9.0'],
-        prereleaseVersions: ['1.1.0-rc.1', '1.0.0-beta.1'],
+        prereleaseVersions: ['1.1.0-rc.1', '1.0.0-rc.1', '1.0.0-beta.1'],
         publishTimes: {
           '1.0.0': minutesAgo(5),
           '0.9.0': minutesAgo(20_000),
           '1.1.0-rc.1': minutesAgo(5),
+          '1.0.0-rc.1': minutesAgo(5),
           '1.0.0-beta.1': minutesAgo(20_000),
         },
       },
@@ -2365,7 +2466,7 @@ describe('PackageDetector release-age cooldown', () => {
     return new PackageDetector({ cwd: '/repo', minimumReleaseAge: 60 })
       .streamOutdatedPackages(logWarnings)
       .then((packages) => {
-        expect(packages[0].heldByCooldown).toMatchObject({ version: '1.1.0-rc.1', count: 2 })
+        expect(packages[0].heldByCooldown).toMatchObject({ version: '1.0.0', count: 2 })
       })
   })
 })

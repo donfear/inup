@@ -3,20 +3,21 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   collectDependenciesAsync,
   findAllPackageJsonFilesAsync,
   findPackageJson,
-  findWorkspaceRoot,
   readPackageJson,
 } from '../../../../src/shared/fs'
+import { shuffleDisk } from '../../../helpers/shuffled-disk.cjs'
 
 describe('filesystem utils', () => {
   let testDir: string
@@ -65,13 +66,27 @@ describe('filesystem utils', () => {
       const path = join(testDir, 'package.json')
       writeFileSync(path, 'invalid json{')
 
-      expect(() => readPackageJson(path)).toThrow('Failed to read package.json')
+      expect(() => readPackageJson(path)).toThrow(`${path} could not be read: Unexpected token`)
+    })
+
+    it.each(['null', '[]', '"text"'])('should throw error for %s, which is no manifest', (text) => {
+      const path = join(testDir, 'package.json')
+      writeFileSync(path, text)
+
+      expect(() => readPackageJson(path)).toThrow(`${path} could not be read: expected a JSON obj`)
+    })
+
+    it('should quote a broken file on one line, and without its escape codes', () => {
+      const path = join(testDir, 'package.json')
+      writeFileSync(path, '{\n  "a": \u001b[2Joops\n}')
+
+      expect(() => readPackageJson(path)).toThrow(/^[ -~]+$/)
     })
 
     it('should throw error for non-existent file', () => {
       const path = join(testDir, 'non-existent.json')
 
-      expect(() => readPackageJson(path)).toThrow('Failed to read package.json')
+      expect(() => readPackageJson(path)).toThrow(`${path} could not be read: ENOENT`)
     })
   })
 
@@ -200,7 +215,7 @@ describe('filesystem utils', () => {
       expect(progressCalls.length).toBeGreaterThan(0)
     })
 
-    it('reports each package.json as it is found, in the order of the result', async () => {
+    it('reports each package.json as it is found, before it knows the others', async () => {
       writeFileSync(join(testDir, 'package.json'), '{}')
       mkdirSync(join(testDir, 'packages', 'a'), { recursive: true })
       writeFileSync(join(testDir, 'packages', 'a', 'package.json'), '{}')
@@ -210,8 +225,23 @@ describe('filesystem utils', () => {
         onPackageJson: (path) => found.push(path),
       })
 
-      expect(found).toEqual(result)
+      expect(found.sort()).toEqual([...result].sort())
       expect(found).toHaveLength(2)
+    })
+
+    it('returns them by folder, with those inside a folder right after its own', async () => {
+      const folders = ['.', 'apps/web', 'packages/a', 'packages/a/inner', 'packages/a-b', 'z']
+      for (const folder of folders) {
+        mkdirSync(join(testDir, folder), { recursive: true })
+        writeFileSync(join(testDir, folder, 'package.json'), '{}')
+      }
+
+      for (let diskOrder = 1; diskOrder <= 5; diskOrder++) {
+        const restoreDisk = shuffleDisk(diskOrder)
+        const result = await findAllPackageJsonFilesAsync(testDir).finally(restoreDisk)
+
+        expect(result).toEqual(folders.map((folder) => join(testDir, folder, 'package.json')))
+      }
     })
 
     it('ignores a directory literally named package.json', async () => {
@@ -430,28 +460,6 @@ describe('filesystem utils', () => {
     })
   })
 
-  describe('findWorkspaceRoot()', () => {
-    it('should find workspace root with pnpm', () => {
-      writeFileSync(join(testDir, 'package.json'), JSON.stringify({ name: 'root' }))
-      writeFileSync(join(testDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*')
-      writeFileSync(join(testDir, 'pnpm-lock.yaml'), '')
-
-      const pkgDir = join(testDir, 'packages', 'pkg-a')
-      mkdirSync(pkgDir, { recursive: true })
-      writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'pkg-a' }))
-
-      const result = findWorkspaceRoot(pkgDir, 'pnpm')
-      expect(result).toBe(testDir)
-    })
-
-    it('should return null when not in workspace', () => {
-      writeFileSync(join(testDir, 'package.json'), JSON.stringify({ name: 'test' }))
-
-      const result = findWorkspaceRoot(testDir, 'npm')
-      expect(result).toBeNull()
-    })
-  })
-
   describe('scan edge paths', () => {
     it('warns when a pruned lib dir holds a package.json directly', async () => {
       writeFileSync(join(testDir, 'package.json'), JSON.stringify({ name: 'root' }))
@@ -510,6 +518,129 @@ describe('filesystem utils', () => {
       const files = await findAllPackageJsonFilesAsync(testDir)
 
       expect(files).toEqual([join(testDir, 'package.json')])
+    })
+
+    describe('links', () => {
+      let repo: string
+      let outside: string
+      const linksOutside: string[] = []
+
+      const write = (path: string) => {
+        mkdirSync(dirname(join(testDir, path)), { recursive: true })
+        writeFileSync(join(testDir, path), '{}')
+      }
+      const scan = async (root = repo) => {
+        linksOutside.length = 0
+        const files = await findAllPackageJsonFilesAsync(root, [], 10, undefined, {
+          onLinkOutside: (path) => linksOutside.push(path),
+        })
+        return files.map((file) => relative(root, file).replaceAll('\\', '/')).sort()
+      }
+
+      beforeEach(() => {
+        repo = join(testDir, 'repo')
+        outside = join(testDir, 'repo-2')
+        write('repo/package.json')
+        write('repo/packages/a/package.json')
+        write('repo-2/package.json')
+        write('repo-2/packages/b/package.json')
+      })
+
+      it.each([
+        ['to a project beside the root', '', ['linked']],
+        ['to a folder of packages', 'packages', ['linked']],
+        ['to the folder that holds the root', '..', ['linked']],
+        ['to a folder without a package', 'docs', []],
+      ])('does not follow one %s', async (_, target, named) => {
+        write('repo-2/docs/index.json')
+        symlinkSync(join(outside, target), join(repo, 'linked'), 'junction')
+
+        expect(await scan()).toEqual(['package.json', 'packages/a/package.json'])
+        expect(linksOutside).toEqual(named)
+      })
+
+      it('tells of each one in the folders it reads, with where it leads', async () => {
+        const link = (target: string, path: string) => {
+          mkdirSync(dirname(join(repo, path)), { recursive: true })
+          symlinkSync(target, join(repo, path), 'junction')
+        }
+        link(join(repo, 'packages'), 'all')
+        link(join(repo, 'packages', 'a'), 'apps/web/build')
+        link(outside, 'theirs')
+        link(join(repo, 'nowhere'), 'broken')
+        // Not of the project.
+        link(join(repo, 'packages', 'a'), 'node_modules/a')
+        link(join(repo, 'packages'), 'packages/a/node_modules')
+        symlinkSync(repo, join(testDir, 'shortcut'), 'junction')
+
+        const real = realpathSync.native(testDir)
+        const shown = (path: string) => relative(real, path).replaceAll('\\', '/')
+        for (const root of [repo, join(testDir, 'shortcut')]) {
+          const links: string[] = []
+          await findAllPackageJsonFilesAsync(root, ['^all$'], 10, undefined, {
+            onLink: ({ path, target }) => links.push(`${shown(path)} to ${shown(target)}`),
+          })
+          expect(links.sort()).toEqual([
+            'repo/all to repo/packages',
+            'repo/apps/web/build to repo/packages/a',
+            'repo/broken to repo/broken',
+            'repo/theirs to repo-2',
+          ])
+        }
+      })
+
+      it('needs nobody to name them to', async () => {
+        symlinkSync(outside, join(repo, 'linked'), 'junction')
+        expect(await findAllPackageJsonFilesAsync(repo)).toHaveLength(2)
+      })
+
+      it('follows those that stay inside, also below a root that is a link', async () => {
+        write('repo/build/generated/package.json')
+        symlinkSync(join(repo, 'build', 'generated'), join(repo, 'packages', 'z'), 'junction')
+        symlinkSync(repo, join(testDir, 'shortcut'), 'junction')
+        const found = ['package.json', 'packages/a/package.json', 'packages/z/package.json']
+
+        expect(await scan()).toEqual(found)
+        expect(await scan(join(testDir, 'shortcut'))).toEqual(found)
+        expect(linksOutside).toEqual([])
+      })
+
+      it('counts a package once, under its own path when that is scanned', async () => {
+        // Found before the folder that it leads to.
+        symlinkSync(join(repo, 'packages'), join(repo, 'all'), 'junction')
+        symlinkSync(join(repo, 'packages', 'a'), join(repo, 'a'), 'junction')
+        expect(await scan()).toEqual(['package.json', 'packages/a/package.json'])
+      })
+
+      it('names a package that only links lead to by the first of them', async () => {
+        write('repo/build/generated/package.json')
+        // Found long after the other.
+        mkdirSync(join(repo, 'apps', 'web', 'src'), { recursive: true })
+        const target = join(repo, 'build', 'generated')
+        symlinkSync(target, join(repo, 'apps', 'web', 'src', 'z'), 'junction')
+        symlinkSync(target, join(repo, 'b'), 'junction')
+        expect(await scan()).toEqual([
+          'apps/web/src/z/package.json',
+          'package.json',
+          'packages/a/package.json',
+        ])
+      })
+
+      // Windows lets only administrators link files.
+      it.skipIf(process.platform === 'win32')('treats a linked package.json alike', async () => {
+        for (const dir of ['copy', 'copy-2', 'theirs']) mkdirSync(join(repo, dir))
+        write('repo/build/package.json')
+        symlinkSync('../packages/a/package.json', join(repo, 'copy', 'package.json'))
+        symlinkSync('../build/package.json', join(repo, 'copy-2', 'package.json'))
+        symlinkSync(join(outside, 'package.json'), join(repo, 'theirs', 'package.json'))
+
+        expect(await scan()).toEqual([
+          'copy-2/package.json',
+          'package.json',
+          'packages/a/package.json',
+        ])
+        expect(linksOutside).toEqual(['theirs/package.json'])
+      })
     })
 
     it('resolves to an empty list for a vanished root (async)', async () => {

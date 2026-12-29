@@ -232,6 +232,23 @@ export async function runInteractiveSession(
       stateManager.shiftRows(index - stateManager.getUIState().currentRow, filteredStates.length)
     }
 
+    /**
+     * The remembered `m` or `l` that can still pick a row. Once every package is there, rows only
+     * turn up where "vulnerable only" waits for the audit.
+     */
+    const liveBulkKey = (): 'm' | 'l' | null => {
+      if (loadingProgress?.isLoading) return selection.bulkSelection.active
+      const { isRunning } = vulnerabilityAuditController.getProgress()
+      return isRunning ? selection.bulkSelection.awaitingAudit : null
+    }
+
+    // `m` and `l` pressed while packages load count for the rows that came since, too: before
+    // anything shows or counts the selection.
+    const selectArrivals = () => {
+      selection.bulkSelection.apply(states)
+      if (!liveBulkKey()) selection.bulkSelection.forget()
+    }
+
     // A scan that finished without one upgradable row leaves nothing to pick, so the session
     // ends itself and the runner prints its "up to date" summary, rather than parking on an
     // empty list until q. Held-only rows don't keep it open (the summary counts them) unless
@@ -265,6 +282,7 @@ export async function runInteractiveSession(
         handleCancel()
         return
       }
+      selectArrivals()
       syncCursorToList()
       const uiState = stateManager.getUIState()
       const filteredStates = stateManager.getFilteredStates(states, vulnerabilityDisplayOptions)
@@ -368,6 +386,7 @@ export async function runInteractiveSession(
             cooldownHeldListed: countListedHolds(),
             columnWidths: columnLayout.get(selection.arrivals, terminalWidth),
             selectedCount: states.filter((state) => state.selectedOption !== 'none').length,
+            bulkKey: liveBulkKey(),
           },
           uiState.notice
         )
@@ -455,6 +474,7 @@ export async function runInteractiveSession(
         const changed = dispatchAction(action, {
           stateManager,
           states,
+          bulkSelection: selection.bulkSelection,
           vulnerabilityDisplayOptions,
           packageInfoModalController,
           vulnerabilityAuditController,
@@ -476,6 +496,7 @@ export async function runInteractiveSession(
     const keypressHandler = (str: string, key: Key) => {
       userInteracted = true
       try {
+        selectArrivals()
         inputHandler.handleKeypress(str, key, states)
       } catch (error) {
         teardown()

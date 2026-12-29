@@ -8,15 +8,33 @@ export function toComparableVersion(version: string): string | null {
   return coerced ? coerced.version : null
 }
 
+/**
+ * What the manifests of some versions say, once for all that say the same. Every run reads this for
+ * every package, and a range stays the same for hundreds of versions: so these are places, from the
+ * first to before the second, in `allVersions` with `prereleaseVersions` after it.
+ */
+export interface VersionNote {
+  text: string
+  runs: Array<[from: number, to: number]>
+}
+
 export interface ParsedVersions {
   latestVersion: string
+  /** The stable versions, sorted descending. From `parseVersions` semver can read all of them. */
   allVersions: string[]
   // Prerelease versions (any tag: alpha/beta/rc/preview/…), sorted descending.
   // Optional so callers tolerate data from sources that never carried it
   // (hand-built fixtures, failed-fetch fallbacks).
   prereleaseVersions?: string[]
-  deprecated?: string // npm deprecation message for the latest version, if any
-  enginesNode?: string // declared engines.node range for the latest version, if any
+  /**
+   * The version the registry's `latest` tag is on: the one the author means for everybody. Absent
+   * when there is no such tag, or it names a version that isn't there.
+   */
+  latestTag?: string
+  /** npm deprecation messages, of all versions in the lists above. See `noteOn`. */
+  deprecations?: VersionNote[]
+  /** `engines.node` ranges of the stable versions, or of the prereleases when there are no others. */
+  engines?: VersionNote[]
   /**
    * ISO publish timestamp per version, from the packument's `time` field. Only present when the
    * FULL packument was fetched (the abbreviated install-v1 format has no `time`), i.e. when a
@@ -26,8 +44,21 @@ export interface ParsedVersions {
   publishTimes?: Record<string, string>
 }
 
+/**
+ * The versions that somebody may be offered: see `selectOffers`. Without the notes, whose places are
+ * those of all versions.
+ */
+export interface OfferedVersions extends Omit<ParsedVersions, 'deprecations' | 'engines'> {
+  /**
+   * For somebody on a prerelease: the one that the latest tag is on, when that is of another version
+   * or channel, and there is no newer stable version. Only the latest goes there, never the range.
+   */
+  taggedPrerelease?: string
+}
+
 export function parseVersions(raw: string): ParsedVersions {
   const data = JSON.parse(raw) as {
+    'dist-tags'?: { latest?: unknown } | null
     versions?: Record<string, unknown>
     time?: Record<string, string>
   }
@@ -35,11 +66,12 @@ export function parseVersions(raw: string): ParsedVersions {
   const versionKeys = Object.keys(versions)
   // Stable versions only — prereleases are kept in their own list so they are
   // never offered to users on a stable version. The strict x.y.z shape also
-  // keeps build-metadata variants (1.0.0+build) out of the stable pool.
+  // keeps build-metadata variants (1.0.0+build) out of the stable pool, and
+  // versions that no package manager can read (010.0.0).
   const stableKeys: string[] = []
   const otherKeys: string[] = []
   for (const key of versionKeys) {
-    if (/^[0-9]+\.[0-9]+\.[0-9]+$/.test(key)) stableKeys.push(key)
+    if (/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(key)) stableKeys.push(key)
     else otherKeys.push(key)
   }
   const allVersions = sortStableDescending(stableKeys)
@@ -73,26 +105,103 @@ export function parseVersions(raw: string): ParsedVersions {
     if (Object.keys(collected).length > 0) publishTimes = collected
   }
 
-  // Surface health signals for the latest version straight from the abbreviated
-  // packument we already fetched — no extra request. Both fields are optional.
-  const latestManifest = versions[latestVersion] as
-    | { deprecated?: unknown; engines?: unknown }
-    | undefined
-  const deprecated = normalizeDeprecatedMessage(latestManifest?.deprecated)
-  const enginesNode = extractEnginesNode(latestManifest?.engines)
+  // A tag may be left over from a version that was unpublished, or be anything at all on a registry
+  // that isn't npm's.
+  const tag = data['dist-tags']?.latest
+  const latestTag =
+    typeof tag === 'string' && Object.hasOwn(versions, tag) && semver.valid(tag) !== null
+      ? tag
+      : undefined
 
-  return { latestVersion, allVersions, prereleaseVersions, deprecated, enginesNode, publishTimes }
+  // Straight from the abbreviated packument, no extra request.
+  const manifest = (version: string) =>
+    versions[version] as { deprecated?: unknown; engines?: unknown } | null
+  const deprecations = collectNotes([...allVersions, ...prereleaseVersions], (version) =>
+    normalizeDeprecatedMessage(manifest(version)?.deprecated)
+  )
+  const engines = collectNotes(
+    allVersions.length > 0 ? allVersions : prereleaseVersions,
+    (version) => extractEnginesNode(manifest(version)?.engines)
+  )
+
+  return {
+    latestVersion,
+    allVersions,
+    prereleaseVersions,
+    latestTag,
+    deprecations,
+    engines,
+    publishTimes,
+  }
+}
+
+function collectNotes(
+  versions: string[],
+  textOf: (version: string) => string | undefined
+): VersionNote[] | undefined {
+  const byText = new Map<string, VersionNote['runs']>()
+  versions.forEach((version, place) => {
+    const text = textOf(version)
+    if (text === undefined) return
+    const runs = byText.get(text)
+    const last = runs?.at(-1)
+    if (last?.[1] === place) last[1]++
+    else if (runs) runs.push([place, place + 1])
+    else byText.set(text, [[place, place + 1]])
+  })
+  if (byText.size === 0) return undefined
+  return Array.from(byText, ([text, runs]) => ({ text, runs }))
+}
+
+/** The versions that the places in a note count, in that order. */
+export function notedVersions({ allVersions, prereleaseVersions = [] }: ParsedVersions): string[] {
+  return [...allVersions, ...prereleaseVersions]
+}
+
+/** What the notes say about one version. `parsed` has to have all versions, as `parseVersions` does. */
+export function noteOn(
+  parsed: ParsedVersions,
+  about: 'deprecations' | 'engines',
+  version: string
+): string | undefined {
+  const notes = parsed[about]
+  if (!notes) return undefined
+  const place = notedVersions(parsed).indexOf(version)
+  return notes.find(({ runs }) => runs.some(([from, to]) => from <= place && place < to))?.text
+}
+
+/**
+ * Where in `newestFirst` those begin that `isPast` holds for, as it does for all that are older than
+ * one of them. A list can have thousands, and this reads a dozen. What semver can't read counts for
+ * neither side: a list can end up with one before the place.
+ */
+export function placeOf(
+  newestFirst: string[],
+  isPast: (version: semver.SemVer) => boolean
+): number {
+  let [from, to] = [0, newestFirst.length]
+  while (from < to) {
+    const middle = (from + to) >> 1
+    let probe = middle
+    let version = semver.parse(newestFirst[probe])
+    while (!version && probe + 1 < to) version = semver.parse(newestFirst[++probe])
+    if (!version || isPast(version)) to = middle
+    else from = probe + 1
+  }
+  return from
 }
 
 // A packument can list thousands of versions, and `sort(semver.rcompare)` parses both sides of
 // every comparison — n·log n parses where n will do. These sorts parse each version once and
 // order exactly as `sort(semver.rcompare)` does, ties included (Array#sort is stable).
 
-/** Strict `x.y.z` versions, newest first. */
+/** Strict `x.y.z` versions, newest first, without those that semver has no numbers for. */
 function sortStableDescending(versions: string[]): string[] {
-  const parsed = versions.map((version) => {
+  const parsed = versions.flatMap((version) => {
     const [major, minor, patch] = version.split('.').map(Number)
-    return { version, major, minor, patch }
+    // An unsafe integer is one from 2^53 on, and semver stops there too.
+    const isReadable = [major, minor, patch].every(Number.isSafeInteger)
+    return isReadable ? [{ version, major, minor, patch }] : []
   })
   parsed.sort((a, b) => b.major - a.major || b.minor - a.minor || b.patch - a.patch)
   return parsed.map((entry) => entry.version)
@@ -117,6 +226,17 @@ function sortPrereleasesDescending(keys: string[]): string[] {
  * (the lowest version actually allowed) where coerce yielded 2.0.0.
  */
 export function parseCurrentVersion(specifier: string): semver.SemVer | null {
+  const known = parsedSpecifiers.get(specifier)
+  if (known !== undefined) return known
+  const version = parseSpecifier(specifier)
+  parsedSpecifiers.set(specifier, version)
+  return version
+}
+
+/** A monorepo has the same few specifiers in thousands of places, and each is compared many times. */
+const parsedSpecifiers = new Map<string, semver.SemVer | null>()
+
+function parseSpecifier(specifier: string): semver.SemVer | null {
   const trimmed = specifier.trim()
   // Pure wildcards ('x', 'x.x', '*', '') pin nothing — minVersion would
   // resolve them to 0.0.0 and flag every such dep as outdated (and a later
@@ -132,6 +252,15 @@ export function parseCurrentVersion(specifier: string): semver.SemVer | null {
     // Not a parseable range — fall through to coerce.
   }
   return semver.coerce(specifier)
+}
+
+/**
+ * `range` on one line, or undefined when it isn't one. Ranges come from strangers, and semver's loose
+ * reading drops every word it doesn't know: a whole paragraph after `>=18` would pass for a range.
+ */
+export function cleanRange(range: string): string | undefined {
+  const line = range.replace(/\s+/g, ' ').trim()
+  return line !== '' && semver.validRange(line) !== null ? line : undefined
 }
 
 /**
@@ -248,81 +377,103 @@ export function isBreakingUpdate(installed: semver.SemVer, version: string): boo
 }
 
 /**
- * Exclusive upper bound of the range target, following the specifier's operator. Only simple
- * specifiers (isSimpleVersionSpecifier) are ever resolved, so the first character is the operator:
- * - `^1.2.3` → 2.0.0-0 (same major), `^0.2.3` → 0.3.0-0 (same 0.y), `^0.0.3` → 0.0.4-0 (itself)
- * - `~1.2.3` → 1.3.0-0 (same major.minor)
- * - exact pins, `=` and `>=` → the next major: the "minor" target for pinned projects
+ * `isBreakingUpdate` for two specifiers as a manifest has them. Leaving the declared range is not
+ * enough: `~1.2.3` → 1.9.0 breaks nothing.
  */
-function rangeTargetCeiling(specifier: string, installed: semver.SemVer): string {
-  if (specifier.startsWith('^')) return nextBreakingVersion(installed)
-  if (specifier.startsWith('~')) return `${installed.major}.${installed.minor + 1}.0-0`
-  return `${installed.major + 1}.0.0-0`
+export function isBreakingUpgrade(from: string, to: string): boolean {
+  const installed = parseCurrentVersion(from)
+  const target = parseCurrentVersion(to)
+  return installed !== null && target !== null && isBreakingUpdate(installed, target.version)
+}
+
+/** The first version outside `installed`'s own major.minor line, which is as far as `~` goes. */
+function nextMinorVersion({ major, minor }: semver.SemVer): string {
+  return `${major}.${minor + 1}.0-0`
 }
 
 /**
- * Newest candidate above the installed version and below `ceiling` (exclusive). Compared by
- * semver precedence, so the input order does not matter and prereleases rank natively
- * (1.0.0-beta.2 < 1.0.0-rc.3 < 1.0.0).
+ * Exclusive upper bound of the range target. Only simple specifiers (isSimpleVersionSpecifier) are
+ * ever resolved, so the first character is the operator:
+ * - `~1.2.3` → 1.3.0-0 (same major.minor). Of 0.0.z it allows breaking versions, and so does this:
+ *   the package manager installs them for that range anyway. Not with `holdBreaking`.
+ * - everything else → the next breaking version. That is what `^` means, and how far a version
+ *   that is pinned, or has no upper bound, can move without breaking: `1.2.3` → 2.0.0-0,
+ *   `0.2.3` → 0.3.0-0, `0.0.3` → 0.0.4-0 (itself)
+ */
+function rangeTargetCeiling(
+  specifier: string,
+  installed: semver.SemVer,
+  holdBreaking: boolean
+): string {
+  const breaking = nextBreakingVersion(installed)
+  if (!specifier.startsWith('~')) return breaking
+  const nextMinor = nextMinorVersion(installed)
+  return holdBreaking && semver.lt(breaking, nextMinor) ? breaking : nextMinor
+}
+
+/**
+ * Newest candidate above the installed version and below `ceiling` (exclusive), by semver
+ * precedence, so prereleases rank natively (1.0.0-beta.2 < 1.0.0-rc.3 < 1.0.0).
+ *
+ * The candidates have to be the newest first, as the lists of `parseVersions` are: everything that
+ * is new enough to be out of reach is skipped by a binary search, and the first that fits is it.
  */
 function newestBelow(
   installed: semver.SemVer,
-  candidates: string[],
+  newestFirst: string[],
   ceiling: string
 ): string | null {
-  const installedIsStable = installed.prerelease.length === 0
   const upperBound = new semver.SemVer(ceiling)
-  let best: semver.SemVer | null = null
-  let bestVersion: string | null = null
-  for (const version of candidates) {
-    const parsed = semver.parse(version)
-    if (!parsed) continue // Skip invalid versions
+  const start = placeOf(newestFirst, (version) => version.compare(upperBound) < 0)
+  for (let place = start; place < newestFirst.length; place++) {
+    const version = semver.parse(newestFirst[place])
+    if (!version) continue
+    if (version.compare(installed) <= 0) return null
     // A stable install is never offered a prerelease, even if one leaks into the list.
-    if (installedIsStable && parsed.prerelease.length > 0) continue
-    if (
-      semver.gt(parsed, installed) &&
-      semver.lt(parsed, upperBound) &&
-      (best === null || semver.gt(parsed, best))
-    ) {
-      best = parsed
-      bestVersion = version
-    }
+    if (installed.prerelease.length === 0 && version.prerelease.length > 0) continue
+    return newestFirst[place]
   }
-  return bestVersion
+  return null
 }
 
 /**
  * The range target: what the "range" column offers, what `--apply --target minor` writes and
  * what the GitHub Action applies unattended. The newest candidate the specifier's operator
  * allows (see `rangeTargetCeiling`), or null when nothing newer is in reach. Prerelease installs
- * get npm range semantics from their candidate pool (`buildRangeCandidates`).
+ * get npm range semantics from their candidate pool (`buildRangeCandidates`). `holdBreaking` is for
+ * packages the config file's `ignoreMajor` names.
  */
-export function findRangeTargetVersion(specifier: string, candidates: string[]): string | null {
+export function findRangeTargetVersion(
+  specifier: string,
+  newestFirst: string[],
+  holdBreaking = false
+): string | null {
   const installed = parseCurrentVersion(specifier)
   if (!installed) {
     return null
   }
-  return newestBelow(installed, candidates, rangeTargetCeiling(specifier, installed))
+  return newestBelow(installed, newestFirst, rangeTargetCeiling(specifier, installed, holdBreaking))
 }
 
 /**
  * Find the highest patch version in the installed version's own major.minor line.
  * This is the `--target patch` policy: never crosses a minor (or major) boundary, and never
- * leaves the declared range either — `^0.0.3` allows no newer patch.
+ * takes what the range target would not — for `0.0.3` and `^0.0.3` every newer patch is breaking.
  */
 export function findHighestPatchVersion(
   installedVersion: string,
-  allVersions: string[]
+  newestFirst: string[],
+  holdBreaking = false
 ): string | null {
   const installed = parseCurrentVersion(installedVersion)
   if (!installed) {
     return null
   }
-  const nextMinor = `${installed.major}.${installed.minor + 1}.0-0`
-  const rangeCeiling = rangeTargetCeiling(installedVersion, installed)
+  const nextMinor = nextMinorVersion(installed)
+  const rangeCeiling = rangeTargetCeiling(installedVersion, installed, holdBreaking)
   return newestBelow(
     installed,
-    allVersions,
+    newestFirst,
     semver.lt(rangeCeiling, nextMinor) ? rangeCeiling : nextMinor
   )
 }

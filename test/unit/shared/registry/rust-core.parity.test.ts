@@ -3,7 +3,14 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
+import * as semver from 'semver'
 import { afterAll, describe, expect, it } from 'vitest'
+import {
+  readEtag,
+  setEtagCacheEnabled,
+  setEtagCacheRoot,
+  writeEtag,
+} from '../../../../src/shared/http/etag-store'
 import {
   activeCore,
   configureNativeCore,
@@ -40,7 +47,34 @@ const packuments: Record<string, unknown> = {
       'not-a-version': {},
     },
   },
-  prereleaseOnly: { versions: { '1.0.0-rc.1': {}, '1.0.0-rc.2': { deprecated: true } } },
+  prereleaseOnly: {
+    'dist-tags': { latest: '1.0.0-rc.1', next: '1.0.0-rc.2' },
+    versions: {
+      '1.0.0-rc.1': { engines: { node: '>=20' } },
+      '1.0.0-rc.2': { deprecated: true, engines: { node: '>=22' } },
+    },
+  },
+  sharedNotes: {
+    'dist-tags': { latest: '2.0.0' },
+    versions: {
+      '1.0.0': { deprecated: 'use 2.x', engines: { node: '>=14' } },
+      '1.1.0': { deprecated: 'use 2.x', engines: { node: '>=14', npm: '>=6' } },
+      '1.2.0': { deprecated: false, engines: ['node >= 14'] },
+      '1.3.0': { deprecated: '', engines: { node: 14 } },
+      '2.0.0': { engines: { node: '>=18' }, scripts: { deprecated: 'no' } },
+      '2.1.0-beta.1': { deprecated: 'a mistake', engines: { node: '>=20' } },
+      '2.1.0': null,
+    },
+  },
+  tagWithoutVersion: { 'dist-tags': { latest: '3.0.0' }, versions: { '1.0.0': {} } },
+  tagThatIsNoVersion: { 'dist-tags': { latest: 'newest' }, versions: { '1.0.0': {}, newest: {} } },
+  tagThatIsNoText: { 'dist-tags': { latest: 1 }, versions: { '1.0.0': {} } },
+  tagWithBuildMetadata: {
+    'dist-tags': { latest: '1.0.0+build.1' },
+    versions: { '1.0.0+build.1': {}, '1.0.0': {} },
+  },
+  textTags: { 'dist-tags': 'latest', versions: { '1.0.0': {} } },
+  nullTags: { 'dist-tags': null, versions: { '1.0.0': {} } },
   semverEdges: {
     versions: {
       'v2.0.0-beta': {},
@@ -53,6 +87,45 @@ const packuments: Record<string, unknown> = {
       ' 3.0.0-a ': {},
       '1.0.0': { deprecated: '   ', engines: { node: String.fromCharCode(0xa0) } },
     },
+  },
+  unreadableVersions: {
+    versions: Object.fromEntries(
+      [
+        ...['010.0.0', '2.00.0', '2.0.01', '1.0.9007199254740992', '1.0.90071992547409910'],
+        ...['1.0.9007199254740991', '0.0.0', '1.0.0', '00.0.0-beta.1'],
+      ].map((version) => [version, { deprecated: version, engines: { node: version } }])
+    ),
+  },
+  unreadableVersionsOnly: { versions: { '010.0.0': {} } },
+  interleavedNotes: {
+    versions: Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [
+        `1.${i}.0${i % 7 ? '' : '-rc.1'}`,
+        {
+          ...(i % 3 ? { deprecated: `use ${i % 2}` } : {}),
+          ...(i % 5 ? { engines: { node: `>=${i % 4}` } } : {}),
+        },
+      ])
+    ),
+  },
+  // JSON text, because an object literal takes `__proto__` for something else.
+  namesOfObjectMembers: JSON.parse(
+    `{"dist-tags":{"latest":"1.0.0-toString.1","__proto__":"1.0.0"},"versions":{${[
+      '1.0.0-constructor.1',
+      '1.0.0-toString.1',
+      '1.0.0-hasOwnProperty.1',
+      '1.0.0-__proto__.1',
+      'constructor',
+      'toString',
+      'hasOwnProperty',
+      '__proto__',
+    ]
+      .map((key) => `"${key}":{"deprecated":"${key}","engines":{"node":"${key}","__proto__":1}}`)
+      .join()}}}`
+  ),
+  tagNamedLikeAnObjectMember: {
+    'dist-tags': { latest: 'constructor' },
+    versions: { '1.0.0': {} },
   },
   unicode: {
     versions: {
@@ -73,6 +146,56 @@ const encodings: Record<string, (body: Buffer) => Buffer> = {
 
 const tmp = mkdtempSync(join(tmpdir(), 'inup-rust-parity-'))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
+
+// The range and patch targets are found by a binary search, so this is what everything rests on.
+describe('the lists of versions are the newest first', () => {
+  // In no order, with some that semver can't read between them.
+  const numbers = Array.from({ length: 300 }, (_, i) => (i * 7919) % 300)
+  const keys = numbers.flatMap((n) => [
+    `${n % 4}.${n % 25}.${n % 3}`,
+    `${n % 3}.0.0-${['alpha', 'beta', 'rc'][n % 3]}.${n}`,
+    `1.0.0-canary.${n % 5}+${n}`,
+    ...(n % 50 ? [] : ['not-a-version', `0${n}.1.0`, `1.${n}`, `2.0.9007199254740992${n}`]),
+  ])
+  const text = JSON.stringify({ versions: Object.fromEntries(keys.map((key) => [key, {}])) })
+
+  const expectSorted = ({
+    allVersions,
+    prereleaseVersions = [],
+  }: ReturnType<typeof parseVersions>) => {
+    for (const list of [allVersions, prereleaseVersions]) {
+      expect(list.length).toBeGreaterThan(100)
+      expect(list.filter((version) => !semver.valid(version))).toEqual([])
+      expect(list.filter((version, i) => i > 0 && semver.gt(version, list[i - 1]))).toEqual([])
+    }
+  }
+
+  it('out of the registry document, and out of the cache entry written from it', () => {
+    setEtagCacheRoot(join(tmp, 'sorted'))
+    setEtagCacheEnabled(true)
+    const parsed = parseVersions(text)
+    expectSorted(parsed)
+    writeEtag('sorted', 'W/"1"', parsed)
+    expectSorted(readEtag('sorted')!.data)
+    setEtagCacheRoot(null)
+    setEtagCacheEnabled(false)
+  })
+
+  it.skipIf(!built && !required)('out of the native core, and out of its cache entry', async () => {
+    configureNativeCore({ enabled: true })
+    setRustCoreEnvironment({ load: testRequire, download: async () => 'unused' })
+    const file = join(tmp, 'sorted-native.json')
+    const result = await packumentDecoder()!({
+      raw: Buffer.from(text),
+      encoding: '',
+      cache: { file, etag: 'W/"1"' },
+    })
+    expectSorted(result)
+    expectSorted(JSON.parse(readFileSync(file, 'utf8')).data)
+    configureNativeCore({ enabled: false })
+    setRustCoreEnvironment(null)
+  })
+})
 
 describe.skipIf(!built && !required)('native core parity', () => {
   afterAll(() => {

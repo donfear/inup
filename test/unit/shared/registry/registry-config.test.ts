@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 import {
   clearRegistryTargetCache,
   npmConfigIssues,
+  registryRefusals,
   registryTargetFor,
   scopeOfPackage,
   useNpmConfigFrom,
@@ -185,6 +186,252 @@ describe('registry-config', () => {
     })
   })
 
+  describe('registryRefusals', () => {
+    it('groups the names that are not looked up under the warning that says why', () => {
+      const project = join(root, 'refusing')
+      mkdirSync(project)
+      writeFileSync(join(project, 'package.json'), '{}')
+      writeFileSync(join(project, '.npmrc'), '@a:registry=nowhere\n@b:registry=\n')
+      useNpmConfigFrom(project)
+      const names = ['@a/one', 'plain', '@b/two', '@a/three']
+      for (const name of names) registryTargetFor(name)
+
+      const file = join(project, '.npmrc')
+      expect(registryRefusals(names)).toEqual([
+        {
+          configIssue: `@a:registry in ${file} is not a web address, so @a packages are not looked up`,
+          packages: ['@a/one', '@a/three'],
+        },
+        {
+          configIssue: `@b:registry in ${file} is empty, so @b packages are not looked up`,
+          packages: ['@b/two'],
+        },
+      ])
+      expect(npmConfigIssues()).toEqual(registryRefusals(names).map((one) => one.configIssue))
+    })
+  })
+
+  describe('what a variable of a config file gives', () => {
+    const SECRET = 'made-up-SECRET'
+    let app: string
+    let file: string
+
+    beforeEach(() => {
+      vi.stubEnv('INUP_TEST_SECRET', SECRET)
+      app = join(root, 'told')
+      mkdirSync(app)
+      writeFileSync(join(app, 'package.json'), '{}')
+      file = join(app, '.npmrc')
+    })
+
+    /** The warnings for a project whose .npmrc has these lines. */
+    const issuesFor = (names: string[], ...lines: string[]) => {
+      writeFileSync(file, `${lines.join('\n')}\n`)
+      useNpmConfigFrom(app, 'npm')
+      for (const name of names) registryTargetFor(name)
+      return npmConfigIssues()
+    }
+    /** Its path in slashes: a backslash before `${` keeps the variable from being filled in. */
+    const inApp = (name: string) => `${app.replaceAll('\\', '/')}/${name}`
+    const emptyIn = (name: string) =>
+      `registry in ${name} is empty, so packages without a registry of their own scope are not looked up`
+
+    it.each(['userconfig', 'globalconfig'])('names the file of %s as it is written', (key) => {
+      writeFileSync(join(app, `${SECRET}.rc`), 'registry=\n@${INUP_TEST_UNSET}:registry=x\n')
+      const written = `${key}=./\${INUP_TEST_SECRET}.rc`
+      const named = `the file named by ${written} in ${file}`
+
+      expect(issuesFor(['plain', '@a/b'], written)).toEqual([
+        `a scope in ${named} uses \${INUP_TEST_UNSET}, which is not set, so scoped packages without a registry of their own are not looked up`,
+        emptyIn(named),
+      ])
+    })
+
+    it('names the global npmrc below a prefix as that is written', () => {
+      // npm takes no prefix from a project.
+      const users = join(root, 'home', '.npmrc')
+      mkdirSync(join(root, 'home'))
+      writeFileSync(users, 'prefix=./${INUP_TEST_SECRET}\n')
+      mkdirSync(join(app, SECRET, 'etc'), { recursive: true })
+      writeFileSync(join(app, SECRET, 'etc', 'npmrc'), 'registry=\n')
+
+      expect(issuesFor(['plain'])).toEqual([
+        emptyIn(`the etc/npmrc of prefix=./\${INUP_TEST_SECRET} in ${users}`),
+      ])
+    })
+
+    it.each(['userconfig', 'npm_globalconfig', 'prefix'])(
+      'does the same for %s in a variable',
+      (name) => {
+        vi.stubEnv(`npm_config_${name}`, inApp('${INUP_TEST_SECRET}'))
+        const folder = name === 'prefix' ? join(app, SECRET, 'etc') : app
+        mkdirSync(folder, { recursive: true })
+        writeFileSync(join(folder, name === 'prefix' ? 'npmrc' : SECRET), 'registry=\n')
+
+        const issues = issuesFor(['plain'])
+        expect(issues).toHaveLength(1)
+        expect(issues[0]).toContain(`=${inApp('${INUP_TEST_SECRET}')} in the environment`)
+        expect(issues[0]).not.toContain(SECRET)
+      }
+    )
+
+    it('names the file of npmrcAuthFile in pnpm as it is written', () => {
+      vi.stubEnv('XDG_CONFIG_HOME', join(root, 'xdg'))
+      mkdirSync(join(root, 'xdg', 'pnpm'), { recursive: true })
+      const yaml = join(root, 'xdg', 'pnpm', 'config.yaml')
+      writeFileSync(yaml, 'npmrcAuthFile: ./${INUP_TEST_SECRET}.rc\n')
+      writeFileSync(join(app, 'package.json'), '{"packageManager":"pnpm@11.28.0"}')
+      writeFileSync(join(app, `${SECRET}.rc`), 'registry=\n')
+      useNpmConfigFrom(app)
+      registryTargetFor('plain')
+
+      expect(npmConfigIssues()).toEqual([
+        emptyIn(`the file named by npmrcAuthFile=./\${INUP_TEST_SECRET}.rc in ${yaml}`),
+      ])
+    })
+
+    /** `userconfig` of the project, in a variable, and the file it names with these lines. */
+    const namedByVariable = (...lines: string[]) => {
+      writeFileSync(join(app, `${SECRET}.rc`), `${lines.join('\n')}\n`)
+      const setting = 'userconfig=./${INUP_TEST_SECRET}.rc'
+      return { setting, named: `the file named by ${setting} in ${file}` }
+    }
+
+    it.each(['globalconfig', 'prefix'])(
+      'names a file that a variable names by the same words when %s stands in it',
+      (key) => {
+        const value = './${INUP_TEST_SECRET}.global'
+        // npm takes no prefix from a project, so the project names the file of the user.
+        const { setting, named } = namedByVariable(`${key}=${value}`)
+        const global = join(app, `${SECRET}.global`)
+        if (key === 'prefix') mkdirSync(join(global, 'etc'), { recursive: true })
+        writeFileSync(key === 'prefix' ? join(global, 'etc', 'npmrc') : global, 'registry=\n')
+        const what = key === 'prefix' ? 'the etc/npmrc of' : 'the file named by'
+
+        expect(issuesFor(['plain'], setting)).toEqual([
+          emptyIn(`${what} ${key}=${value} in ${named}`),
+        ])
+      }
+    )
+
+    it('names it the same way for the address that a variable gives in there', () => {
+      const { setting, named } = namedByVariable('registry=https://${INUP_TEST_SECRET}.example/')
+      issuesFor([], setting)
+
+      expect(registryTargetFor('plain')?.shown).toBe(
+        `the registry that registry in ${named} takes from a variable`
+      )
+    })
+
+    it('names it the same way where the versions of a package manager disagree', () => {
+      vi.stubEnv('npm_config_userconfig', inApp('${INUP_TEST_SECRET}.rc'))
+      writeFileSync(join(app, `${SECRET}.rc`), 'registry=https://user.example/\n')
+      const yarnrc = join(app, '.yarnrc.yml')
+      writeFileSync(yarnrc, 'npmRegistryServer: "https://yarnrc.example"\n')
+      useNpmConfigFrom(app, 'yarn')
+      registryTargetFor('plain')
+
+      const userconfig = inApp('${INUP_TEST_SECRET}.rc')
+      expect(npmConfigIssues()).toEqual([
+        `which of ${yarnrc} and the file named by userconfig=${userconfig} in the environment names the registry depends on the version of yarn, so packages without a registry of their own scope are not looked up. "packageManager" in package.json can say which version it is`,
+      ])
+    })
+
+    it('names a file by its path where no variable gave it', () => {
+      writeFileSync(join(app, 'ci.npmrc'), 'registry=\n')
+
+      expect(issuesFor(['plain'], 'userconfig=./ci.npmrc')).toEqual([
+        emptyIn(join(app, 'ci.npmrc')),
+      ])
+    })
+
+    it('does the same for npmrcAuthFile in pnpm', () => {
+      vi.stubEnv('XDG_CONFIG_HOME', join(root, 'xdg'))
+      mkdirSync(join(root, 'xdg', 'pnpm'), { recursive: true })
+      writeFileSync(join(root, 'xdg', 'pnpm', 'config.yaml'), 'npmrcAuthFile: ./ci.npmrc\n')
+      writeFileSync(join(app, 'package.json'), '{"packageManager":"pnpm@11.28.0"}')
+      writeFileSync(join(app, 'ci.npmrc'), 'registry=\n')
+      useNpmConfigFrom(app)
+      registryTargetFor('plain')
+
+      expect(npmConfigIssues()).toEqual([emptyIn(join(app, 'ci.npmrc'))])
+    })
+
+    // The part with the escape and the line break leads nowhere, so this is a path on every system.
+    const FORGING = `${String.raw`./\u001b[31m\n/../`}\${INUP_TEST_SECRET}.rc`
+    const CLEANED = './ /../${INUP_TEST_SECRET}.rc'
+
+    it('writes a path from an .npmrc on one line, without escapes', () => {
+      writeFileSync(join(app, `${SECRET}.rc`), 'registry=\n')
+
+      expect(issuesFor(['plain'], `userconfig="${FORGING}"`)).toEqual([
+        emptyIn(`the file named by userconfig=${CLEANED} in ${file}`),
+      ])
+    })
+
+    it('writes npmrcAuthFile of pnpm on one line, without escapes', () => {
+      vi.stubEnv('XDG_CONFIG_HOME', join(root, 'xdg'))
+      mkdirSync(join(root, 'xdg', 'pnpm'), { recursive: true })
+      const yaml = join(root, 'xdg', 'pnpm', 'config.yaml')
+      writeFileSync(yaml, `npmrcAuthFile: "${FORGING}"\n`)
+      writeFileSync(join(app, 'package.json'), '{"packageManager":"pnpm@11.28.0"}')
+      writeFileSync(join(app, `${SECRET}.rc`), 'registry=\n')
+      useNpmConfigFrom(app)
+      registryTargetFor('plain')
+
+      expect(npmConfigIssues()).toEqual([
+        emptyIn(`the file named by npmrcAuthFile=${CLEANED} in ${yaml}`),
+      ])
+    })
+
+    it.each([
+      ['the host', 'https://${INUP_TEST_SECRET}.example/'],
+      ['the port', 'https://registry.example:${INUP_TEST_PORT}/'],
+      ['all of it', '${INUP_TEST_URL}'],
+      ['a password that ends the host', 'https://user:${INUP_TEST_SLASH}@registry.example/'],
+    ])('does not print an address where a variable gives %s', (_, address) => {
+      vi.stubEnv('INUP_TEST_PORT', '4873')
+      vi.stubEnv('INUP_TEST_URL', 'https://registry.example/')
+      vi.stubEnv('INUP_TEST_SLASH', '4873/up')
+      issuesFor([], `registry=${address}`)
+
+      expect(registryTargetFor('plain')?.shown).toBe(
+        `the registry that registry in ${file} takes from a variable`
+      )
+    })
+
+    it.each([
+      'https://registry.example/',
+      'https://registry.example/${INUP_TEST_SECRET}/',
+      'https://user:${INUP_TEST_SECRET}@registry.example/',
+    ])('prints the host that stands in %s', (address) => {
+      issuesFor([], `registry=${address}`)
+
+      expect(registryTargetFor('plain')).not.toHaveProperty('shown')
+    })
+
+    it.each([
+      ['yarn', '.yarnrc.yml', 'npmRegistryServer: "https://${INUP_TEST_SECRET}.example"\n'],
+      ['pnpm', 'xdg/pnpm/config.yaml', 'registry: https://${INUP_TEST_SECRET}.example\n'],
+      ['bun', 'bunfig.toml', '[install]\nregistry = "$INUP_TEST_URL"\n'],
+    ] as const)('knows the same of an address that %s fills in', (manager, path, content) => {
+      vi.stubEnv('INUP_TEST_URL', 'https://registry.example/')
+      vi.stubEnv('XDG_CONFIG_HOME', join(root, 'xdg'))
+      mkdirSync(join(root, 'xdg', 'pnpm'), { recursive: true })
+      const at = path.startsWith('xdg') ? join(root, path) : join(app, path)
+      writeFileSync(at, content)
+      writeFileSync(
+        join(app, 'package.json'),
+        `{"packageManager":"${{ yarn: 'yarn@4.0.0', pnpm: 'pnpm@11.28.0', bun: 'bun@1.4.4' }[manager]}"}`
+      )
+      useNpmConfigFrom(app)
+
+      expect(registryTargetFor('plain')?.shown).toBe(
+        `the registry that registry in ${at} takes from a variable`
+      )
+    })
+  })
+
   describe('project .npmrc', () => {
     // Two projects with their own .npmrc: inup is started in `caller` and scans `target`.
     let caller: string
@@ -304,6 +551,21 @@ describe('registry-config', () => {
       expect(npmConfigIssues()).toEqual([
         `registry in ${join(app, '.npmrc')} uses \${INUP_TEST_UNSET}, which is not set, so packages without a registry of their own scope are not looked up`,
       ])
+    })
+
+    it('has the issues in the same order, whichever scope was needed first', () => {
+      write(app, '@zeta:registry=nowhere', '@acme:registry=nowhere')
+      const said = (...names: string[]) => {
+        clearRegistryTargetCache()
+        useNpmConfigFrom(app)
+        for (const name of names) registryTargetFor(name)
+        return npmConfigIssues()
+      }
+
+      const issues = said('@zeta/a', '@acme/a')
+
+      expect(issues.map((issue) => issue.split(':')[0])).toEqual(['@acme', '@zeta'])
+      expect(said('@acme/a', '@zeta/a')).toEqual(issues)
     })
 
     it('never repeats an address in a message, because it may hold a password', () => {

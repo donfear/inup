@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InteractiveUI } from '../../../src/app/interactive-ui'
 import { runInteractiveSession, SelectionList } from '../../../src/features/interactive'
@@ -32,16 +33,14 @@ beforeEach(() => {
   sessionMock.mockReset()
 })
 
-describe('InteractiveUI.selectPackagesToUpgrade', () => {
-  it('returns immediately when nothing is outdated', async () => {
-    const ui = new InteractiveUI(npmInfo)
+/** Opens the picker on one package, with everything loaded. */
+function openOnOnePackage(ui: InteractiveUI) {
+  const selection = new SelectionList(ui.createSelectionStates([makePackageInfo()]))
+  const progress = { phase: 'done', resolved: 1, total: 1, failed: 0, isLoading: false } as const
+  return ui.selectPackagesToUpgradeProgressive(selection, progress, () => {})
+}
 
-    const choices = await ui.selectPackagesToUpgrade([makePackageInfo({ isOutdated: false })])
-
-    expect(choices).toEqual([])
-    expect(sessionMock).not.toHaveBeenCalled()
-  })
-
+describe('InteractiveUI.selectPackagesToUpgradeProgressive with everything loaded', () => {
   it('maps the session result through createUpgradeChoices with prefix preservation', async () => {
     const ui = new InteractiveUI(npmInfo)
     sessionMock.mockImplementation(async (selection: SelectionList) => {
@@ -49,7 +48,7 @@ describe('InteractiveUI.selectPackagesToUpgrade', () => {
       return selection.items
     })
 
-    const choices = await ui.selectPackagesToUpgrade([makePackageInfo()])
+    const choices = await openOnOnePackage(ui)
 
     expect(choices).toHaveLength(1)
     expect(choices[0]).toMatchObject({
@@ -66,7 +65,7 @@ describe('InteractiveUI.selectPackagesToUpgrade', () => {
       return selection.items
     })
 
-    const choices = await ui.selectPackagesToUpgrade([makePackageInfo()])
+    const choices = await openOnOnePackage(ui)
 
     expect(choices[0].targetVersion).toBe('2.0.0')
   })
@@ -78,7 +77,7 @@ describe('InteractiveUI.selectPackagesToUpgrade', () => {
     const ui = new InteractiveUI(npmInfo, options)
     sessionMock.mockResolvedValue([])
 
-    await ui.selectPackagesToUpgrade([makePackageInfo()])
+    await openOnOnePackage(ui)
 
     const controller = sessionMock.mock.calls[0][4]
     expect(controller.getProgress().off).toBe(off)
@@ -98,7 +97,7 @@ describe('InteractiveUI.selectPackagesToUpgrade', () => {
     const ui = new InteractiveUI(npmInfo, { showPeerDependencyVulnerabilities: true })
     sessionMock.mockResolvedValue([])
 
-    await ui.selectPackagesToUpgrade([makePackageInfo()])
+    await openOnOnePackage(ui)
 
     const options = sessionMock.mock.calls[0][5]
     expect(options).toEqual({
@@ -113,7 +112,7 @@ describe('InteractiveUI.selectPackagesToUpgrade', () => {
     const ui = new InteractiveUI(npmInfo, { onlyPackages: ['react', '@babel/*'] })
     sessionMock.mockResolvedValue([])
 
-    await ui.selectPackagesToUpgrade([makePackageInfo()])
+    await openOnOnePackage(ui)
 
     expect(sessionMock.mock.calls[0][5]).toMatchObject({ onlyPackages: ['react', '@babel/*'] })
   })
@@ -123,7 +122,7 @@ describe('InteractiveUI.selectPackagesToUpgrade', () => {
     sessionMock.mockResolvedValue([])
 
     ui.setCooldownUnsupported(true)
-    await ui.selectPackagesToUpgrade([makePackageInfo()])
+    await openOnOnePackage(ui)
 
     expect(sessionMock.mock.calls[0][5]).toMatchObject({
       cooldown: { unsupported: true },
@@ -138,7 +137,7 @@ describe('InteractiveUI.selectPackagesToUpgrade', () => {
     const ui = new InteractiveUI(npmInfo)
     sessionMock.mockResolvedValue([])
 
-    await ui.selectPackagesToUpgrade([makePackageInfo()])
+    await openOnOnePackage(ui)
     const options = sessionMock.mock.calls[0][5] as {
       cooldown: { heldCount: number; unsupported: boolean }
     }
@@ -155,7 +154,7 @@ describe('InteractiveUI.selectPackagesToUpgrade', () => {
     sessionMock.mockResolvedValue([])
 
     ui.setCooldownHeldCount(3)
-    await ui.selectPackagesToUpgrade([makePackageInfo()])
+    await openOnOnePackage(ui)
 
     expect(sessionMock.mock.calls[0][5]).toMatchObject({ cooldown: { heldCount: 3 } })
   })
@@ -371,6 +370,30 @@ describe('InteractiveUI.confirmUpgrade', () => {
     expect(process.listenerCount('exit')).toBe(exitBaseline)
   })
 
+  it('fits the text to the window, and says what was still loading', async () => {
+    const choices = [
+      {
+        name: 'demo-pkg',
+        packageJsonPath: '/repo/package.json',
+        dependencyType: 'dependencies' as const,
+        upgradeType: 'range' as const,
+        targetVersion: '^1.1.0',
+        currentVersionSpecifier: '^1.0.0',
+      },
+    ]
+    stdout.restore()
+    stdout = captureStdout({ columns: 60, rows: 4, isTTY: true })
+    const promise = new InteractiveUI(npmInfo).confirmUpgrade(choices, { count: 3, total: 60 })
+    await fake.sendKeys('y')
+    await promise
+
+    const lines = stripVTControlCharacters(String(log.mock.calls[0][0])).split('\n')
+    expect(Math.max(...lines.map((line) => line.length))).toBeLessThanOrEqual(60)
+    const text = lines.join(' ')
+    expect(text).toContain('Not included: 3 of 60 packages, still loading')
+    expect(text).toContain('Scroll up')
+  })
+
   it('resolves true on y', async () => {
     const promise = new InteractiveUI(npmInfo).confirmUpgrade([])
 
@@ -430,7 +453,7 @@ describe('InteractiveUI.confirmUpgrade', () => {
 })
 
 describe('InteractiveUI refresh plumbing', () => {
-  it('stores the refresh hook handed out by the session (one-shot select)', async () => {
+  it('stores the refresh hook handed out by the session', async () => {
     const ui = new InteractiveUI(npmInfo)
     const refresh = vi.fn()
     sessionMock.mockImplementation(
@@ -440,7 +463,7 @@ describe('InteractiveUI refresh plumbing', () => {
       }
     )
 
-    await ui.selectPackagesToUpgrade([makePackageInfo()])
+    await openOnOnePackage(ui)
 
     // The stored hook is what the audit refresh path calls.
     const enqueueSpy = vi
@@ -491,6 +514,12 @@ describe('InteractiveUI refresh plumbing', () => {
       ui.prefetchSecurityAudit(declared)
 
       expect(audit.prefetch).toHaveBeenCalledExactlyOnceWith(declared)
+    })
+
+    it('passes on what the audit found about them', async () => {
+      const ui = new InteractiveUI(npmInfo, { audit: false })
+      ui.prefetchSecurityAudit(declared)
+      expect(await ui.getDeclaredAudit()).toBeNull()
     })
 
     it('holds a prefetch made before the picker opens and sends it ahead of the queued rows', () => {

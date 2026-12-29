@@ -1,12 +1,13 @@
+import { basename } from 'node:path'
 import chalk from 'chalk'
-import { cooldownNotice, describeCooldownNotices } from '../features/audit'
-import { getPerformanceTracker } from '../features/debug'
 import {
-  type InteractiveSessionHandle,
-  SelectionList,
-  SortedReveal,
-  selectionKey,
-} from '../features/interactive'
+  auditKey,
+  type CooldownNotice,
+  cooldownNotice,
+  describeCooldownNotices,
+} from '../features/audit'
+import { getPerformanceTracker } from '../features/debug'
+import { type InteractiveSessionHandle, SelectionList, SortedReveal } from '../features/interactive'
 import {
   PackageDetector,
   PackageUpgrader,
@@ -14,6 +15,7 @@ import {
   type VerifyOptions,
 } from '../features/upgrade'
 import { countHeldPackages } from '../shared/cooldown'
+import { notOfferedLines } from '../shared/offers'
 import { PackageManagerDetector } from '../shared/package-manager'
 import { ConsoleUtils } from '../shared/terminal'
 import type {
@@ -23,6 +25,7 @@ import type {
   PackageUpgradeChoice,
   UpgradeOptions,
 } from '../shared/types'
+import { isBreakingUpgrade } from '../shared/versions'
 import { InteractiveUI } from './interactive-ui'
 
 /**
@@ -34,20 +37,27 @@ export class UpgradeRunner {
   private upgrader: PackageUpgrader
   private packageManager: PackageManagerInfo
   private verify?: VerifyOptions
+  private readonly global: boolean
 
   constructor(options?: UpgradeOptions) {
     this.packageManager = PackageManagerDetector.resolve(options)
+    this.global = options?.global ?? false
 
     this.detector = new PackageDetector(options)
     this.ui = new InteractiveUI(this.packageManager, {
       showPeerDependencyVulnerabilities: options?.showPeerDependencyVulnerabilities ?? false,
       showOptionalDependencyVulnerabilities:
         options?.showOptionalDependencyVulnerabilities ?? false,
-      saveExact: options?.saveExact ?? false,
+      // A global install has no range to keep: it gets exactly the version that was picked.
+      saveExact: this.global || (options?.saveExact ?? false),
       audit: options?.audit ?? true,
       onlyPackages: options?.onlyPackages,
     })
-    this.upgrader = new PackageUpgrader(this.packageManager, { global: options?.global })
+    this.upgrader = new PackageUpgrader(this.packageManager, {
+      global: options?.global,
+      places: this.detector.installPlaces,
+      cwd: options?.cwd,
+    })
     if (options?.verify) {
       this.verify = { command: options.verify, cwd: options.cwd ?? process.cwd() }
     }
@@ -95,11 +105,12 @@ export class UpgradeRunner {
       // Packages arrive once each, as their lookups finish; 'complete' installs
       // the detector's final list so post-selection steps never see a partial one.
       let latestPackages: PackageInfo[] = []
-      let previousSelections: Map<string, 'none' | 'range' | 'latest'> | undefined
+      let listedPackages = 0
       let failSelection: ((error: unknown) => void) | undefined
       // Lookups finish in any order; the list fills in from the top instead of jumping.
       const reveal = new SortedReveal<PackageInfo[]>((packages) => {
-        this.ui.insertResolvedPackages(selection, packages.flat(), previousSelections)
+        this.ui.insertResolvedPackages(selection, packages.flat())
+        listedPackages += packages.length
         session?.refresh()
       })
       // The run aborts the scan as it ends; rows still held then have no list to go to.
@@ -180,18 +191,32 @@ export class UpgradeRunner {
       printWarnings()
       const outdatedPackages = this.detector.getOutdatedPackagesOnly(latestPackages)
       if (!progress.isLoading && outdatedPackages.length === 0 && selectedChoices.length === 0) {
-        const notices = this.describeCooldownNotices(selection)
-        if (progress.failed > 0) {
-          // A failed registry lookup says nothing about whether the package is current.
-          console.log(
-            chalk.yellow(
-              `⚠️  No updates found, but ${progress.failed} package(s) could not be checked — the registry lookup failed.`
-            )
-          )
+        const cooldown = this.detector.getCooldownDiagnostics()
+        const notices = cooldown ? this.findCooldownNotices(selection) : []
+        ConsoleUtils.showProgress('Checking for known vulnerabilities…')
+        const { unfixed, unaudited } = await this.findUnfixed(latestPackages, selection, notices)
+        const notOffered = notOfferedLines(latestPackages)
+        ConsoleUtils.clearProgress()
+        const unreadable = this.detector.getUnreadableManifests().length
+        // Neither a failed registry lookup nor a file that can't be read says anything about
+        // whether its packages are current.
+        const unchecked = [
+          ...(progress.failed > 0 ? [`${progress.failed} package(s) could not be checked`] : []),
+          ...(unreadable > 0 ? [`${unreadable} package.json file(s) could not be read`] : []),
+        ].join(' and ')
+        if (unchecked) {
+          const why = unreadable === 0 ? ' — the registry lookup failed' : ''
+          console.log(chalk.yellow(`⚠️  No updates found, but ${unchecked}${why}.`))
+        } else if (unfixed.length > 0 || notOffered.length > 0) {
+          console.log(chalk.yellow('No updates found.'))
         } else if (notices.length === 0) {
           console.log(chalk.green('✅ Everything is up to date — no upgrades needed.'))
         }
-        if (notices.length > 0) console.log(chalk.yellow(`⚠️  ${notices.join('\n')}`))
+        if (cooldown && notices.length > 0) {
+          const lines = describeCooldownNotices(notices, cooldown)
+          console.log(chalk.yellow(`⚠️  ${lines.join('\n')}`))
+        }
+        if (unfixed.length > 0) console.log(chalk.yellow(`⚠️  ${unfixed.join('\n')}`))
         // Saying "up to date" and stopping there would hide the fact that newer
         // versions exist and were deliberately withheld.
         const held = countHeldPackages(latestPackages, { hiddenOnly: true })
@@ -202,12 +227,12 @@ export class UpgradeRunner {
             )
           )
         }
+        if (notOffered.length > 0) console.log(chalk.yellow(notOffered.join('\n')))
         // The picker closed without showing its "Audit failed".
-        const unaudited = this.ui.getUnauditedCount()
         if (unaudited > 0) {
           console.log(
             chalk.yellow(
-              `⚠️  The vulnerabilities of ${unaudited} package(s) could not be checked — the audit failed.`
+              `⚠️  ${unaudited} package(s) could not be checked for known vulnerabilities — the audit failed.`
             )
           )
         }
@@ -226,33 +251,23 @@ export class UpgradeRunner {
         // Validate selected choices before confirmation
         this.validateSelectedChoices(selectedChoices, latestPackages)
 
-        // Store current selections (keyed by package name and version specifier)
-        // in the format expected by selectPackagesToUpgrade, for potential
-        // return to selection.
-        const nextSelections = new Map<string, 'none' | 'range' | 'latest'>()
-        selectedChoices.forEach((choice) => {
-          const key = selectionKey(
-            choice.name,
-            choice.currentVersionSpecifier,
-            choice.dependencyType,
-            choice.catalog
-          )
-          nextSelections.set(key, choice.upgradeType)
-        })
-        previousSelections = nextSelections
-
         // Confirm upgrade
-        shouldProceed = await this.ui.confirmUpgrade(selectedChoices)
+        const { isLoading, total } = progress
+        const notIncluded = isLoading ? { count: total - listedPackages, total } : undefined
+        shouldProceed = await this.ui.confirmUpgrade(selectedChoices, notIncluded)
         if (scanError) throw scanError.error
 
         if (shouldProceed === null) {
-          // User pressed N or ESC - go back to selection with current selections preserved
+          // User pressed N - go back to the list, which has kept the selection and has got the
+          // packages that arrived in the meantime.
           ConsoleUtils.clearProgress()
-          selectedChoices = progress.isLoading
-            ? await this.ui.selectPackagesToUpgradeProgressive(selection, progress, (handle) => {
-                session = handle
-              })
-            : await this.ui.selectPackagesToUpgrade(latestPackages, previousSelections)
+          selectedChoices = await this.ui.selectPackagesToUpgradeProgressive(
+            selection,
+            progress,
+            (handle) => {
+              session = handle
+            }
+          )
           continue
         }
 
@@ -279,11 +294,9 @@ export class UpgradeRunner {
     }
   }
 
-  /** The vulnerabilities that no upgrade fixes but the user can do something about, as lines to print. */
-  private describeCooldownNotices(selection: SelectionList): string[] {
-    const cooldown = this.detector.getCooldownDiagnostics()
-    if (!cooldown) return []
-    const notices = selection.items.flatMap((state) =>
+  /** The vulnerabilities that no upgrade fixes but the user can do something about. */
+  private findCooldownNotices(selection: SelectionList): CooldownNotice[] {
+    return selection.items.flatMap((state) =>
       state.vulnerability
         ? cooldownNotice(
             { ...state, currentVersion: state.currentVersionSpecifier },
@@ -291,7 +304,45 @@ export class UpgradeRunner {
           )
         : []
     )
-    return describeCooldownNotices(notices, cooldown)
+  }
+
+  /**
+   * Known vulnerabilities that stay, as lines to print, when there is nothing to upgrade to. The
+   * picker lists upgrades, so most of these packages have no row, and "up to date" would hide them.
+   * Those in `notices` are left out: they are named already. `unaudited` counts the packages nobody could be asked about.
+   */
+  private async findUnfixed(
+    packages: PackageInfo[],
+    selection: SelectionList,
+    notices: CooldownNotice[]
+  ): Promise<{ unfixed: string[]; unaudited: number }> {
+    const audit = await this.ui.getDeclaredAudit()
+    const rows = new Map(
+      selection.items.map((row) => [auditKey(row.name, row.currentVersionSpecifier), row])
+    )
+    const named = new Set(notices.map(({ name, current }) => auditKey(name, current)))
+    const names = new Set<string>()
+    const lines = new Set<string>()
+    const unaudited = new Set<string>()
+    for (const { name, currentVersion, unpublished } of packages) {
+      // One of the repo's own: npm knows another package by that name.
+      if (unpublished) continue
+      const key = auditKey(name, currentVersion)
+      const row = rows.get(key)
+      if (!row && audit?.failed.has(key)) unaudited.add(name)
+      if (named.has(key)) continue
+      const found = audit?.advisories.get(key)
+      const count = row?.vulnerability?.count ?? found?.vulnerabilities.length ?? 0
+      const severity = row?.vulnerability?.highestSeverity ?? found?.highestSeverity
+      if (count === 0) continue
+      names.add(name)
+      lines.add(`  ${name}  ${currentVersion}  [vuln: ${count} ${severity}]`)
+    }
+    const title = `${names.size} package(s) have a known vulnerability that no upgrade on offer fixes:`
+    return {
+      unfixed: names.size > 0 ? [title, ...lines] : [],
+      unaudited: unaudited.size + this.ui.getUnauditedCount(),
+    }
   }
 
   private checkPrerequisites(): void {
@@ -323,18 +374,27 @@ export class UpgradeRunner {
     }
 
     // Print summary of what will be upgraded
-    const packageJsonPaths = new Set(selectedChoices.map((c) => c.packageJsonPath))
+    const files = new Map<string, number>()
+    for (const path of new Set(selectedChoices.map((c) => c.packageJsonPath))) {
+      files.set(basename(path), (files.get(basename(path)) ?? 0) + 1)
+    }
     const uniquePackages = new Set(selectedChoices.map((c) => c.name))
 
     console.log(`\n${chalk.bold('📋 Upgrade Summary')}`)
     console.log(chalk.gray('─'.repeat(50)))
     console.log(`${chalk.cyan(uniquePackages.size.toString())} package(s) will be upgraded`)
-    console.log(
-      `${chalk.cyan(packageJsonPaths.size.toString())} package.json file(s) will be modified`
-    )
+    // -g scans a made-up package.json, which is not what changes.
+    if (this.global) console.log('They are installed globally, no file of a project is modified')
+    else {
+      for (const [name, count] of files) {
+        console.log(`${chalk.cyan(count.toString())} ${name} file(s) will be modified`)
+      }
+    }
 
-    const rangeUpgrades = selectedChoices.filter((c) => c.upgradeType === 'range').length
-    const majorUpgrades = selectedChoices.filter((c) => c.upgradeType === 'latest').length
+    const majorUpgrades = selectedChoices.filter((c) =>
+      isBreakingUpgrade(c.currentVersionSpecifier, c.targetVersion)
+    ).length
+    const rangeUpgrades = selectedChoices.length - majorUpgrades
 
     if (rangeUpgrades > 0) {
       console.log(`  ${chalk.yellow('●')} ${rangeUpgrades} minor/patch upgrade(s)`)

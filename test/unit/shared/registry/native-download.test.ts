@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { registryTargetMock } = vi.hoisted(() => ({
   registryTargetMock: vi.fn(
-    (): { origin: string; pathPrefix: string; authHeader?: string } | null => ({
+    (): { origin: string; shown?: string; pathPrefix: string; authHeader?: string } | null => ({
       origin: 'http://127.0.0.1:1',
       pathPrefix: '',
     })
@@ -250,7 +250,7 @@ describe('downloadNativeCore', () => {
   })
 
   it('leaves out of its errors what a download link is signed with', async () => {
-    const signed = `${origin.replace('//', '//user:hunter2@')}/cdn/addon.tgz?signature=hunter3`
+    const signed = `${origin.replace('//', '//user:hunter2@')}/hunter4/cdn/addon.tgz?signature=hunter3`
     publish({ tarball: signed, integrity: sri(tarball) })
     const error = await downloadNativeCore({
       cacheRoot,
@@ -258,8 +258,28 @@ describe('downloadNativeCore', () => {
       abi: ABI,
       integrity: PINNED,
     }).catch((e: unknown) => e)
-    expect((error as Error).message).toBe(`GET ${origin}/cdn/addon.tgz returned 404`)
+    expect((error as Error).message).toBe(`GET ${origin} returned 404`)
   })
+
+  it.each(['the registry', 'the tarball'])(
+    'does not name the host in an error about %s where a variable gives it',
+    async (what) => {
+      registryTargetMock.mockReturnValue({
+        origin,
+        shown: 'the registry of the test',
+        pathPrefix: '',
+      })
+      if (what === 'the tarball')
+        publish({ tarball: `${origin}/gone.tgz`, integrity: sri(tarball) })
+      const error = await downloadNativeCore({
+        cacheRoot,
+        version: VERSION,
+        abi: ABI,
+        integrity: PINNED,
+      }).catch((e: unknown) => e)
+      expect((error as Error).message).toBe('the download from the registry of the test failed')
+    }
+  )
 
   it('gives up after too many redirects', async () => {
     publish({ tarball: `${origin}/loop`, integrity: sri(tarball) })

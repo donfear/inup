@@ -10,8 +10,8 @@ import { POOL_CONNECTIONS } from '../config'
 import { debugLog } from '../debug-logger'
 import { etagFileFor, readEtag, writeEtag } from '../http/etag-store'
 import { type ControlTick, HillClimbController } from '../http/hill-climb-controller'
-import { httpRequest } from '../http/http-request'
 import { InflightMap } from '../http/inflight'
+import { httpRequestFollowing } from '../http/redirect'
 import { ResizableSemaphore } from '../http/resizable-semaphore'
 import { isCongestionStatus, isRetryableStatus, parseRetryAfterMs, sleep } from '../http/retry'
 import { clamp } from '../math'
@@ -106,7 +106,10 @@ type OnChunk = (bytes: number) => void
 /** A package lookup the registry refused (401/403). */
 export interface RegistryAccessDenial {
   packageName: string
-  /** Registry origin only: never a path, credentials or the auth header. */
+  /**
+   * Registry origin only: never a path, credentials or the auth header. Where a variable gave it,
+   * words for the setting that names it.
+   */
   origin: string
   status: number
 }
@@ -222,6 +225,7 @@ async function attemptNative(
     signal
   )
   const latencyMs = Math.round(result.latencyMs)
+  const called = target.shown ?? target.origin
   switch (result.kind) {
     case 'success':
       // A success always carries data; the guard only satisfies the types.
@@ -235,7 +239,7 @@ async function attemptNative(
         bytes: result.bytes,
       }
     case 'not-found':
-      return finalFailure(target.origin, result.status)
+      return finalFailure(called, result.status)
     case 'retryable':
       return { kind: 'retryable' }
     case 'congested':
@@ -249,8 +253,9 @@ async function attemptNative(
       jsOnlyOrigins.add(target.origin)
       debugLog.warn(
         'npm-registry',
-        `native transport unavailable for ${target.origin} (${result.errorClass}), using the JS transport`,
-        result.error
+        `native transport unavailable for ${called} (${result.errorClass}), using the JS transport`,
+        // The error quotes the address.
+        target.shown === undefined ? result.error : undefined
       )
       return null
   }
@@ -304,7 +309,7 @@ async function attemptWithNodeHttp(
       requestHeaders['if-none-match'] = cached.etag
     }
 
-    const { statusCode, headers, body } = await httpRequest(target.origin, {
+    const { statusCode, headers, body } = await httpRequestFollowing(target.origin, {
       path,
       headers: requestHeaders,
       silenceTimeoutMs: SILENCE_TIMEOUT_MS,
@@ -334,7 +339,7 @@ async function attemptWithNodeHttp(
       if (isRetryableStatus(statusCode)) {
         return { kind: 'retryable' }
       }
-      return finalFailure(target.origin, statusCode)
+      return finalFailure(target.shown ?? target.origin, statusCode)
     }
 
     const raw = await readBody(body, onChunk)
@@ -425,14 +430,15 @@ async function fetchPackageFromRegistry(
 }
 
 /**
- * The deprecation message and engines range are free text from the package
+ * Deprecation messages and engines ranges are free text from the package
  * author, and both reach the terminal. Cleaned here because every source meets
  * here: either decoder, and a 304 served from an ETag entry written by either
  * (or by an older release).
  */
 function withoutControlCharacters(data: PackageVersionData): PackageVersionData {
-  if (data.deprecated) data.deprecated = stripControlCharacters(data.deprecated)
-  if (data.enginesNode) data.enginesNode = stripControlCharacters(data.enginesNode)
+  for (const note of [...(data.deprecations ?? []), ...(data.engines ?? [])]) {
+    note.text = stripControlCharacters(note.text)
+  }
   return data
 }
 

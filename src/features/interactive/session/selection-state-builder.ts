@@ -61,7 +61,6 @@ export function deduplicatePackages(
 export function createSelectionStates(
   packages: PackageInfo[],
   getCachedSummary: CachedSummaryFn,
-  previousSelections?: Map<string, 'none' | 'range' | 'latest'>,
   includeUpToDate: boolean = true
 ): PackageSelectionState[] {
   // A package the cooldown emptied out is not outdated — every version newer than the
@@ -79,8 +78,6 @@ export function createSelectionStates(
     const currentClean = parseCurrentVersion(pkg.currentVersion)?.version || pkg.currentVersion
     const rangeClean = toComparableVersion(pkg.rangeVersion) || pkg.rangeVersion
     const latestClean = toComparableVersion(pkg.latestVersion) || pkg.latestVersion
-    const key = selectionKey(pkg.name, pkg.currentVersion, pkg.type, pkg.catalog)
-    const previousSelection = previousSelections?.get(key) || 'none'
     const rangePatch = pkg.hasRangeUpdate
       ? findBlockingPatch(pkg.name, pkg.patchPins, rangeClean)
       : null
@@ -96,7 +93,7 @@ export function createSelectionStates(
       currentVersion: currentClean,
       rangeVersion: rangeClean,
       latestVersion: latestClean,
-      selectedOption: previousSelection,
+      selectedOption: 'none',
       hasRangeUpdate: pkg.hasRangeUpdate,
       hasMajorUpdate: pkg.hasMajorUpdate,
       type: pkg.type,
@@ -107,6 +104,8 @@ export function createSelectionStates(
       enginesNode: pkg.enginesNode,
       heldByCooldown: pkg.heldByCooldown,
       heldUpgrades: pkg.heldUpgrades,
+      heldMajors: pkg.heldMajors,
+      notOffered: pkg.notOffered,
       installedInCooldown: pkg.installedInCooldown,
       patchHold:
         rangePatch || latestPatch

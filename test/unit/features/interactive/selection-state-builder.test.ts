@@ -27,9 +27,7 @@ function makeState(overrides: Partial<PackageSelectionState> = {}): PackageSelec
 }
 
 describe('selectionKey', () => {
-  it('keeps the legacy format for regular deps and namespaces catalog entries', () => {
-    // The non-catalog format must stay stable: previousSelections round-trips
-    // through it between re-scans (see upgrade-runner).
+  it('namespaces catalog entries', () => {
     expect(selectionKey('react', '^18.0.0', 'dependencies')).toBe('react@^18.0.0@dependencies')
     expect(selectionKey('react', '^18.0.0', 'dependencies', 'default')).toBe(
       'react@^18.0.0@dependencies@catalog:default'
@@ -205,18 +203,8 @@ describe('createSelectionStates', () => {
     expect(state.rangeVersion).toBe('workspace:*')
   })
 
-  it('restores previous selections by package key', () => {
-    const previous = new Map<string, 'none' | 'range' | 'latest'>([
-      ['test-pkg@^1.0.0@dependencies', 'latest'],
-    ])
-
-    const [state] = createSelectionStates([makePackageInfo()], noSummary, previous)
-
-    expect(state.selectedOption).toBe('latest')
-  })
-
-  it('defaults to no selection without a previous entry', () => {
-    const [state] = createSelectionStates([makePackageInfo()], noSummary, new Map())
+  it('selects nothing by itself', () => {
+    const [state] = createSelectionStates([makePackageInfo()], noSummary)
 
     expect(state.selectedOption).toBe('none')
   })
@@ -228,7 +216,6 @@ describe('createSelectionStates', () => {
         makePackageInfo({ name: 'stale', isOutdated: true }),
       ],
       noSummary,
-      undefined,
       false
     )
 
@@ -293,6 +280,7 @@ describe('createSelectionStates', () => {
           deprecated: 'use other-pkg',
           enginesNode: '>=18',
           allVersions: ['1.0.0', '2.0.0'],
+          notOffered: [{ version: '3.0.0', reason: 'aboveLatestTag', latestTag: '2.0.0' }],
         }),
       ],
       noSummary
@@ -301,6 +289,7 @@ describe('createSelectionStates', () => {
     expect(state.deprecated).toBe('use other-pkg')
     expect(state.enginesNode).toBe('>=18')
     expect(state.allVersions).toEqual(['1.0.0', '2.0.0'])
+    expect(state.notOffered).toMatchObject([{ version: '3.0.0' }])
   })
 })
 

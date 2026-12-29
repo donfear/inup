@@ -1,5 +1,6 @@
 import { promises as fsPromises, readFileSync } from 'node:fs'
 import { debugLog } from '../debug-logger'
+import { singleLine } from '../terminal/text'
 import type { PackageJson } from '../types'
 
 const BOM = '\uFEFF'
@@ -55,13 +56,49 @@ export function readOptionalFile<T>(
   }
 }
 
+/** A value from a config file where a table of settings belongs: anything else holds none. */
+export function asTable(value: unknown): Record<string, unknown> {
+  const isTable = typeof value === 'object' && value !== null && !Array.isArray(value)
+  return isTable ? (value as Record<string, unknown>) : {}
+}
+
+/** The same where a file can't be used with anything else in that place. Nothing is an empty table. */
+export function needTable(value: unknown, file: string, name: string): Record<string, unknown> {
+  const table = asTable(value ?? {})
+  if (table !== value && value !== undefined && value !== null) {
+    throw new UnreadableFileError(file, `${name} is not a table`)
+  }
+  return table
+}
+
+/** A value from a config file that can't be used with anything but text in that place. */
+export function needText(value: unknown, file: string, name: string): string {
+  if (typeof value !== 'string') throw new UnreadableFileError(file, `${name} is not text`)
+  return value
+}
+
+/** Throws one line that names the file and the reason. */
 export function readPackageJson(path: string): PackageJson {
   try {
-    const content = readFileSync(path, 'utf-8')
-    return JSON.parse(stripBom(content))
+    return parseManifest(readFileSync(path, 'utf-8'))
   } catch (error) {
-    throw new Error(`Failed to read package.json: ${error}`)
+    throw new Error(`${path} could not be read: ${(error as Error).message}`)
   }
+}
+
+/** The package.json in `text`. Throws one line, though JSON.parse may quote the file in several. */
+export function parseManifest(text: string): PackageJson {
+  let manifest: unknown
+  try {
+    manifest = JSON.parse(stripBom(text))
+  } catch (error) {
+    throw new Error(singleLine((error as Error).message))
+  }
+  // `null` and `[]` are valid JSON, but not a manifest.
+  if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) {
+    throw new Error('expected a JSON object')
+  }
+  return manifest as PackageJson
 }
 
 /** In a valid JSON document: a string, with the colon after it if it is a key, or a bracket. */
@@ -115,6 +152,25 @@ export function replaceDependencyVersions(
   }
 }
 
+/** The package.json at `path`, read and parsed. */
+export type ReadManifest = (path: string) => Promise<PackageJson>
+
+const readManifest: ReadManifest = async (path) =>
+  parseManifest(await fsPromises.readFile(path, 'utf-8'))
+
+/** Reads each package.json once, for those of one scan who all ask for the same ones. */
+export function manifestReader(): ReadManifest {
+  const known = new Map<string, Promise<PackageJson>>()
+  return (path) => {
+    let manifest = known.get(path)
+    if (!manifest) {
+      manifest = readManifest(path)
+      known.set(path, manifest)
+    }
+    return manifest
+  }
+}
+
 /** One dependency as a package.json declares it. */
 export interface DeclaredDependency {
   name: string
@@ -131,22 +187,19 @@ export interface DeclaredDependency {
 export async function collectDependenciesAsync(
   packageJsonPath: string,
   localNames?: Set<string>,
-  onUnreadable?: (reason: string) => void
+  onUnreadable?: (reason: string) => void,
+  onManifest?: (manifest: PackageJson) => void,
+  read = readManifest
 ): Promise<DeclaredDependency[]> {
   let packageJson: PackageJson
   try {
-    packageJson = JSON.parse(stripBom(await fsPromises.readFile(packageJsonPath, 'utf-8')))
+    packageJson = await read(packageJsonPath)
   } catch (error) {
-    // One line: the message may quote the file, line breaks included.
-    onUnreadable?.((error as Error).message.replace(/\s+/g, ' '))
-    return []
-  }
-  // `null` and `[]` are valid JSON, but not a manifest.
-  if (typeof packageJson !== 'object' || packageJson === null || Array.isArray(packageJson)) {
-    onUnreadable?.('expected a JSON object')
+    onUnreadable?.((error as Error).message)
     return []
   }
 
+  onManifest?.(packageJson)
   if (typeof packageJson.name === 'string') localNames?.add(packageJson.name)
   const deps: DeclaredDependency[] = []
   const depTypes: Array<

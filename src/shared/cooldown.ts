@@ -10,6 +10,7 @@ import {
   buildRangeCandidates,
   findRangeTargetVersion,
   highestOverallVersion,
+  type OfferedVersions,
   type ParsedVersions,
   partitionVersionsByReleaseAge,
   type WithheldVersion,
@@ -174,6 +175,20 @@ function withoutExempt(
   )
 }
 
+/** Which of `versions` are inside the window. */
+export function versionsInCooldown(
+  versions: string[],
+  publishTimes: ParsedVersions['publishTimes'],
+  {
+    minimumReleaseAgeMinutes,
+    exemptRanges = [],
+  }: Pick<CooldownContext, 'minimumReleaseAgeMinutes' | 'exemptRanges'>
+): Set<string> {
+  const times = withoutExempt(publishTimes, exemptRanges)
+  const { withheld } = partitionVersionsByReleaseAge(versions, times, minimumReleaseAgeMinutes)
+  return new Set(withheld.map(({ version }) => version))
+}
+
 /** Inputs the cooldown needs about the dependency the packument is being resolved for. */
 export interface CooldownContext {
   /** Minutes a version must have been public. `<= 0` disables the policy. */
@@ -184,7 +199,7 @@ export interface CooldownContext {
   specifier: string
   /** Semver ranges of versions exempt from the policy (see `releaseAgeExemption`). */
   exemptRanges?: readonly string[]
-  /** Versions beyond the declared range that the config rules out (ignoreMajor): not a hold. */
+  /** Versions the config rules out (ignoreMajor), even where the range has them: not a hold. */
   neverOffered?: (version: string) => boolean
   /** Injected for determinism in tests. */
   now?: number
@@ -192,11 +207,13 @@ export interface CooldownContext {
 
 export interface CooldownDecision {
   /** The packument as the rest of the pipeline may see it: withheld versions removed. */
-  data: ParsedVersions
+  data: OfferedVersions
   /** What to tell the user, or undefined when nothing reachable was withheld. */
   held?: CooldownHold
   /** Every version `held` counts, the lowest first. */
   heldUpgrades?: HeldVersion[]
+  /** The withheld versions that `neverOffered` rules out as well, the lowest first. */
+  heldMajors?: HeldVersion[]
   /** The installed version, when it is itself inside the window. */
   installed?: HeldVersion
   /** Versions withheld across BOTH channels — the gate's own count, for diagnostics. */
@@ -220,14 +237,12 @@ export interface CooldownDecision {
  *
  * The effective latest is recomputed on the channel the original latest came from, so a
  * package with stable publishes never falls back onto a prerelease just because its recent
- * stable releases are inside the window. When that channel empties completely, the installed
- * version becomes the effective latest: "nothing to upgrade to (yet)".
- *
- * Health signals (deprecation, engines) describe the true latest, so they are dropped rather
- * than misattributed when the cooldown changes which version is latest.
+ * stable releases are inside the window. For somebody on a prerelease it is the newest of both.
+ * When nothing is left, the installed version becomes the effective latest: "nothing to upgrade
+ * to (yet)".
  */
 export function applyReleaseAgeCooldown(
-  parsed: ParsedVersions,
+  parsed: OfferedVersions,
   {
     minimumReleaseAgeMinutes,
     installed,
@@ -257,20 +272,32 @@ export function applyReleaseAgeCooldown(
       )
     : undefined
 
-  const withheldPrerelease = prerelease?.withheld ?? []
+  const { taggedPrerelease } = parsed
+  const tagged = partitionVersionsByReleaseAge(
+    taggedPrerelease ? [taggedPrerelease] : [],
+    publishTimes,
+    minimumReleaseAgeMinutes,
+    now
+  )
+
+  const withheldPrerelease = [...tagged.withheld, ...(prerelease?.withheld ?? [])]
   const withheldTotal = stable.withheld.length + withheldPrerelease.length
   if (withheldTotal === 0) return { data: parsed, withheldTotal: 0 }
 
   const installedFallback = installed?.version || specifier
-  const effectiveLatest =
-    semver.prerelease(parsed.latestVersion) !== null
-      ? (prerelease?.eligible[0] ?? installedFallback)
-      : (stable.eligible[0] ?? installedFallback)
-  const latestUnchanged = effectiveLatest === parsed.latestVersion
+  const onPrerelease = (installed?.prerelease.length ?? 0) > 0
+  const channel = semver.prerelease(parsed.latestVersion) !== null ? prerelease : stable
+  const newestLeft = onPrerelease
+    ? (tagged.eligible[0] ?? highestOverallVersion(stable.eligible, prerelease?.eligible))
+    : channel?.eligible[0]
+  const effectiveLatest = newestLeft ?? installedFallback
 
   // What the range column would offer now, and what it would offer without the cooldown.
   const rangeTarget = (versions: string[], prereleases?: string[]) =>
-    findRangeTargetVersion(specifier, buildRangeCandidates(installed, versions, prereleases))
+    findRangeTargetVersion(
+      specifier,
+      buildRangeCandidates(installed, versions, prereleases).filter((one) => !neverOffered(one))
+    )
   const rangeOffer = rangeTarget(stable.eligible, prerelease?.eligible)
   const rangeWithoutCooldown = rangeTarget(parsed.allVersions, parsed.prereleaseVersions)
 
@@ -280,16 +307,12 @@ export function applyReleaseAgeCooldown(
   // the project is on ^9.11.0 — was withheld, but it was never going to be offered, and
   // announcing it as held back raises a false alarm on a control whose whole value is that its
   // alarms mean something. For a project on ^8.57.0 the same release is its next upgrade.
-  const onPrerelease = (installed?.prerelease.length ?? 0) > 0
   const reachable = onPrerelease ? [...stable.withheld, ...withheldPrerelease] : stable.withheld
-  const latestOffer = onPrerelease
-    ? highestOverallVersion(stable.eligible, prerelease?.eligible)
-    : effectiveLatest
   // Never below the installed version: when that is fresh itself, all that is old enough to offer
   // may be older. Without either (a tag like `latest`) there is nothing to compare against, so
   // nothing is filtered out rather than silently dropping every hold.
   const [floor] = semver.rsort(
-    [installed?.version, latestOffer].filter((v): v is string => semver.valid(v) !== null)
+    [installed?.version, effectiveLatest].filter((v): v is string => semver.valid(v) !== null)
   )
   const reportable = reachable
     .filter(({ version }) => {
@@ -299,6 +322,11 @@ export function applyReleaseAgeCooldown(
       return (floor === undefined || semver.gt(version, floor)) && !neverOffered(version)
     })
     .sort((a, b) => semver.rcompare(a.version, b.version))
+  // Waiting doesn't bring these. But one may be the only fix of a vulnerability, and then a report
+  // that has never heard of it would say that there is none.
+  const ruledOut = reachable
+    .filter(({ version }) => neverOffered(version))
+    .sort((a, b) => semver.compare(a.version, b.version))
 
   const freshInstalled = [...stable.withheld, ...withheldPrerelease].find(
     ({ version }) => version === installed?.version
@@ -310,13 +338,13 @@ export function applyReleaseAgeCooldown(
       latestVersion: effectiveLatest,
       allVersions: stable.eligible,
       prereleaseVersions: prerelease?.eligible,
-      deprecated: latestUnchanged ? parsed.deprecated : undefined,
-      enginesNode: latestUnchanged ? parsed.enginesNode : undefined,
+      taggedPrerelease: tagged.eligible[0],
     },
     held: buildCooldownHold(reportable, now, minimumReleaseAgeMinutes),
     heldUpgrades: reportable
       .map((entry) => describeHeldVersion(entry, now, minimumReleaseAgeMinutes))
       .reverse(),
+    heldMajors: ruledOut.map((entry) => describeHeldVersion(entry, now, minimumReleaseAgeMinutes)),
     installed: freshInstalled && describeHeldVersion(freshInstalled, now, minimumReleaseAgeMinutes),
     withheldTotal,
   }

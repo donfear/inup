@@ -1,5 +1,6 @@
 import { comparePackageNames } from '../../../shared/package-names'
 import type { PackageSelectionState } from '../../../shared/types'
+import { BulkSelection } from '../state'
 import { selectionKey } from './selection-state-builder'
 
 const keyOf = (state: PackageSelectionState) =>
@@ -21,6 +22,8 @@ const keyOf = (state: PackageSelectionState) =>
 export class SelectionList {
   readonly items: PackageSelectionState[]
   readonly arrivals: PackageSelectionState[]
+  /** `m` and `l` pressed while rows were still to come. */
+  readonly bulkSelection = new BulkSelection()
   private readonly keys = new Set<string>()
   private revisionCounter = 0
 

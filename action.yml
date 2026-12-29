@@ -74,7 +74,7 @@ outputs:
     description: 'Number of outdated packages found.'
     value: ${{ steps.inup.outputs.outdated }}
   vulnerable:
-    description: 'Number of packages with known vulnerabilities that are outdated or held back by the release-age cooldown. Empty when none of them could be checked.'
+    description: 'Number of dependencies with a known vulnerability, with an upgrade or without one. Empty when none of them could be checked.'
     value: ${{ steps.inup.outputs.vulnerable }}
   pull-request-number:
     description: 'The number of the created/updated PR (empty if no changes).'
@@ -155,7 +155,7 @@ runs:
         SUMMARY=$(REPORT="$REPORT" node -e '
           try {
             const r = require(process.env.REPORT);
-            const fresh = (r.installedInCooldown ?? []).filter((p) => p.vulnerability && !p.vulnerability.heldFix);
+            const fresh = (r.vulnerableWithoutUpdate ?? []).filter((p) => p.installedInCooldown && !p.vulnerability.heldFix);
             const unfixed = new Set(fresh.map((p) => p.name)).size;
             process.stdout.write(`${r.summary.outdated|0}\n${r.summary.vulnerable ?? ""}\n${r.summary.heldFixes|0}\n${unfixed}\n`);
           } catch {
@@ -182,6 +182,7 @@ runs:
       shell: bash
       env:
         REPORT: ${{ steps.inup.outputs.report }}
+        TARGET: ${{ inputs.target }}
       run: |
         set -euo pipefail
         BODY_FILE="${RUNNER_TEMP}/inup-pr-body.md"

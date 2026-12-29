@@ -74,6 +74,14 @@ export const CONFIGS = [
   ),
   config('bun', 'an age of "1s"', '[install]\nminimumReleaseAge = "1s"\n', ALL),
   config('bun', 'an age of 0', '[install]\nminimumReleaseAge = 0\n', ALL),
+  config('bun', 'a name in quotes', '[install]\n"minimumReleaseAge" = "7d"\n', []),
+  config('bun', 'a table in quotes', '["install"]\nminimumReleaseAge = "7d"\n', []),
+  config('bun', 'an inline table', 'install = { minimumReleaseAge = "7d" }\n', []),
+  ...['# ours', '', '[test]\ncoverage = true'].map((first) =>
+    config('bun', `a BOM before ${JSON.stringify(first)}`, `\uFEFF${first}\n${age.bun}`, [])
+  ),
+  config('yarn', 'a BOM before a comment', `\uFEFF# ours\n${age.yarn}`, []),
+  config('pnpm', 'a BOM before a comment', `\uFEFF# ours\n${age.pnpm}`, []),
 
   // For which packages: an entry means less in some package managers.
   excluding('npm', '@myco/*', ['@myco/a']),

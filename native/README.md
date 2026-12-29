@@ -6,6 +6,7 @@ It has two capabilities, and inup uses whichever the loaded addon provides:
 
 - **Transport** (`fetchPackument`): one whole registry attempt.
   - Reads the ETag cache and sends a conditional GET (reqwest, HTTP/1, rustls with the OS trust store plus `NODE_EXTRA_CA_CERTS`).
+  - Follows redirects without a `Referer`, which would repeat a token in the address, and without the token at another origin. It hands the request to the JS transport where it would not send the token as that one does: a further redirect after another origin, from http to https of the same host, or more than 10. The JS transport follows up to 20.
   - Streams and decompresses the body (C brotli, gzip, deflate), parses the packument and writes the cache entry.
   - Returns version data as JSON text, which `JSON.parse` turns into objects far faster than napi can build them.
 - **Decoder** (`decodePackument`): decompress, parse and write the cache for a body the JS transport fetched.
@@ -61,7 +62,7 @@ Windows packages don't follow the napi-rs `win32-<arch>-msvc` suffix: npm's spam
 
 | Path | What |
 |---|---|
-| `core/` | Pure Rust: decompression, packument parse (skips everything but `versions`), node-semver strict parse/compare, cache-entry JSON |
+| `core/` | Pure Rust: decompression, packument parse (skips everything but `versions` and the `latest` tag), node-semver strict parse/compare, cache-entry JSON |
 | `napi/src/lib.rs` | Node-API surface: `abiVersion()`, `decodePackument()` |
 | `napi/src/http.rs` | Native transport: `fetchPackument()`, `cancelFetch()`, `takeReceivedBytes()` |
 | `../src/shared/registry/rust-core.ts` | On/off switch, host detection, addon resolution with TypeScript fallback, pinned-hash check of the cached addon |

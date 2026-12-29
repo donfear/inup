@@ -7,7 +7,7 @@ import {
   type InteractiveSessionHandle,
   PackageInfoModalController,
   runInteractiveSession,
-  SelectionList,
+  type SelectionList,
   type SessionDisplayOptions,
   UIRenderer,
 } from '../features/interactive'
@@ -74,6 +74,11 @@ export class InteractiveUI {
     return this.vulnerabilityAuditController.getProgress().failed
   }
 
+  /** What the audit found about every declared version: most of them have no row. */
+  public getDeclaredAudit(): ReturnType<VulnerabilityAuditController['getDeclaredAudit']> {
+    return this.vulnerabilityAuditController.getDeclaredAudit()
+  }
+
   private sessionOptions(): SessionDisplayOptions {
     return { ...this.options, cooldown: this.cooldown, onlyPackages: this.onlyPackages }
   }
@@ -102,39 +107,14 @@ export class InteractiveUI {
     })
   }
 
-  public async selectPackagesToUpgrade(
-    packages: PackageInfo[],
-    previousSelections?: Map<string, 'none' | 'range' | 'latest'>
-  ): Promise<PackageUpgradeChoice[]> {
-    const selectionStates = this.createSelectionStates(packages, previousSelections, false)
-    if (selectionStates.length === 0) {
-      return []
-    }
-
-    const selectedStates = await runInteractiveSession(
-      new SelectionList(selectionStates),
-      this.packageManager,
-      this.renderer,
-      this.packageInfoModalController,
-      this.vulnerabilityAuditController,
-      this.sessionOptions(),
-      (session) => {
-        this.refreshView = session?.refresh
-      }
-    )
-    return createUpgradeChoices(selectedStates, this.saveExact)
-  }
-
   public createSelectionStates(
     packages: PackageInfo[],
-    previousSelections?: Map<string, 'none' | 'range' | 'latest'>,
     includeUpToDate: boolean = true
   ): PackageSelectionState[] {
     return createSelectionStates(
       packages,
       (name, version, type) =>
         this.vulnerabilityAuditController.getCachedSummary(name, version, type),
-      previousSelections,
       includeUpToDate
     )
   }
@@ -147,12 +127,8 @@ export class InteractiveUI {
    * nothing to select, but they are the packages a user most needs to be told about, and
    * they stay filtered out of the default view.
    */
-  public insertResolvedPackages(
-    selection: SelectionList,
-    packageInfo: PackageInfo[],
-    previousSelections?: Map<string, 'none' | 'range' | 'latest'>
-  ): void {
-    const rows = this.createSelectionStates(packageInfo, previousSelections, false)
+  public insertResolvedPackages(selection: SelectionList, packageInfo: PackageInfo[]): void {
+    const rows = this.createSelectionStates(packageInfo, false)
     const inserted = selection.insert(rows)
     if (this.pickerOpened && inserted.length > 0) {
       this.enqueueSecurityAudit(inserted, selection.items)
@@ -160,7 +136,8 @@ export class InteractiveUI {
   }
 
   /**
-   * Runs the session over a list that is still filling. The caller receives
+   * Runs the session over a list that may still be filling, again after N on the
+   * confirmation: the list keeps what was selected. The caller receives
    * a handle for background refreshes and failures, revoked during teardown.
    */
   public async selectPackagesToUpgradeProgressive(
@@ -211,8 +188,13 @@ export class InteractiveUI {
     this.vulnerabilityAuditController.enqueueStates(states, () => this.refreshView?.(), applyTo)
   }
 
-  public async confirmUpgrade(choices: PackageUpgradeChoice[]): Promise<boolean | null> {
-    console.log(this.renderer.renderConfirmation(choices))
+  /** @param notIncluded The packages that nobody could choose, because they were still loading. */
+  public async confirmUpgrade(
+    choices: PackageUpgradeChoice[],
+    notIncluded?: { count: number; total: number }
+  ): Promise<boolean | null> {
+    const { columns, rows } = process.stdout
+    console.log(this.renderer.renderConfirmation(choices, { notIncluded, columns, rows }))
 
     return new Promise((resolve) => {
       // Replaced synchronously below before any keypress can invoke it, so

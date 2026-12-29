@@ -39,7 +39,7 @@ const MAC: HostInfo = { platform: 'darwin', arch: 'arm64', isMusl: false }
 
 const fakeAddon = (overrides: Record<string, unknown> = {}) => ({
   abiVersion: () => CORE_ABI_VERSION,
-  decodePackument: vi.fn(async () => ({ ...parsed, deprecated: null, enginesNode: '>=20' })),
+  decodePackument: vi.fn(async () => ({ ...parsed, latestTag: '1.0.0', deprecations: null })),
   ...overrides,
 })
 
@@ -312,7 +312,12 @@ describe('core selection', () => {
       },
     ],
     ['it throws something other than an Error', () => throwString()],
-    ['it is from another ABI', () => fakeAddon({ abiVersion: () => 2 })],
+    // It would leave the latest tag out, and nothing would look wrong.
+    [
+      'it is from before the latest tag was read',
+      () => fakeAddon({ abiVersion: () => 1, decodePackument: async () => parsed }),
+    ],
+    ['it is from a later ABI', () => fakeAddon({ abiVersion: () => CORE_ABI_VERSION + 1 })],
     ['it predates abiVersion', () => ({ decodePackument: async () => parsed })],
     ['its decodePackument export is missing', () => fakeAddon({ decodePackument: undefined })],
     ['the module is empty', () => null],
@@ -374,34 +379,39 @@ describe('native decoder', () => {
   }
 
   it('passes the cache target through and maps Rust None (null) to undefined', async () => {
-    const decode = vi.fn(async () => ({ ...parsed, deprecated: null, enginesNode: '>=20' }))
+    const engines = [{ text: '>=20', runs: [[0, 1]] }]
+    const decode = vi.fn(async () => ({ ...parsed, latestTag: null, deprecations: null, engines }))
     const decoder = decoderWith(decode)
 
     const result = await decoder(request({ file: '/cache/entry.json', etag: 'W/"1"' }))
     expect(decode).toHaveBeenCalledWith(raw, 'br', '/cache/entry.json', 'W/"1"')
-    expect(result).toEqual({ ...parsed, deprecated: undefined, enginesNode: '>=20' })
+    expect(result).toEqual({ ...parsed, latestTag: undefined, deprecations: undefined, engines })
     expect(Object.keys(result)).toEqual([
       'latestVersion',
       'allVersions',
       'prereleaseVersions',
-      'deprecated',
-      'enginesNode',
+      'latestTag',
+      'deprecations',
+      'engines',
     ])
 
     await decoder(request())
     expect(decode).toHaveBeenLastCalledWith(raw, 'br', null, null)
   })
 
-  it('keeps present health signals and drops absent ones', async () => {
+  it('keeps the latest tag and the notes that are there', async () => {
+    const deprecations = [{ text: 'use 3.x', runs: [[0, 1]] }]
     const decoder = decoderWith(async () => ({
       ...parsed,
-      deprecated: 'use 3.x',
-      enginesNode: null,
+      latestTag: '1.0.0',
+      deprecations,
+      engines: null,
     }))
     expect(await decoder(request())).toEqual({
       ...parsed,
-      deprecated: 'use 3.x',
-      enginesNode: undefined,
+      latestTag: '1.0.0',
+      deprecations,
+      engines: undefined,
     })
   })
 

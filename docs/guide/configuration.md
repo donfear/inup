@@ -9,7 +9,7 @@ inup looks for its config from the working directory upward to the filesystem ro
 
 (`.inuprc` and `.inuprc.json`, which older versions of `--init` wrote, are still read, between the two. If you have one, run `inup --init` to replace it.)
 
-The first file found wins and inup stops looking: configs are never merged, and no other file stands in for a broken one. If a directory has more than one, inup warns and names the ones it ignores. If that file can't be parsed, inup exits with an error (code 2) naming the file and where parsing failed, instead of running without your settings. A field inup doesn't recognize, usually a typo, is ignored with a warning that names it.
+The first file found wins and inup stops looking: configs are never merged, and no other file stands in for a broken one. If a directory has more than one, inup warns and names the ones it ignores. If that file can't be parsed, inup exits with an error (code 2) naming the file and where parsing failed, instead of running without your settings. A field inup doesn't recognize, usually a typo, is ignored with a warning that names it. So is a value of the wrong type, such as `"ignore": "react"` instead of a list, and a list entry that isn't a string: the warning has the field and the value, and the run goes on without it.
 
 Every mode honors it — the interactive picker, `--json`, `--check` and `--apply`. A package the config excludes is never reported or written.
 
@@ -60,6 +60,8 @@ Packages to skip during upgrade checks. Supports exact names and glob patterns:
 
 The same syntax works ad hoc via `--ignore` on the command line.
 
+An ignored package isn't checked for known vulnerabilities either. So that nobody takes that for a clean result, the reports name the ignored packages as not checked, and `--json` lists them in `ignored`. To keep a package on its major but still hear about vulnerabilities, use [`ignoreMajor`](#ignoremajor).
+
 ### `only`
 
 Check only these packages, as if every run named them on the command line (`inup react react-dom`). Same pattern syntax as `ignore`, which still applies on top. Nothing else is looked up in the registry, so it's fast in a big monorepo.
@@ -77,9 +79,9 @@ Check only these packages, as if every run named them on the command line (`inup
 
 ### `ignoreMajor`
 
-Packages whose **major** updates are suppressed — minor and patch updates still show. Below `1.0.0` the breaking slot moves right, as in npm's `^`: a new `0.y` minor (or a new `0.0.z` patch) counts as a major here too. Same pattern syntax as `ignore`. Use it for dependencies you deliberately keep on their current major (a UI kit mid-migration, a framework pinned by a peer range) without losing sight of safe in-range bumps.
+Packages whose **major** updates are suppressed — minor and patch updates still show. Below `1.0.0` the breaking slot moves right, as in npm's `^`: a new `0.y` minor (or a new `0.0.z` patch) counts as a major here too, whatever stands before the version: `0.2.3`, `>=0.2.3` and `~0.0.7` are held as well. Same pattern syntax as `ignore`. Use it for dependencies you deliberately keep on their current major (a UI kit mid-migration, a framework pinned by a peer range) without losing sight of safe in-range bumps.
 
-- A package whose only available update is a new major is treated as up to date.
+- A package whose only available update is a new major is treated as up to date. If its version has a known vulnerability, the reports still say so, and whether the new major fixes it, also when that one is inside the [release-age cooldown](#minimumreleaseage) as well.
 - When an in-range update exists, the package shows with the in-range target; the major is never offered — the interactive picker won't select it, and `--apply --target latest` holds the package to its in-range bump.
 - `--json` reports such entries with `"hasMajorUpdate": false` and `"majorIgnored": true` (the `latest` field stays truthful).
 
@@ -92,6 +94,8 @@ Packages whose **major** updates are suppressed — minor and patch updates stil
 ### `exclude`
 
 Directory patterns to skip while discovering `package.json` files, as regular expressions. They are matched against the path from the config file's directory, with forward slashes, so `^packages/legacy` means the same directory wherever in the repo you run inup. If you run inup inside a directory a pattern excludes, that directory is scanned anyway.
+
+It is also the way to leave out a `package.json` that is broken on purpose, such as a test fixture, which would make `--check` exit `2`: `"exclude": ["^test/fixtures/broken"]`.
 
 The `--exclude` flag takes the same patterns, matched from the directory inup runs in.
 
@@ -121,7 +125,7 @@ Available for macOS, Linux (glibc and musl) and Windows, on x64 and arm64. Where
 
 ### `verify`
 
-A command your upgrades must keep passing, usually your tests. After you upgrade, in the picker or with `--apply`, inup runs it in the directory inup runs in. If it fails, inup puts back every file the upgrade wrote (`package.json`, `pnpm-workspace.yaml` and the lockfile), installs again, and retries one package at a time, keeping each upgrade the command passes with and reverting the rest. A package declared in several workspaces is kept or reverted everywhere at once.
+A command your upgrades must keep passing, usually your tests. After you upgrade, in the picker or with `--apply`, inup runs it in the directory inup runs in. If it fails, inup puts back every file the upgrade wrote (`package.json`, `pnpm-workspace.yaml` and the lockfiles), installs again, and retries one package at a time, keeping each upgrade the command passes with and reverting the rest, those that can't be installed included. A package declared in several workspaces is kept or reverted everywhere at once.
 
 ```json
 {
@@ -156,13 +160,13 @@ These are not read. If your cooldown is set in one of them, set this field too:
 - environment variables such as `npm_config_min_release_age`, and Yarn's per-scope gates
 - pnpm's global `config.yaml`, and `minimum-release-age` in an `.npmrc` (pnpm 10)
 - npm's `before`, a date instead of an age
-- Bun's `$XDG_CONFIG_HOME/.bunfig.toml`, and the settings written as an inline table (`install = { … }`)
+- Bun's `$XDG_CONFIG_HOME/.bunfig.toml`
 
 **A security fix can be too young as well.** When the installed version has a known vulnerability and the version that fixes it is still held back, inup doesn't install the fix, but it doesn't call the project up to date either. The report, stderr with `--apply` and `--json`, the picker and the GitHub Action's PR body all name the version, how long it has to wait, and the line to add if you don't want to: `"name@version"` in `minimumReleaseAgeExclude`, or in the package manager's own list when the cooldown comes from there. `--check` exits `1` until the fix is in.
 
 If you set a cooldown here or with the flag and your package manager has one too, that one still holds the install. The line then names both lists, unless the version is old enough or already exempt for the package manager. This counts the day that Yarn 4.15.0 and newer have built in, where `packageManager` in `package.json` says the version of Yarn.
 
-**The installed version can be the fresh one.** When it came out within the cooldown, has a known vulnerability, and nothing newer fixes it, inup says so as well, and `--check` exits `1`: it may be a bad release that an older version is safe from. inup never calls an older version a fix, and doesn't go back to one by itself.
+**The installed version can be the fresh one.** When it came out within the cooldown, has a known vulnerability, and nothing newer fixes it, inup says so as well, and `--check` exits `1`: it may be a bad release that an older version is safe from. inup never calls an older version a fix, and doesn't go back to one by itself. This goes by the lowest version your range allows. A newer one that only `node_modules` has is named by `inup --agent`, not by the other reports.
 
 Unlike other tools' cooldowns, inup does not skip silently: a withheld version shows a `[HELD]` badge in the picker, appears in the `heldByCooldown` array of the `--json` report, and gets its own table in the GitHub Action's PR body.
 

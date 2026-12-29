@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
  * Feature dependency policy (everything else is forbidden):
  *   interactive → audit, changelog, debug
  *   upgrade     → debug
- *   headless    → upgrade, audit, debug
+ *   headless    → upgrade, audit, changelog, debug
  *   audit, changelog, debug → (leaf features: shared only)
  *
  * Cross-feature imports must go through the target feature's index.ts;
@@ -22,7 +22,7 @@ const ALLOWED_FEATURE_DEPS: Record<string, string[]> = {
   changelog: [],
   debug: [],
   upgrade: ['debug'],
-  headless: ['upgrade', 'audit', 'debug'],
+  headless: ['upgrade', 'audit', 'changelog', 'debug'],
   interactive: ['audit', 'changelog', 'debug'],
 }
 

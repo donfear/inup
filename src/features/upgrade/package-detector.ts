@@ -7,6 +7,7 @@ import {
   type CooldownDecision,
   releaseAgeExemption,
   takeEarlyHint,
+  versionsInCooldown,
 } from '../../shared/cooldown'
 import { debugLog } from '../../shared/debug-logger'
 import {
@@ -14,9 +15,16 @@ import {
   type DeclaredDependency,
   findAllPackageJsonFilesAsync,
   findPackageJson,
+  manifestReader,
   readPackageJson,
 } from '../../shared/fs'
+import type { Link } from '../../shared/fs/links'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
+import { InstallPlaces } from '../../shared/install-places'
+import { listNames, MAX_LISTED } from '../../shared/list-names'
+import { compareManifestPaths } from '../../shared/manifest-order'
+import { type Offers, selectOffers } from '../../shared/offers'
+import { PackageManagerDetector } from '../../shared/package-manager'
 import { comparePackageNames } from '../../shared/package-names'
 import { isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
 import { PnpmPatches } from '../../shared/pnpm-patches'
@@ -30,6 +38,7 @@ import type {
   DependencyEntry,
   HeldUpgrade,
   NetworkProfile,
+  NotOffered,
   OnPackageReadyCallback,
   PackageInfo,
   PackageLoadProgress,
@@ -42,12 +51,13 @@ import type {
 import {
   buildRangeCandidates,
   findRangeTargetVersion,
-  highestOverallVersion,
   isBreakingUpdate,
   isSimpleVersionSpecifier,
+  noteOn,
   parseCurrentVersion,
   toComparableVersion,
 } from '../../shared/versions'
+import { WorkspaceMembers } from '../../shared/workspace-members'
 import { getPerformanceTracker } from '../debug'
 
 // Slow-connection heuristic: the hill-climb controller (HILL_CLIMB_TUNING:
@@ -56,21 +66,56 @@ import { getPerformanceTracker } from '../debug'
 const SLOW_NETWORK_LIMIT_MAX = 6
 const SLOW_NETWORK_EWMA_MS = 1000
 
+/** A package.json the scan found but could not read, and why. */
+export interface UnreadableManifest {
+  packageJsonPath: string
+  reason: string
+}
+
 interface PreparedDependencies {
   dependenciesByName: Map<string, DependencyEntry[]>
   uniquePackages: string[]
   /** `name` of every scanned package.json: the repo's own packages. */
   localPackageNames: Set<string>
+  /** Those of `uniquePackages` that no registry is asked about. */
+  unaskedPackages: string[]
   declaredVersions: Array<{ name: string; version: string }>
 }
-
-const MAX_LISTED = 5
 
 /** The lines of a warning's list: a few entries and a count, as there can be hundreds. */
 function listSome(entries: string[]): string {
   const lines = entries.slice(0, MAX_LISTED).map((entry) => `   - ${entry}`)
   if (entries.length > MAX_LISTED) lines.push(`   … and ${entries.length - MAX_LISTED} more`)
   return lines.join('\n')
+}
+
+/** What a name that no registry was asked about has to say. */
+const NOT_LOOKED_UP: PackageVersionData = { latestVersion: 'unknown', allVersions: [] }
+
+// In the order of a package.json, which is also how much a change of each matters.
+const DEPENDENCY_TYPES = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+]
+
+const compareText = (a: string, b: string) => Number(a > b) - Number(a < b)
+
+/**
+ * The order of the declarations of one package, in the picker and in every report: the lowest
+ * version first. The scan finds them in the order the disk answers, which differs between runs.
+ */
+function compareDeclarations(a: DependencyEntry, b: DependencyEntry): number {
+  // Only specifiers that parse are grouped.
+  const [x, y] = [a, b].map((dep) => parseCurrentVersion(dep.version) as semver.SemVer)
+  return (
+    semver.compare(x, y) ||
+    compareText(a.version, b.version) ||
+    DEPENDENCY_TYPES.indexOf(a.type) - DEPENDENCY_TYPES.indexOf(b.type) ||
+    compareText(a.catalog ?? '', b.catalog ?? '') ||
+    compareManifestPaths(a.packageJsonPath, b.packageJsonPath)
+  )
 }
 
 /** The fields a PackageInfo carries over from where the dependency is declared. */
@@ -112,7 +157,15 @@ export class PackageDetector {
   private readonly concurrency?: number
   private readonly networkProfile: NetworkProfile | null
   /** pnpm patches pinned to a version: read once per project, stamped on every declaration. */
-  private readonly patches = new PnpmPatches()
+  private readonly patches: PnpmPatches
+  /** Where each project is installed. The whole run asks here, so every part of it hears the same. */
+  readonly installPlaces: InstallPlaces
+  /** The package.json files the last scan found but could not read, sorted by path. */
+  private unreadableManifests: UnreadableManifest[] = []
+  /** Names the last scan left out because of the ignore list. */
+  private ignoredNames: string[] = []
+  /** Declarations of the last scan whose name was not looked up, though the registry might know it. */
+  private withheld = new Set<DependencyEntry>()
   /** Latest control decision of the current run, for the slow-network hint. */
   private lastControlTick: ControlTick | null = null
 
@@ -121,6 +174,12 @@ export class PackageDetector {
     // Registry lookups for this run (fetches, the audit, changelogs, the native core download)
     // read the npm config of the scanned project, as its package manager would when run from there.
     useNpmConfigFrom(this.cwd, options?.packageManager)
+    const packageManager = PackageManagerDetector.resolve(options, { quiet: true })
+    this.installPlaces = new InstallPlaces(packageManager, {
+      cwd: this.cwd,
+      forAll: options?.packageManager !== undefined,
+    })
+    this.patches = new PnpmPatches(this.installPlaces)
     this.excludePatterns = options?.excludePatterns || []
     this.configExclude = options?.configExclude
     this.scanDirs = options?.scanDirs || []
@@ -217,6 +276,7 @@ export class PackageDetector {
       `fetching version data via npm registry (${resultsDuringScan.length} resolved during the scan)`
     )
 
+    const unasked = new Set(prepared.unaskedPackages)
     onPackageReady = ({ packageName, data }) => {
       // First-wins in the tracker; headless runs get the phase from here,
       // the interactive runner's own mark becomes a no-op duplicate.
@@ -224,7 +284,8 @@ export class PackageDetector {
       // A workspace package referenced by range is often private and never published, so
       // the registry having nothing for it is expected, not a failed lookup.
       const lookupFailed =
-        data.latestVersion === 'unknown' && !prepared.localPackageNames.has(packageName)
+        unasked.has(packageName) ||
+        (data.latestVersion === 'unknown' && !prepared.localPackageNames.has(packageName))
       const packageInfo = this.resolvePackageGroup(
         packageName,
         prepared.dependenciesByName.get(packageName) ?? [],
@@ -254,6 +315,7 @@ export class PackageDetector {
       })
     }
     for (const result of resultsDuringScan.splice(0)) onPackageReady(result)
+    for (const packageName of unasked) onPackageReady({ packageName, data: NOT_LOOKED_UP })
     await lookups.finish()
 
     debugLog.perf(
@@ -310,6 +372,14 @@ export class PackageDetector {
     let ignoredCount = 0
     const seenWorkspaceRefs = new Set<string>()
     const seenIgnored = new Set<string>()
+    // Both the members and the scan want every member's package.json.
+    const readManifest = manifestReader()
+    const members = new WorkspaceMembers(this.installPlaces, this.cwd, readManifest)
+    // Read beside the scan: no name goes out before the members of the workspace are known.
+    const membersHere = members.load(this.cwd, Boolean(this.packageJson?.workspaces))
+    membersHere.catch(() => undefined)
+    this.withheld = new Set()
+    const askedNames = new Set<string>()
     // Packages grouped for the first time since the last batch handed to the registry.
     const newPackages: string[] = []
 
@@ -322,7 +392,7 @@ export class PackageDetector {
     // array without an optional-fallback branch.
     const seenCatalogEntries = new Map<
       string,
-      DependencyEntry & { catalogReferencedBy: string[] }
+      DependencyEntry & { catalogReferencedBy: string[]; typeFrom: string }
     >()
 
     const addDependency = (rawDep: DeclaredDependency): void => {
@@ -353,12 +423,23 @@ export class PackageDetector {
           if (!existing.catalogReferencedBy.includes(rawDep.packageJsonPath)) {
             existing.catalogReferencedBy.push(rawDep.packageJsonPath)
           }
+          // --apply never writes a peer range. An entry that is also installed somewhere is not
+          // one: its kind is that of the first package, by place, that installs it.
+          if (
+            rawDep.type !== 'peerDependencies' &&
+            (existing.type === 'peerDependencies' ||
+              compareManifestPaths(rawDep.packageJsonPath, existing.typeFrom) < 0)
+          ) {
+            existing.type = rawDep.type as DependencyEntry['type']
+            existing.typeFrom = rawDep.packageJsonPath
+          }
           return
         }
-        const catalogEntry: DependencyEntry & { catalogReferencedBy: string[] } = {
+        const catalogEntry = {
           name: rawDep.name,
           version: resolution.range,
           type: rawDep.type as DependencyEntry['type'],
+          typeFrom: rawDep.packageJsonPath,
           packageJsonPath: catalogs.path,
           catalog: resolution.catalog,
           catalogEntries: catalogs.entriesOf(resolution.catalog),
@@ -396,27 +477,44 @@ export class PackageDetector {
         return
       }
 
+      // The package manager takes a linked member from its folder: there is nothing to look up.
+      const use = members.use(dep.packageJsonPath, dep.name, dep.version, dep.type)
+      if (use === 'linked') return
+
       const group = dependenciesByName.get(dep.name)
-      if (group) {
-        group.push(dep)
-        return
+      if (group) group.push(dep)
+      else {
+        dependenciesByName.set(dep.name, [dep])
+        currentVersions.set(dep.name, dep.version)
       }
-      dependenciesByName.set(dep.name, [dep])
-      currentVersions.set(dep.name, dep.version)
-      newPackages.push(dep.name)
+      if (use === 'withheld') this.withheld.add(dep)
+      else if (!askedNames.has(dep.name)) {
+        askedNames.add(dep.name)
+        newPackages.push(dep.name)
+      }
     }
 
     // Each manifest is read the moment the scan finds it, and its packages go to the registry
-    // right away. Manifests are folded in the order they were found, as a finished list would
-    // be, so the first declaration still wins whichever read completes first.
+    // right away. Manifests are folded in the order they were found, which the disk decides:
+    // whatever keeps that order is sorted once the last one is in.
     let folded = Promise.resolve()
-    const unreadable = new Map<string, string>()
+    const unreadable: UnreadableManifest[] = []
     const onPackageJson = (packageJsonPath: string) => {
-      const read = collectDependenciesAsync(packageJsonPath, localPackageNames, (reason) =>
-        unreadable.set(packageJsonPath, reason)
+      let declaresMembers = false
+      const read = collectDependenciesAsync(
+        packageJsonPath,
+        localPackageNames,
+        (reason) => unreadable.push({ packageJsonPath, reason }),
+        (manifest) => {
+          declaresMembers = Boolean(manifest.workspaces)
+          this.patches.scanned(dirname(packageJsonPath), manifest)
+        },
+        readManifest
       )
       folded = folded.then(async () => {
         const deps = await read
+        await membersHere
+        await members.load(dirname(packageJsonPath), declaresMembers)
         rawDependencyCount += deps.length
         for (const dep of deps) addDependency(dep)
         if (newPackages.length > 0) onNewPackages(newPackages.splice(0).sort(comparePackageNames))
@@ -455,8 +553,17 @@ export class PackageDetector {
       tDeps
     )
     performanceTracker.recordPhaseDuration('depCollection', Date.now() - tDeps)
-    this.warnUnreadableManifests(unreadable, onEvent)
-    this.warnUnmatchedFilters(dependenciesByName, seenIgnored, onEvent)
+    for (const entry of seenCatalogEntries.values()) {
+      entry.catalogReferencedBy.sort(compareManifestPaths)
+    }
+    for (const group of dependenciesByName.values()) group.sort(compareDeclarations)
+    this.unreadableManifests = unreadable.sort((a, b) =>
+      compareManifestPaths(a.packageJsonPath, b.packageJsonPath)
+    )
+    this.warnUnreadableManifests(onEvent)
+    this.warnWorkspaceMembers(members, onEvent)
+    this.ignoredNames = [...seenIgnored].sort(comparePackageNames)
+    this.warnUnmatchedFilters(dependenciesByName, seenIgnored, members.linked, onEvent)
     performanceTracker.recordCounts({ rawDependencies: rawDependencyCount })
 
     onEvent({
@@ -482,8 +589,10 @@ export class PackageDetector {
     })
 
     const declaredVersions: Array<{ name: string; version: string }> = []
-    for (const [name, group] of dependenciesByName) {
-      for (const version of new Set(group.map((dep) => dep.version))) {
+    for (const name of uniquePackages) {
+      const group = dependenciesByName.get(name) as DependencyEntry[]
+      const known = group.filter((dep) => !this.withheld.has(dep))
+      for (const version of new Set(known.map((dep) => dep.version))) {
         declaredVersions.push({ name, version })
       }
     }
@@ -493,6 +602,7 @@ export class PackageDetector {
       uniquePackages,
       localPackageNames,
       declaredVersions,
+      unaskedPackages: uniquePackages.filter((name) => !askedNames.has(name)),
     }
   }
 
@@ -507,11 +617,12 @@ export class PackageDetector {
       debugLog.warn('PackageDetector', `no data returned for ${packageName} — marking unavailable`)
       // A failed lookup is flagged so reports can tell "could not check" apart from "up to
       // date": both carry isOutdated false, and only this one means nothing is known.
-      return dependencies.map((dep) =>
-        lookupFailed
+      return dependencies.map((dep) => {
+        if (this.withheld.has(dep)) return this.createWithheldPackageInfo(dep)
+        return lookupFailed
           ? { ...this.createFailedPackageInfo(dep), lookupFailed: true }
-          : this.createFailedPackageInfo(dep)
-      )
+          : { ...this.createFailedPackageInfo(dep), unpublished: true }
+      })
     }
     const { latestVersion } = packageData
 
@@ -521,22 +632,27 @@ export class PackageDetector {
     const resolvedBySpecifier = new Map<string, PackageInfo>()
 
     return dependencies.map((dep) => {
+      if (this.withheld.has(dep)) return this.createWithheldPackageInfo(dep)
       const cached = resolvedBySpecifier.get(dep.version)
       if (cached) {
         return { ...cached, ...declarationFields(dep, this.patches) }
       }
       try {
-        // Only simple specifiers reach this point and every one of them parses, so the null
-        // check below is for the type checker, not a path a real scan takes.
-        const installed = parseCurrentVersion(dep.version)
-        const currentIsPrerelease = installed !== null && installed.prerelease.length > 0
+        // Only simple specifiers reach this point, and every one of them parses.
+        const installed = parseCurrentVersion(dep.version) as semver.SemVer
+        const currentIsPrerelease = installed.prerelease.length > 0
+
+        // From here on the registry has nothing else: not what is above its latest
+        // tag, deprecated, or on another prerelease channel.
+        const offers = selectOffers(packageData, installed, dep.version)
+        const notOffered = offers.notOffered.length > 0 ? offers.notOffered : undefined
 
         // A stable install never upgrades onto the prerelease channel.
         // latestVersion is a prerelease only for prerelease-only packages
-        // (zero stable publishes) — report those unavailable, exactly as
-        // before prerelease support existed.
-        if (!installed || (!currentIsPrerelease && semver.prerelease(latestVersion) !== null)) {
-          return this.createFailedPackageInfo(dep)
+        // (zero stable publishes) — report those unavailable, and which
+        // prerelease there is.
+        if (!currentIsPrerelease && semver.prerelease(latestVersion) !== null) {
+          return { ...this.createFailedPackageInfo(dep), notOffered }
         }
 
         // Versions still inside the release-age window are never offered, on
@@ -545,45 +661,43 @@ export class PackageDetector {
           data: gated,
           held,
           heldUpgrades,
+          heldMajors,
           installed: installedInCooldown,
-        } = this.applyReleaseAgePolicy(dep, packageData, installed)
+        } = this.applyReleaseAgePolicy(dep, offers.data, installed)
         const gatedStable = gated.allVersions
         const gatedPrereleases = gated.prereleaseVersions
 
-        // Stable installs see the stable pool untouched; prerelease installs
-        // also see prereleases on their own major.minor.patch tuple (npm range
-        // semantics: ^1.0.0-beta.2 satisfies 1.0.0-rc.3).
+        // Prerelease installs also see the prereleases of their own
+        // major.minor.patch tuple (npm range semantics: ^1.0.0-beta.2 satisfies
+        // 1.0.0-rc.3).
         const candidateVersions = buildRangeCandidates(installed, gatedStable, gatedPrereleases)
-        const rangeTargetVersion = findRangeTargetVersion(dep.version, candidateVersions)
-        // On the prerelease channel "latest" is the newest publish on any
-        // channel — a beta user is told about the rc and about the final.
-        const effectiveLatest = currentIsPrerelease
-          ? (highestOverallVersion(gatedStable, gatedPrereleases) ?? gated.latestVersion)
-          : gated.latestVersion
+        const rangeTargetVersion = findRangeTargetVersion(
+          dep.version,
+          candidateVersions,
+          this.ignoresMajor(dep.name)
+        )
+        // For a prerelease "latest" is the newest stable version, once that is
+        // newer, until then the prerelease the tag is on, and else the newest
+        // of its own channel.
+        const { latestVersion: effectiveLatest, taggedPrerelease } = gated
+        const skipped = [...(taggedPrerelease ? [taggedPrerelease] : []), ...offers.deprecated]
 
         const installedClean = installed.version
-        const rangeClean = rangeTargetVersion
-          ? toComparableVersion(rangeTargetVersion) || rangeTargetVersion
-          : null
-        const latestClean = toComparableVersion(effectiveLatest) || effectiveLatest
+        // Nothing that semver can't read is left in the pools.
+        const rangeClean = rangeTargetVersion && toComparableVersion(rangeTargetVersion)
+        const latestClean = toComparableVersion(effectiveLatest) as string
 
         const hasRangeUpdate = rangeClean !== null && rangeClean !== installedClean
         // The latest column shows anything the range bump cannot reach: a new
-        // major, a new 0.y minor past ^0.y.z, a new minor past ~x.y.z, and on
-        // the prerelease channel same-major cross-tuple prereleases
-        // (1.0.0-beta.2 → 1.1.0-alpha.1). gt() keeps the interactive UI
-        // consistent with `--target latest`.
-        const rangeCeiling = rangeClean ?? installedClean
-        const latestValid = semver.valid(latestClean) !== null
-        let hasMajorUpdate =
-          latestValid && semver.valid(rangeCeiling) !== null && semver.gt(latestClean, rangeCeiling)
+        // major, a new 0.y minor past ^0.y.z, a new minor past ~x.y.z. gt() keeps
+        // the interactive UI consistent with `--target latest`.
+        let hasMajorUpdate = semver.gt(latestClean, rangeClean ?? installedClean)
 
         // the config file ignoreMajor: breaking updates for matched packages are never
         // offered — a new major, or below 1.0.0 a new 0.y minor (0.0.z: a new
         // patch). A package whose only update is breaking counts as up to date;
         // in-range updates still surface normally, and so does a non-breaking
-        // latest the range doesn't reach (a new minor past ~x.y.z, a same-major
-        // prerelease on the prerelease channel).
+        // latest the range doesn't reach (a new minor past ~x.y.z).
         let majorIgnored = false
         if (hasMajorUpdate && this.isIgnoredMajor(dep.name, installed, latestClean)) {
           majorIgnored = true
@@ -609,14 +723,17 @@ export class PackageDetector {
           hasRangeUpdate,
           hasMajorUpdate,
           majorIgnored,
-          allVersions: candidateVersions,
-          // The cooldown drops these when it moves the latest: they describe the
-          // true latest, and misattributing them to an older version is worse
-          // than staying silent.
-          deprecated: gated.deprecated,
-          enginesNode: gated.enginesNode,
+          // With the deprecated ones: a major version can begin with one, and its
+          // release notes say what breaks.
+          allVersions: [...skipped, ...candidateVersions],
+          skippedVersions: skipped,
+          deprecated: noteOn(packageData, 'deprecations', effectiveLatest),
+          enginesNode: noteOn(packageData, 'engines', effectiveLatest),
+          notOffered,
+          newerVersions: () => this.withPolicies(dep.name, installed, offers),
           heldByCooldown: held,
           heldUpgrades,
+          heldMajors,
           installedInCooldown: isOutdated ? undefined : installedInCooldown,
         }
         resolvedBySpecifier.set(dep.version, info)
@@ -628,12 +745,37 @@ export class PackageDetector {
     })
   }
 
+  /** Whether the config file's `ignoreMajor` names the package. */
+  private ignoresMajor(name: string): boolean {
+    return this.ignoreMajorPackages.length > 0 && isPackageIgnored(name, this.ignoreMajorPackages)
+  }
+
+  /** Whether `ignoreMajor` rules the version out, be it on offer or held by the cooldown. */
   private isIgnoredMajor(name: string, installed: semver.SemVer, version: string): boolean {
-    return (
-      isBreakingUpdate(installed, version) &&
-      this.ignoreMajorPackages.length > 0 &&
-      isPackageIgnored(name, this.ignoreMajorPackages)
-    )
+    return isBreakingUpdate(installed, version) && this.ignoresMajor(name)
+  }
+
+  /** The newer versions, with a mark on those that the cooldown or `ignoreMajor` would hold back. */
+  private withPolicies(
+    name: string,
+    installed: semver.SemVer,
+    { data, newerVersions }: Offers
+  ): NotOffered[] {
+    const versions = newerVersions()
+    const exemption = releaseAgeExemption(name, this.minimumReleaseAgeExclude)
+    const held =
+      exemption === 'all'
+        ? new Set()
+        : versionsInCooldown(
+            versions.map(({ version }) => version),
+            data.publishTimes,
+            { minimumReleaseAgeMinutes: this.minimumReleaseAge, exemptRanges: exemption }
+          )
+    return versions.map((one) => ({
+      ...one,
+      ...(held.has(one.version) ? { inCooldown: true } : {}),
+      ...(this.isIgnoredMajor(name, installed, one.version) ? { majorIgnored: true } : {}),
+    }))
   }
 
   /**
@@ -642,16 +784,14 @@ export class PackageDetector {
    * --apply can pick them. Freshly published versions are the most likely to be a compromised
    * release nobody has caught yet.
    *
-   * When the true latest is gated away, the health signals tied to it (deprecation, engines)
-   * are dropped rather than misattributed to the older effective latest. If EVERY version is
-   * too young (brand-new package), the installed version becomes the effective latest — the
-   * package simply reports "nothing to upgrade to (yet)".
+   * If EVERY version is too young (brand-new package), the installed version becomes the
+   * effective latest — the package simply reports "nothing to upgrade to (yet)".
    */
   private applyReleaseAgePolicy(
     dep: DependencyEntry,
     packageData: PackageVersionData,
     installed: semver.SemVer
-  ): Pick<CooldownDecision, 'data' | 'held' | 'installed'> & { heldUpgrades?: HeldUpgrade[] } {
+  ): Omit<CooldownDecision, 'heldUpgrades' | 'withheldTotal'> & { heldUpgrades?: HeldUpgrade[] } {
     if (this.minimumReleaseAge <= 0) return { data: packageData }
     const exemption = releaseAgeExemption(dep.name, this.minimumReleaseAgeExclude)
     if (exemption === 'all') return { data: packageData }
@@ -707,6 +847,16 @@ export class PackageDetector {
     if (packageData.publishTimes !== undefined) this.cooldownPublishTimesSeen = true
   }
 
+  /** The package.json files this run could not read: nothing they declare was checked. */
+  public getUnreadableManifests(): UnreadableManifest[] {
+    return this.unreadableManifests
+  }
+
+  /** The declared packages the ignore list left out: nothing about them was looked up. */
+  public getIgnoredPackages(): string[] {
+    return this.ignoredNames
+  }
+
   /**
    * What the release-age cooldown was able to do this run, or null when it was disabled.
    * `publishTimesAvailable: false` means the registry never returned a `time` field, so the
@@ -738,6 +888,15 @@ export class PackageDetector {
       hasRangeUpdate: false,
       hasMajorUpdate: false,
     }
+  }
+
+  /**
+   * A dependency whose name is kept from the registry: not checked. The name stands for the
+   * project's own package here, so what the registry says about it for another file is not about
+   * this one.
+   */
+  private createWithheldPackageInfo(dep: DependencyEntry): PackageInfo {
+    return { ...this.createFailedPackageInfo(dep), lookupFailed: true, unpublished: true }
   }
 
   private createProgressSnapshot(
@@ -782,6 +941,8 @@ export class PackageDetector {
     onPackageJson: (packageJsonPath: string) => void
   ): Promise<string[]> {
     const skippedPackageDirs = new Set<string>()
+    const linksOutside: string[] = []
+    const links: Link[] = []
     try {
       let timeoutId: NodeJS.Timeout | undefined
 
@@ -806,6 +967,8 @@ export class PackageDetector {
               scanDirs: this.scanDirs,
               configExclude: this.configExclude,
               onSkippedPackageDir: (relativePath) => skippedPackageDirs.add(relativePath),
+              onLinkOutside: (relativePath) => linksOutside.push(relativePath),
+              onLink: (link) => links.push(link),
               onPackageJson,
             }
           ),
@@ -816,7 +979,9 @@ export class PackageDetector {
             timeoutId.unref?.()
           }),
         ])
+        this.installPlaces.knowLinks(links)
         this.warnSkippedPackageDirs(skippedPackageDirs, onEvent)
+        this.warnLinksOutside(linksOutside, onEvent)
         return files
       } finally {
         if (timeoutId) {
@@ -856,25 +1021,53 @@ export class PackageDetector {
     })
   }
 
+  /** Names the links the scan did not follow, or a linked project would just be missing. */
+  private warnLinksOutside(links: string[], onEvent: StreamOutdatedPackagesCallback): void {
+    if (links.length === 0) return
+    onEvent({
+      type: 'warning',
+      payload: {
+        message: `⚠️  Not checked, because the link leads out of ${this.cwd}: ${listNames(links)}`,
+      },
+    })
+  }
+
   /**
    * Names every package.json the scan found but could not read. Its dependencies are not checked,
    * and without this a stray comma would look exactly like a package with nothing to update.
    */
-  private warnUnreadableManifests(
-    unreadable: Map<string, string>,
-    onEvent: StreamOutdatedPackagesCallback
-  ): void {
-    if (unreadable.size === 0) return
-    const list = Array.from(
-      unreadable,
-      ([path, reason]) => `${relative(this.cwd, path).replaceAll('\\', '/')}: ${reason}`
-    ).sort()
+  private warnUnreadableManifests(onEvent: StreamOutdatedPackagesCallback): void {
+    if (this.unreadableManifests.length === 0) return
+    const list = this.unreadableManifests.map(
+      ({ packageJsonPath, reason }) =>
+        `${relative(this.cwd, packageJsonPath).replaceAll('\\', '/')}: ${reason}`
+    )
     onEvent({
       type: 'warning',
       payload: {
-        message: `⚠️  ${unreadable.size} package.json file(s) could not be read, so their dependencies were not checked:\n${listSome(list)}`,
+        message: `⚠️  ${list.length} package.json file(s) could not be read, so their dependencies were not checked:\n${listSome(list)}`,
       },
     })
+  }
+
+  /**
+   * Says where a dependency has the name of a package of the workspace and is not that package: it
+   * comes from the registry, or could not be looked up.
+   */
+  private warnWorkspaceMembers(
+    members: WorkspaceMembers,
+    onEvent: StreamOutdatedPackagesCallback
+  ): void {
+    const warn = (head: string, lines: string[]) => {
+      if (lines.length === 0) return
+      const message = `⚠️  ${lines.length} ${head}:\n${listSome(lines)}`
+      onEvent({ type: 'warning', payload: { message } })
+    }
+    warn('dependency(ies) on a package of this workspace were not looked up', members.notLookedUp)
+    warn(
+      'dependency(ies) come from the registry, not from the workspace package of that name',
+      members.fromRegistry
+    )
   }
 
   /**
@@ -884,6 +1077,7 @@ export class PackageDetector {
   private warnUnmatchedFilters(
     dependenciesByName: Map<string, DependencyEntry[]>,
     ignored: Set<string>,
+    linked: Set<string>,
     onEvent: StreamOutdatedPackagesCallback
   ): void {
     const matchesAny = (pattern: string, names: Iterable<string>) =>
@@ -892,11 +1086,19 @@ export class PackageDetector {
       (pattern) => !matchesAny(pattern, dependenciesByName.keys())
     )
     const skipped = unmatched.filter((pattern) => matchesAny(pattern, ignored))
-    const missing = unmatched.filter((pattern) => !skipped.includes(pattern))
+    const local = unmatched.filter((pattern) => matchesAny(pattern, linked))
+    const missing = unmatched.filter(
+      (pattern) => !skipped.includes(pattern) && !local.includes(pattern)
+    )
 
     const warn = (message: string) => onEvent({ type: 'warning', payload: { message } })
     if (skipped.length > 0) {
       warn(`Warning: your ignore list (--ignore or the config file) skips ${skipped.join(', ')}`)
+    }
+    if (local.length > 0) {
+      warn(
+        `Warning: ${local.join(', ')} is a package of this workspace and linked, so there is nothing to look up`
+      )
     }
     if (missing.length > 0) {
       warn(`Warning: no dependency matches ${missing.join(', ')}`)
@@ -919,13 +1121,13 @@ export class PackageDetector {
       entry.packages++
       byOrigin.set(origin, entry)
     }
-    const sorted = [...byOrigin].sort(([a], [b]) => a.localeCompare(b))
+    const sorted = [...byOrigin].sort(([a], [b]) => a.localeCompare(b, 'en'))
     for (const [origin, { statuses, packages }] of sorted) {
       const codes = [...statuses].sort((a, b) => a - b).join('/')
       onEvent({
         type: 'warning',
         payload: {
-          message: `Warning: ${origin} refused access (${codes}) for ${packages} package(s) — check the auth token for this registry in your .npmrc`,
+          message: `Warning: ${origin} refused access (${codes}) for ${packages} package(s) — check the auth token for this registry in the config of your package manager`,
         },
       })
     }

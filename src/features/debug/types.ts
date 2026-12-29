@@ -1,12 +1,7 @@
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
 
 export type PerformancePhase =
-  | 'firstResult'
-  | 'allLoaded'
-  | 'discovery'
-  | 'depCollection'
-  | 'filter'
-  | 'registryFetch'
+  'firstResult' | 'allLoaded' | 'discovery' | 'depCollection' | 'filter' | 'registryFetch'
 
 // One adaptive-concurrency control decision (separate channel from PackageTiming).
 // The canonical definitions live with the controller; re-exported here so the

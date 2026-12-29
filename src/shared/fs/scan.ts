@@ -7,6 +7,9 @@ import {
   statSync,
 } from 'node:fs'
 import { join, relative } from 'node:path'
+import { compareManifestPaths } from '../manifest-order'
+import { isPassedOver, type Link } from './links'
+import { isWithin } from './paths'
 
 /**
  * Normalize a relative path to forward slashes before matching the config file exclude patterns.
@@ -36,6 +39,16 @@ export interface PackageJsonScanOptions {
    * warn that a package was silently skipped and can be re-included via `scanDirs`.
    */
   onSkippedPackageDir?: (relativePath: string) => void
+  /**
+   * Called with the repo-relative path of a link to a package.json, or to a directory with one, that
+   * is not followed because it leads out of `rootDir`: that project is somebody else's.
+   */
+  onLinkOutside?: (relativePath: string) => void
+  /**
+   * Called with every link in the folders that are read, wherever it leads and whether or not it is
+   * excluded. Not with one named node_modules or .git.
+   */
+  onLink?: (link: Link) => void
   /** Called with each package.json path the moment it is found, before the scan has finished. */
   onPackageJson?: (packageJsonPath: string) => void
 }
@@ -174,7 +187,9 @@ export async function findAllPackageJsonFilesAsync(
   options: PackageJsonScanOptions = {}
 ): Promise<string[]> {
   const packageJsonFiles: string[] = []
+  /** Real paths, so that nothing counts twice however many links lead to it. */
   const visitedPaths = new Set<string>()
+  const foundPaths = new Set<string>()
   let directoriesScanned = 0
   let lastProgressAt = 0
   const progressIntervalMs = 250
@@ -182,6 +197,8 @@ export async function findAllPackageJsonFilesAsync(
   const scanSet = buildScanSet(options.scanDirs)
 
   const isExcluded = buildExcludeTest(rootDir, excludePatterns, options.configExclude)
+  const realPathOf = (path: string) => fsPromises.realpath(path).catch(() => path)
+  const realRoot = await realPathOf(rootDir)
 
   function reportProgress(currentDir: string, force: boolean = false): void {
     if (!onProgress) return
@@ -196,7 +213,10 @@ export async function findAllPackageJsonFilesAsync(
     onProgress(relativePath, packageJsonFiles.length)
   }
 
-  const pending: Array<{ dir: string; depth: number }> = []
+  // Not taken off the front: `shift` moves all that is left, which takes seconds for 40,000 folders.
+  const folders: Array<{ dir: string; depth: number }> = []
+  let nextFolder = 0
+  const links: Array<{ path: string; depth: number; isDirectory: boolean }> = []
   let activeTasks = 0
   let failedError: unknown = null
   let resolveDone: (() => void) | null = null
@@ -208,14 +228,35 @@ export async function findAllPackageJsonFilesAsync(
   })
 
   function finishIfIdle(): void {
-    if (pending.length === 0 && activeTasks === 0) {
+    // No link waits here: with nothing else to do, pump() has just begun with the next one.
+    if (nextFolder === folders.length && activeTasks === 0) {
       resolveDone?.()
     }
   }
 
   function schedule(dir: string, depth: number): void {
-    pending.push({ dir, depth })
+    folders.push({ dir, depth })
     pump()
+  }
+
+  function addPackageJson(path: string, realPath: string): void {
+    if (foundPaths.has(realPath)) return
+    foundPaths.add(realPath)
+    packageJsonFiles.push(path)
+    options.onPackageJson?.(path)
+  }
+
+  async function followLink(path: string, depth: number, isDirectory: boolean): Promise<void> {
+    const realPath = await realPathOf(path)
+    if (!isWithin(realRoot, realPath)) {
+      if (!isDirectory || prunedDirHoldsPackage(path)) {
+        options.onLinkOutside?.(toPosixPath(relative(rootDir, path)))
+      }
+    } else if (isDirectory) {
+      schedule(path, depth)
+    } else {
+      addPackageJson(path, realPath)
+    }
   }
 
   async function processDirectory(dir: string, depth: number): Promise<void> {
@@ -254,6 +295,11 @@ export async function findAllPackageJsonFilesAsync(
       const fullPath = join(dir, file)
       const relativePath = relative(rootDir, fullPath)
 
+      if (options.onLink && entry.isSymbolicLink() && !isPassedOver(file)) {
+        const path = join(realPath, file)
+        options.onLink({ path, target: await realPathOf(path) })
+      }
+
       if (isExcluded(toPosixPath(relativePath))) {
         continue
       }
@@ -265,24 +311,42 @@ export async function findAllPackageJsonFilesAsync(
         continue
       }
 
-      if (target.isDirectory()) {
-        if (shouldTraverse(file, fullPath, relativePath, scanSet, options.onSkippedPackageDir)) {
-          schedule(fullPath, depth + 1)
+      const isDirectory = target.isDirectory()
+      if (isDirectory) {
+        if (!shouldTraverse(file, fullPath, relativePath, scanSet, options.onSkippedPackageDir)) {
+          continue
         }
-      } else if (file === 'package.json' && target.isFile()) {
-        packageJsonFiles.push(fullPath)
-        options.onPackageJson?.(fullPath)
+      } else if (file !== 'package.json' || !target.isFile()) {
+        continue
       }
+
+      if (entry.isSymbolicLink()) links.push({ path: fullPath, depth: depth + 1, isDirectory })
+      else if (isDirectory) schedule(fullPath, depth + 1)
+      else addPackageJson(fullPath, join(realPath, file))
     }
+  }
+
+  /**
+   * Links wait until everything else is found, and go one at a time: a package counts under its own
+   * path when that is scanned, too, and which one it gets never depends on the disk's timing.
+   */
+  function nextTask(): Promise<void> | undefined {
+    if (nextFolder < folders.length) {
+      const { dir, depth } = folders[nextFolder++]
+      return processDirectory(dir, depth)
+    }
+    if (activeTasks > 0) return undefined
+    const link = links.sort((a, b) => a.path.localeCompare(b.path, 'en')).shift()
+    return link && followLink(link.path, link.depth, link.isDirectory)
   }
 
   function pump(): void {
     while (activeTasks < concurrency && !failedError) {
-      const next = pending.shift()
-      if (!next) break
+      const task = nextTask()
+      if (!task) break
 
       activeTasks++
-      void processDirectory(next.dir, next.depth)
+      void task
         .catch((error) => {
           // First error wins; a second in-flight task rejecting in the same
           // tick is a race window that cannot be scheduled deterministically.
@@ -307,5 +371,6 @@ export async function findAllPackageJsonFilesAsync(
   schedule(rootDir, 0)
   await done
 
-  return packageJsonFiles
+  // Found in the order the disk answered.
+  return packageJsonFiles.sort(compareManifestPaths)
 }

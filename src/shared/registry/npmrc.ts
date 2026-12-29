@@ -2,23 +2,54 @@ import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { parse as parseIni } from 'ini'
+import { type ExpandedText, expandVariables } from '../expand-variables'
 import { readOptionalFile, type UnreadableFileError } from '../fs/io'
-import { PackageManagerDetector } from '../package-manager'
+import { singleLine } from '../terminal/text'
 import type { PackageManager } from '../types'
-import { findListingRoot, findPnpmWorkspace } from '../workspace'
 
-export interface NpmrcSetting {
-  /** With every `${VARIABLE}` filled in. One that is not set stays as it is written, as in npm. */
-  value: string
-  /** The variable that is not set. */
-  missing?: string
+/** Credentials that a file writes beside a registry and not, as an `.npmrc` does, beside its address. */
+export interface Credential {
+  /** The registry it is written for. Without one, the default registry of the same group. */
+  registry?: string
+  /** The only scope it is for. */
+  scope?: string
+  /** The value of the `authorization` header. */
+  header: string
+}
+
+/** A setting, with how it was written where variables were filled in. */
+export interface Setting extends ExpandedText {
+  written?: string
+}
+
+export function filledSetting(written: string, expanded = expandVariables(written)): Setting {
+  return expanded.value === written ? expanded : { ...expanded, written }
 }
 
 /** A place that npm settings come from: a file, or the environment. */
 export interface NpmrcSource {
-  /** What to call it in a message: the path of the file. */
+  /** The path of the file. */
   name: string
-  settings: Map<string, NpmrcSetting>
+  /**
+   * What a message calls it where a variable gave the path. A message never fills one in: a project
+   * could have inup print any variable of the environment that way.
+   */
+  shown?: string
+  /** By their names in an `.npmrc`, whatever the file calls them. */
+  settings: Map<string, Setting>
+  credentials?: Credential[]
+  /**
+   * Who wrote it: the user (or whoever set up the machine), or the project. It is open where the
+   * project says which file is the one of the user.
+   */
+  owner?: 'user' | 'project'
+  /** Scopes that don't use the default registry of these files, even if none is named for them. */
+  scopes?: Set<string>
+  /**
+   * Scopes that use the default registry, whatever else is named for them, and whether that may be the
+   * one of the environment. Else it is the one of the files.
+   */
+  scopesOnDefault?: Map<string, boolean>
   /** Why it can't be read. Nobody knows then what it says. */
   unreadable?: string
   /** A `@${SCOPE}:registry` is in here whose variable, this one, is not set. */
@@ -27,8 +58,11 @@ export interface NpmrcSource {
 
 /** One way to read the npm config. */
 export interface NpmrcOrder {
-  /** Strongest first, in the order the package manager reads them. */
-  sources: NpmrcSource[]
+  /**
+   * Strongest first, in the order the package manager reads them. A later group counts only for the
+   * packages whose registry no source of the ones before it names.
+   */
+  groups: NpmrcSource[][]
   /** What has to be known to tell whether this order is the right one. */
   dependsOn?: string
   /** How the user can say it. */
@@ -46,69 +80,123 @@ export interface NpmConfigSources {
   ignored?: string
 }
 
-const VARIABLE = /(?<!\\)(\\*)\$\{([^${}:?-]+)(\?|(:?)-([^${}]*))?\}/g
-
-/** Fills in `${NAME}`, npm's `${NAME?}` (empty when not set) and pnpm's `${NAME:-default}`. */
-function expand(text: string): NpmrcSetting {
-  let missing: string | undefined
-  const value = text.replace(
-    VARIABLE,
-    (written, escapes: string, name: string, modifier?: string, colon?: string, fallback = '') => {
-      if (escapes.length % 2 === 1) return written.slice((escapes.length + 1) / 2)
-      const set = process.env[name]
-      // `:-` stands in for an empty variable, too.
-      const found = colon && set === '' ? undefined : set
-      if (found === undefined && !modifier) missing ??= name
-      return escapes.slice(escapes.length / 2) + (found ?? (modifier ? fallback : `\${${name}}`))
-    }
-  )
-  return missing === undefined ? { value } : { value, missing }
-}
+/** What to call a source in a message. */
+export const calledOf = ({ name, shown }: NpmrcSource): string => shown ?? name
 
 export function npmrcSource(name: string, written: Record<string, unknown>): NpmrcSource {
   const source: NpmrcSource = { name, settings: new Map() }
   for (const [writtenKey, writtenValue] of Object.entries(written)) {
-    const key = expand(writtenKey)
+    const key = expandVariables(writtenKey)
     if (key.missing && key.value.endsWith(':registry')) source.scopeMissing = key.missing
     // A key without a value reads as `true`, and a section as an object: neither is an address.
-    source.settings.set(key.value, expand(typeof writtenValue === 'string' ? writtenValue : ''))
+    const value = typeof writtenValue === 'string' ? writtenValue : ''
+    source.settings.set(key.value, filledSetting(value))
   }
   return source
 }
 
-function readNpmrc(file: string): NpmrcSource {
+/** What `read` makes of a file, or a source that can't be read when it throws. */
+export function sourceFrom(file: string, read: () => NpmrcSource): NpmrcSource {
   try {
-    return npmrcSource(file, readOptionalFile(file, 'npm config', parseIni) ?? {})
+    return read()
   } catch (error) {
-    return unreadableSource(error)
+    // Any error but an UnreadableFileError is a mistake in inup. It has no reason, but the file must
+    // not pass for one that names no registry then.
+    return unreadableSource({ file, reason: String((error as UnreadableFileError).reason) })
   }
 }
 
-function unreadableSource(error: unknown): NpmrcSource {
-  // The only error there is: all of this reads files through `readOptionalFile`.
-  const { file, reason } = error as UnreadableFileError
+/** A file, which need not exist, as a source: `convert` gives its settings their npm names. */
+export function readSource<T>(
+  file: string,
+  format: string,
+  parse: (text: string) => T | null,
+  convert: (file: string, data: T) => NpmrcSource
+): NpmrcSource {
+  return sourceFrom(file, () => {
+    const data = readOptionalFile<T>(file, format, parse)
+    return data === null ? { name: file, settings: new Map() } : convert(file, data)
+  })
+}
+
+export const readNpmrc = (file: string): NpmrcSource =>
+  readSource<Record<string, unknown>>(file, 'npm config', parseIni, npmrcSource)
+
+export function unreadableSource({
+  file,
+  reason,
+}: Pick<UnreadableFileError, 'file' | 'reason'>): NpmrcSource {
   return { name: file, settings: new Map(), unreadable: reason }
+}
+
+/** The folder of the user, and on Windows also the one that HOME names, if that is another one. */
+export function homeFolders(): string[] {
+  return [...new Set([homedir(), process.env.HOME].filter(Boolean))] as string[]
+}
+
+/** `dir` and all folders above it, the nearest first. */
+export function foldersFrom(dir: string): string[] {
+  const parent = dirname(dir)
+  return parent === dir ? [dir] : [dir, ...foldersFrom(parent)]
+}
+
+/** `read`, except that it opens no file twice. */
+export function once<T>(read: (file: string) => T): (file: string) => T {
+  const known = new Map<string, T>()
+  return (file) => {
+    const result = known.get(file) ?? read(file)
+    known.set(file, result)
+    return result
+  }
+}
+
+/** A credential from a config file. With a variable in it that is not set, it is none. */
+export function credentialIn(written: string): string {
+  const { value, missing } = expandVariables(written)
+  return missing ? '' : value
+}
+
+/** The header for `user:password`, which some tools let the user write in base64, too. */
+export function basicAuth(login: string): string {
+  return `Basic ${login.includes(':') ? Buffer.from(login).toString('base64') : login}`
 }
 
 /** What Yarn 1 and pnpm ask when nobody names a registry. */
 const DEFAULT_REGISTRY = /^https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?$/
 
-/** `npm_config_…` variables. An empty one counts as not set. */
-function readEnvironment(): NpmrcSource {
-  // To the scripts they run, Yarn 1 and pnpm up to 10 pass on their default registry as if somebody
-  // had chosen it: Yarn even where an .npmrc names another one, pnpm where it could not read that.
-  const passesOnDefault = /^(yarn|pnpm)\//.test(process.env.npm_config_user_agent ?? '')
+/** The settings in the variables that begin with `prefix`, whatever their case. */
+export function environmentSettings(prefix: string): Record<string, string> {
   const written: Record<string, string> = {}
-  for (const [name, value] of Object.entries(process.env)) {
-    if (!value || !/^npm_config_/i.test(name)) continue
-    let key = name.slice('npm_config_'.length)
+  for (const [name, value = ''] of Object.entries(process.env)) {
+    if (!name.toLowerCase().startsWith(prefix)) continue
+    let key = name.slice(prefix.length)
     // The address that a credential is for stays as it is written, and a scope keeps its underscores.
     if (!key.startsWith('//')) key = key.toLowerCase()
     if (/^\w/.test(key)) key = key.replace(/(?!^)_/g, '-')
-    if (key === 'registry' && passesOnDefault && DEFAULT_REGISTRY.test(value)) continue
     written[key] = value
   }
-  return npmrcSource('the environment', written)
+  return written
+}
+
+export const ENVIRONMENT = 'the environment'
+
+/** `npm_config_…` variables. An empty one counts as not set. */
+export function readEnvironment(): NpmrcSource {
+  const variables = Object.entries(environmentSettings('npm_config_'))
+  const written = Object.fromEntries(variables.filter(([, value]) => value))
+  // To the scripts they run, Yarn 1 and pnpm up to 10 pass on their default registry as if somebody
+  // had chosen it: Yarn even where an .npmrc names another one, pnpm where it could not read that.
+  const passesOnDefault = /^(yarn|pnpm)\//.test(process.env.npm_config_user_agent ?? '')
+  if (passesOnDefault && DEFAULT_REGISTRY.test(written.registry)) delete written.registry
+  return npmrcSource(ENVIRONMENT, written)
+}
+
+const isWindows = (): boolean => process.platform === 'win32'
+
+/** Where Node.js is installed. npm comes with it: beside node.exe on Windows, else in `lib`. */
+export function nodePrefix(): string {
+  const folder = dirname(process.execPath)
+  return isWindows() ? folder : dirname(folder)
 }
 
 /**
@@ -116,7 +204,7 @@ function readEnvironment(): NpmrcSource {
  * in there that the prefix is not the folder that Node.js is in.
  */
 function readBuiltinNpmrc(besideNode: string): NpmrcSource {
-  const windows = process.platform === 'win32'
+  const windows = isWindows()
   const program = (process.env.PATH ?? '')
     .split(delimiter)
     // `npm run` and `npx` put the programs of the project first. A terminal doesn't have them.
@@ -131,135 +219,79 @@ function readBuiltinNpmrc(besideNode: string): NpmrcSource {
   return readNpmrc(onPath && existsSync(onPath) ? onPath : join(besideNode, 'npm', 'npmrc'))
 }
 
+/** Where a file or a folder is, whether it is the user who says so, and what a message calls it. */
+type Place = { path: string } & Pick<NpmrcSource, 'owner' | 'shown'>
+
+/** A path as it is written: `~` is the folder of the user, and a relative one starts at `from`. */
+export function pathAsWritten(path: string, from: string): string {
+  const home = process.env.HOME || homedir()
+  return /^~[/\\]/.test(path) ? join(home, path.slice(2)) : resolve(from, path)
+}
+
 /**
  * The files of the user and of the machine: `~/.npmrc`, `<prefix>/etc/npmrc` and the npmrc that
  * comes with npm. Any of these may move the ones after it, and in npm the project may, too.
  */
-function readMachineFiles(
+export function readMachineFiles(
+  read: (file: string) => NpmrcSource,
   env: NpmrcSource,
   project: NpmrcSource,
   dir: string,
-  packageManager: PackageManager
+  packageManager: PackageManager,
+  /** The file of the user, where the package manager says it in its own way. */
+  userFile?: Omit<Place, 'owner'>
 ): NpmrcSource[] {
   const home = process.env.HOME || homedir()
-  const pathIn = (key: string, sources: NpmrcSource[]) => {
+  const placeIn = (
+    key: string,
+    sources: NpmrcSource[],
+    called = (setting: string) => `the file named by ${setting}`
+  ): Place | undefined => {
     const source = sources.find((candidate) => candidate.settings.get(key)?.value)
-    const path = source?.settings.get(key)?.value
-    if (!path) return undefined
-    if (/^~[/\\]/.test(path)) return join(home, path.slice(2))
+    if (!source) return undefined
+    const { value, written } = source.settings.get(key) as Setting
+    const owner = source === env || source.owner === 'user' ? 'user' : undefined
+    const shown =
+      written === undefined
+        ? undefined
+        : called(`${key}=${singleLine(written)} in ${calledOf(source)}`)
     // A variable means the folder where inup was started, a file the project it is read for.
-    return resolve(source === env ? process.cwd() : dir, path)
+    return { path: pathAsWritten(value, source === env ? process.cwd() : dir), owner, shown }
   }
+  const readPlace = ({ path, owner, shown }: Place): NpmrcSource => ({
+    ...read(path),
+    owner,
+    shown,
+  })
 
-  // Node.js comes with npm: next to node.exe on Windows, else in <prefix>/lib beside <prefix>/bin.
-  const windows = process.platform === 'win32'
-  const nodeDir = dirname(process.execPath)
-  const nodePrefix = windows ? nodeDir : dirname(nodeDir)
-  const builtin = readBuiltinNpmrc(join(nodePrefix, windows ? '' : 'lib', 'node_modules'))
+  const besideNode = join(nodePrefix(), isWindows() ? '' : 'lib', 'node_modules')
+  const builtin: NpmrcSource = { ...readBuiltinNpmrc(besideNode), owner: 'user' }
 
   // Only npm lets a project name these files, too: the user's one before the user can, the global one
   // after that.
   const own = packageManager === 'npm' ? [project] : []
-  const user = readNpmrc(pathIn('userconfig', [env, ...own, builtin]) ?? join(home, '.npmrc'))
+  const user = readPlace(
+    userFile
+      ? { ...userFile, owner: 'user' }
+      : (placeIn('userconfig', [env, ...own, builtin]) ?? {
+          path: join(home, '.npmrc'),
+          owner: 'user',
+        })
+  )
 
   const chosen = [env, user, builtin]
   // `pnpm run` of pnpm 10 passes on a file of its own as the global one, and npm's under this name.
   const named =
-    pathIn('npm-globalconfig', [env]) ?? pathIn('globalconfig', [env, user, ...own, builtin])
-  const fallback = process.env.PREFIX || nodePrefix
-  const prefixes = [pathIn('prefix', chosen) ?? fallback]
+    placeIn('npm-globalconfig', [env]) ?? placeIn('globalconfig', [env, user, ...own, builtin])
+  const fallback: Place = { path: process.env.PREFIX || nodePrefix(), owner: 'user' }
+  const prefixes = [
+    placeIn('prefix', chosen, (setting) => `the etc/npmrc of ${setting}`) ?? fallback,
+  ]
   // Some versions of pnpm and Yarn 1 look only there, whatever the prefix of npm is.
   if (packageManager !== 'npm') prefixes.push(fallback)
-  const globals = named ? [named] : prefixes.map((prefix) => join(prefix, 'etc', 'npmrc'))
-  return [user, ...[...new Set(globals)].map(readNpmrc), builtin]
-}
-
-/** The `.npmrc` files of all folders above `dir`, the nearest first. */
-function readNpmrcAbove(dir: string): NpmrcSource[] {
-  const parent = dirname(dir)
-  return parent === dir ? [] : [readNpmrc(join(parent, '.npmrc')), ...readNpmrcAbove(parent)]
-}
-
-/** A folder as a program started there sees it: without links, in the case of the file system. */
-function realFolder(folder: string): string {
-  try {
-    return realpathSync.native(folder)
-  } catch {
-    return folder
-  }
-}
-
-/**
- * Everything that npm settings come from for the project in `folder`: the files that its package
- * manager reads, in its order.
- *
- * In a member of a workspace, npm, Bun, pnpm 11 and newer versions read the `.npmrc` of the root
- * and ignore the member's own. Older versions of pnpm put the member's before the root's, and do so
- * in every project below the root, listed or not. Yarn 1 knows no root: it reads the member's, then
- * the user's, then those of all folders above.
- */
-export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfigSources {
-  const dir = realFolder(folder)
-  const env = readEnvironment()
-
-  const pnpm = findPnpmWorkspace(dir)
-  const listing = findListingRoot(
-    dir,
-    (root) => chosen ?? PackageManagerDetector.detectQuietly(root) ?? 'npm'
-  )
-  // Of two workspaces that list the project, the nearer one says which package manager it is.
-  const isPnpmMember = pnpm?.lists && pnpm.root.length >= (listing.root ?? '').length
-  const packageManager =
-    chosen ??
-    (isPnpmMember ? 'pnpm' : PackageManagerDetector.detectQuietly(listing.root ?? dir)) ??
-    (pnpm ? 'pnpm' : 'npm')
-
-  if (packageManager === 'pnpm' && pnpm?.unreadable) {
-    return { orders: [{ sources: [env, unreadableSource(pnpm.unreadable)] }] }
-  }
-
-  const root = (packageManager === 'pnpm' ? pnpm?.lists && pnpm.root : listing.root) || dir
-  const project = readNpmrc(join(root, '.npmrc'))
-  const own = readNpmrc(join(dir, '.npmrc'))
-  const machine = readMachineFiles(env, project, dir, packageManager)
-
-  // How older versions do it, and the first major version that does it otherwise.
-  let older: { sources: NpmrcSource[]; until: number; root: string } | undefined
-  if (packageManager === 'yarn') {
-    older = { sources: [env, own, ...machine, ...readNpmrcAbove(dir)], until: 2, root }
-  } else if (packageManager === 'pnpm' && pnpm && pnpm.root !== dir) {
-    const outer = readNpmrc(join(pnpm.root, '.npmrc'))
-    older = { sources: [env, own, outer, ...machine], until: 11, root: pnpm.root }
-  }
-  const major =
-    older &&
-    (PackageManagerDetector.majorVersion(older.root, packageManager) ??
-      PackageManagerDetector.majorVersion(dir, packageManager))
-  if (older && major !== undefined && major < older.until) return { orders: [older] }
-
-  const config: NpmConfigSources = { orders: [{ sources: [env, project, ...machine] }] }
-  if (older && major === undefined) {
-    config.orders.push({
-      sources: older.sources,
-      dependsOn: `the version of ${packageManager}`,
-      remedy: '"packageManager" in package.json can say which version it is',
-    })
-  } else if (
-    root !== dir &&
-    [...own.settings.keys()].some((key) => /^\/\/|(^|:)registry$/.test(key))
-  ) {
-    config.ignored = own.name
-  }
-  if (packageManager !== 'pnpm') {
-    for (const { file, reason } of listing.unreadable) {
-      const beside = readNpmrc(join(dirname(file), '.npmrc'))
-      // The user's own file is read anyway, and never as the one of a project.
-      if (beside.name === machine[0].name || (!beside.settings.size && !beside.unreadable)) continue
-      config.orders.push({
-        sources: [env, beside, ...machine],
-        dependsOn: `${file}, which could not be read (${reason})`,
-      })
-    }
-  }
-  return config
+  const globals = named
+    ? [named]
+    : prefixes.map((place) => ({ ...place, path: join(place.path, 'etc', 'npmrc') }))
+  const byPath = new Map(globals.map((place) => [place.path, place]))
+  return [user, ...[...byPath.values()].map(readPlace), builtin]
 }

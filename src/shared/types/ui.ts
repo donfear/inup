@@ -4,6 +4,7 @@ import type {
   DependencyType,
   HeldUpgrade,
   HeldVersion,
+  NotOffered,
   VulnerabilitySummary,
 } from './domain'
 
@@ -52,6 +53,8 @@ export interface PackageSelectionState {
   enginesNode?: string // declared engines.node range for the latest version (loaded on demand)
   heldByCooldown?: CooldownHold // A newer version exists but minimumReleaseAge withheld it
   heldUpgrades?: HeldUpgrade[] // All the versions heldByCooldown counts, the lowest first
+  heldMajors?: HeldVersion[] // Not in those: the ones that ignoreMajor rules out as well, the lowest first
+  notOffered?: NotOffered[] // What would be on offer otherwise, and why it is not
   installedInCooldown?: HeldVersion // Nothing is on offer, and the installed version is itself inside the cooldown
   /**
    * The pnpm patch key (`next@16.3.5`) each offered upgrade would leave unused, per option.

@@ -71,7 +71,8 @@ describe('action.yml wiring', () => {
   })
 })
 
-describe.skipIf(!bashAvailable)('action.yml run step', () => {
+// Git Bash and its programs take their time on a busy Windows machine.
+describe.skipIf(!bashAvailable)('action.yml run step', { timeout: 30_000 }, () => {
   /** What the step prints and outputs after an inup that printed `report`. */
   const runStep = (report: string) => {
     const dir = mkdtempSync(join(tmpdir(), 'inup-action-'))
@@ -106,18 +107,18 @@ describe.skipIf(!bashAvailable)('action.yml run step', () => {
   })
 
   it('annotates the run for a fresh vulnerable version without a fix', () => {
-    const entry = (name: string, vulnerability?: object) => ({ name, vulnerability })
+    const installedInCooldown = { ageMinutes: 60 }
     const report = {
-      summary: { outdated: 0, vulnerable: 3, heldFixes: 1 },
-      installedInCooldown: [
-        entry('open', {}),
-        entry('open', {}), // The same package in another workspace
-        entry('fixed', { heldFix: { version: '1.0.1' } }),
-        entry('clean'),
+      summary: { outdated: 0, vulnerable: 4, heldFixes: 1 },
+      vulnerableWithoutUpdate: [
+        { name: 'open', installedInCooldown, vulnerability: {} },
+        { name: 'open', installedInCooldown, vulnerability: {} }, // In another workspace
+        { name: 'fixed', installedInCooldown, vulnerability: { heldFix: { version: '1.0.1' } } },
+        { name: 'settled', vulnerability: {} },
       ],
     }
     const { stdout, output } = runStep(JSON.stringify(report))
-    expect(output).toContain('outdated=0\nvulnerable=3\n')
+    expect(output).toContain('outdated=0\nvulnerable=4\n')
     expect(stdout).toContain('::warning title=inup: security fix held back::1 package(s)')
     expect(stdout).toContain('::warning title=inup: vulnerable version, no fix::1 package(s)')
   })

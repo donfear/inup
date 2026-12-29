@@ -1,5 +1,6 @@
-//! Streaming packument parse: only `versions` keys and the latest version's
-//! `deprecated` / `engines` are materialized; everything else is skipped.
+//! Streaming packument parse: only the `versions` keys, their `deprecated` /
+//! `engines` and the `latest` tag are materialized; everything else is skipped.
+//! One pass over the text: it has megabytes, and hardly any of it is kept.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -10,68 +11,109 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::semver::{is_strict_triple, Version};
-use crate::{Error, Parsed};
+use crate::{Error, Note, Parsed};
 
-/// `versions` in document order: (version key, unparsed manifest).
-type Entries<'a> = Vec<(Cow<'a, str>, &'a RawValue)>;
+/// `versions` in document order: (version key, what is kept of its manifest).
+type Entries<'a> = Vec<(Cow<'a, str>, Manifest<'a>)>;
+
+/// What is kept of the root document.
+#[derive(Default)]
+struct Packument<'a> {
+  versions: Entries<'a>,
+  dist_tags: Option<&'a RawValue>,
+}
 
 /// Port of `parseVersions(raw)` from src/shared/versions.ts.
 pub fn parse_versions(bytes: &[u8]) -> Result<Parsed, Error> {
   // Buffer#toString('utf8') replaces invalid sequences the same way.
   let text = String::from_utf8_lossy(bytes);
   let mut de = serde_json::Deserializer::from_str(&text);
-  let entries = de.deserialize_any(VersionsField).map_err(json_error)?;
+  let packument = de.deserialize_any(PackumentVisitor).map_err(json_error)?;
   de.end().map_err(json_error)?;
 
   let mut stable = Vec::new();
   let mut prerelease = Vec::new();
-  for (key, _) in &entries {
-    if is_strict_triple(key) {
-      stable.push((Version::from_triple(key), key.as_ref()));
-    } else if let Some(version) = Version::parse(key).filter(Version::is_prerelease) {
-      prerelease.push((version, key.as_ref()));
+  for (key, manifest) in &packument.versions {
+    let Some(version) = Version::parse(key) else {
+      continue;
+    };
+    if version.is_prerelease() {
+      prerelease.push((version, key.as_ref(), *manifest));
+    } else if is_strict_triple(key) {
+      stable.push((version, key.as_ref(), *manifest));
     }
   }
   // Stable sorts, descending: Array#sort(semver.rcompare) keeps ties in order.
   stable.sort_by(|a, b| b.0.compare(&a.0));
   prerelease.sort_by(|a, b| b.0.compare(&a.0));
 
-  let latest = stable
-    .first()
-    .or(prerelease.first())
-    .map_or("unknown", |(_, key)| *key);
-  let manifest = entries
-    .iter()
-    .find(|(key, _)| key == latest)
-    .and_then(|(_, raw)| serde_json::from_str::<Manifest>(raw.get()).ok());
-
+  let latest = stable.first().or(prerelease.first());
+  let runnable = if stable.is_empty() {
+    &prerelease
+  } else {
+    &stable
+  };
   Ok(Parsed {
-    latest_version: latest.to_owned(),
-    all_versions: stable.iter().map(|(_, key)| (*key).to_owned()).collect(),
+    latest_version: latest.map_or("unknown", |(_, key, _)| key).to_owned(),
+    all_versions: stable.iter().map(|(_, key, _)| (*key).to_owned()).collect(),
     prerelease_versions: prerelease
       .iter()
-      .map(|(_, key)| (*key).to_owned())
+      .map(|(_, key, _)| (*key).to_owned())
       .collect(),
-    deprecated: manifest
-      .as_ref()
-      .and_then(|m| m.deprecated)
-      .and_then(normalize_deprecated),
-    engines_node: manifest
-      .as_ref()
-      .and_then(|m| m.engines)
-      .and_then(extract_engines_node),
+    latest_tag: latest_tag(&packument),
+    deprecations: collect_notes(stable.iter().chain(&prerelease), |m| {
+      m.deprecated.and_then(normalize_deprecated)
+    }),
+    engines: collect_notes(runnable.iter(), |m| {
+      m.engines.and_then(extract_engines_node)
+    }),
   })
+}
+
+/// `dist-tags.latest`, when it names a published version.
+fn latest_tag(packument: &Packument<'_>) -> Option<String> {
+  let tags: HashMap<Cow<'_, str>, &RawValue> =
+    serde_json::from_str(packument.dist_tags?.get()).ok()?;
+  let tag: String = serde_json::from_str(tags.get("latest")?.get()).ok()?;
+  let is_published = packument.versions.iter().any(|(key, _)| *key == tag);
+  (is_published && Version::parse(&tag).is_some()).then_some(tag)
+}
+
+/// collectNotes from src/shared/versions.ts: each text once, with the places of
+/// its versions.
+fn collect_notes<'a>(
+  versions: impl Iterator<Item = &'a (Version<'a>, &'a str, Manifest<'a>)>,
+  text_of: impl Fn(&Manifest<'a>) -> Option<String>,
+) -> Option<Vec<Note>> {
+  let mut notes: Vec<Note> = Vec::new();
+  let mut slot_of: HashMap<String, usize> = HashMap::new();
+  for (place, (_, _, manifest)) in (0..).zip(versions) {
+    let Some(text) = text_of(manifest) else {
+      continue;
+    };
+    let slot = *slot_of.entry(text).or_insert_with_key(|text| {
+      notes.push(Note {
+        text: text.clone(),
+        runs: Vec::new(),
+      });
+      notes.len() - 1
+    });
+    match notes[slot].runs.last_mut() {
+      Some([_, to]) if *to == place => *to += 1,
+      _ => notes[slot].runs.push([place, place + 1]),
+    }
+  }
+  (!notes.is_empty()).then_some(notes)
 }
 
 fn json_error(e: serde_json::Error) -> Error {
   Error(format!("invalid packument JSON: {e}"))
 }
 
-#[derive(Deserialize)]
+/// The two fields of a manifest that count, unparsed.
+#[derive(Clone, Copy, Default)]
 struct Manifest<'a> {
-  #[serde(borrow, default)]
   deprecated: Option<&'a RawValue>,
-  #[serde(borrow, default)]
   engines: Option<&'a RawValue>,
 }
 
@@ -118,31 +160,31 @@ pub(crate) fn is_js_whitespace(c: char) -> bool {
 
 // --- serde plumbing ------------------------------------------------------------
 
-/// Visits of non-objects yield no entries, the way `data.versions || {}` plus
+/// Visits of non-objects yield nothing, the way `data.versions || {}` plus
 /// Object.keys treats primitives and arrays.
 macro_rules! non_object_is_empty {
   () => {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
       while seq.next_element::<IgnoredAny>()?.is_some() {}
-      Ok(Vec::new())
+      Ok(Default::default())
     }
     fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-      Ok(Vec::new())
+      Ok(Default::default())
     }
     fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-      Ok(Vec::new())
+      Ok(Default::default())
     }
     fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-      Ok(Vec::new())
+      Ok(Default::default())
     }
     fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-      Ok(Vec::new())
+      Ok(Default::default())
     }
     fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-      Ok(Vec::new())
+      Ok(Default::default())
     }
     fn visit_unit<E>(self) -> Result<Self::Value, E> {
-      Ok(Vec::new())
+      Ok(Default::default())
     }
   };
 }
@@ -169,25 +211,57 @@ impl<'de> de::Deserialize<'de> for Key<'de> {
   }
 }
 
-/// The root document: keep `versions`, skip every other field.
-struct VersionsField;
+/// The root document: keep `versions` and `dist-tags`, skip every other field.
+struct PackumentVisitor;
 
-impl<'de> Visitor<'de> for VersionsField {
-  type Value = Entries<'de>;
+impl<'de> Visitor<'de> for PackumentVisitor {
+  type Value = Packument<'de>;
   fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
     f.write_str("a packument")
   }
   fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-    let mut entries = Vec::new();
+    let mut packument = Packument::default();
     while let Some(Key(key)) = map.next_key::<Key<'de>>()? {
-      if key == "versions" {
-        // A repeated root key: the last one wins, as in JSON.parse.
-        entries = map.next_value_seed(VersionEntries)?;
-      } else {
-        map.next_value::<IgnoredAny>()?;
+      // A repeated root key: the last one wins, as in JSON.parse.
+      match key.as_ref() {
+        "versions" => packument.versions = map.next_value_seed(VersionEntries)?,
+        "dist-tags" => packument.dist_tags = Some(map.next_value()?),
+        _ => {
+          map.next_value::<IgnoredAny>()?;
+        }
       }
     }
-    Ok(entries)
+    Ok(packument)
+  }
+  non_object_is_empty!();
+}
+
+impl<'de> Deserialize<'de> for Manifest<'de> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_any(ManifestVisitor)
+  }
+}
+
+/// One manifest: `null` and everything else that is no object has no fields.
+struct ManifestVisitor;
+
+impl<'de> Visitor<'de> for ManifestVisitor {
+  type Value = Manifest<'de>;
+  fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    f.write_str("a manifest")
+  }
+  fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+    let mut manifest = Manifest::default();
+    while let Some(Key(key)) = map.next_key::<Key<'de>>()? {
+      match key.as_ref() {
+        "deprecated" => manifest.deprecated = Some(map.next_value()?),
+        "engines" => manifest.engines = Some(map.next_value()?),
+        _ => {
+          map.next_value::<IgnoredAny>()?;
+        }
+      }
+    }
+    Ok(manifest)
   }
   non_object_is_empty!();
 }
@@ -231,10 +305,10 @@ fn dedupe_keys(entries: Entries<'_>) -> Entries<'_> {
   let mut deduped: Entries<'_> = Vec::with_capacity(entries.len());
   for (key, value) in &entries {
     match slot_of.get(key.as_ref()) {
-      Some(&slot) => deduped[slot].1 = value,
+      Some(&slot) => deduped[slot].1 = *value,
       None => {
         slot_of.insert(key, deduped.len());
-        deduped.push((key.clone(), value));
+        deduped.push((key.clone(), *value));
       }
     }
   }
@@ -289,25 +363,105 @@ mod tests {
     }
   }
 
+  /// (text, runs) of each note.
+  fn notes(notes: &Option<Vec<Note>>) -> Vec<(&str, &[[u32; 2]])> {
+    notes
+      .iter()
+      .flatten()
+      .map(|note| (note.text.as_str(), note.runs.as_slice()))
+      .collect()
+  }
+
   #[test]
-  fn reads_health_signals_of_the_latest_version_only() {
+  fn groups_the_notes_of_every_version_by_text() {
     let p = parse(
-      r#"{"versions":{"2.0.0":{"deprecated":true,"engines":{"node":">=18"}},"1.0.0":{"deprecated":"old"}}}"#,
+      r#"{"versions":{
+        "1.0.0":{"deprecated":"use 2.x","engines":{"node":">=14"}},
+        "1.1.0":{"deprecated":"use 2.x","engines":{"node":">=14"}},
+        "2.0.0":{"deprecated":"  ","engines":{"node":"\n"}},
+        "2.1.0":{"deprecated":false,"engines":["node"]},
+        "2.2.0":null,
+        "2.3.0":{"deprecated":"use \"y\" 😀","engines":{"node":">=18"}},
+        "2.4.0":{"deprecated":"use 2.x"},
+        "3.0.0-beta.1":{"deprecated":true,"engines":{"node":">=20"}},
+        "not-a-version":{"deprecated":"x","engines":{"node":"x"}}
+      }}"#,
     );
-    assert_eq!(p.deprecated.as_deref(), Some("This version is deprecated."));
-    assert_eq!(p.engines_node.as_deref(), Some(">=18"));
-
-    let blank = parse(r#"{"versions":{"1.0.0":{"deprecated":"  ﻿","engines":{"node":"\n"}}}}"#);
-    assert_eq!((blank.deprecated, blank.engines_node), (None, None));
-
-    let wrong_types = parse(r#"{"versions":{"1.0.0":{"deprecated":false,"engines":["node"]}}}"#);
     assert_eq!(
-      (wrong_types.deprecated, wrong_types.engines_node),
-      (None, None)
+      notes(&p.deprecations),
+      [
+        ("use 2.x", &[[0, 1], [5, 7]][..]),
+        ("use \"y\" \u{1F600}", &[[1, 2]]),
+        ("This version is deprecated.", &[[7, 8]]),
+      ]
+    );
+    assert_eq!(
+      notes(&p.engines),
+      [(">=18", &[[1, 2]][..]), (">=14", &[[5, 7]])]
     );
 
-    let escaped = parse(r#"{"versions":{"1.0.0":{"deprecated":"use \"y\" 😀"}}}"#);
-    assert_eq!(escaped.deprecated.as_deref(), Some("use \"y\" \u{1F600}"));
+    let none = parse(r#"{"versions":{"1.0.0":{}}}"#);
+    assert_eq!((none.deprecations, none.engines), (None, None));
+    let prerelease = parse(r#"{"versions":{"1.0.0-rc.1":{"engines":{"node":">=22"}}}}"#);
+    assert_eq!(notes(&prerelease.engines), [(">=22", &[[0, 1]][..])]);
+  }
+
+  #[test]
+  fn leaves_out_stable_versions_that_semver_cannot_read() {
+    let p = parse(
+      r#"{"versions":{
+        "010.0.0":{},"2.00.0":{},"1.0.9007199254740992":{},"1.0.9007199254740991":{},"0.0.0":{}
+      }}"#,
+    );
+    assert_eq!(p.all_versions, ["1.0.9007199254740991", "0.0.0"]);
+    assert_eq!(p.latest_version, "1.0.9007199254740991");
+    assert_eq!(
+      parse(r#"{"versions":{"01.0.0":{}}}"#).latest_version,
+      "unknown"
+    );
+  }
+
+  #[test]
+  fn a_manifest_can_be_anything() {
+    let p = parse(
+      r#"{"versions":{
+        "1.0.0":null,"1.0.1":true,"1.0.2":1,"1.0.3":-1,"1.0.4":1.5,"1.0.5":"x","1.0.6":[{"deprecated":"x"}],
+        "1.0.7":{"dist":{"deprecated":"x","engines":{"node":"x"}},"deprecated":"y"}
+      }}"#,
+    );
+    assert_eq!(p.all_versions.len(), 8);
+    assert_eq!(notes(&p.deprecations), [("y", &[[0, 1]][..])]);
+    assert_eq!(p.engines, None);
+  }
+
+  #[test]
+  fn has_the_latest_tag_when_it_names_a_published_version() {
+    let tagged = |tags: &str| {
+      parse(&format!(
+        r#"{{"dist-tags":{tags},"versions":{{"1.0.0":{{}},"2.0.0-rc.1":{{}},"newest":{{}}}}}}"#
+      ))
+      .latest_tag
+    };
+    assert_eq!(tagged(r#"{"latest":"1.0.0"}"#).as_deref(), Some("1.0.0"));
+    assert_eq!(
+      tagged(r#"{"next":"1.0.0","latest":"9.9.9","latest":"2.0.0-rc.1"}"#).as_deref(),
+      Some("2.0.0-rc.1")
+    );
+    for tags in [
+      r#"{"latest":"9.9.9"}"#,
+      r#"{"latest":"newest"}"#,
+      r#"{"latest":""}"#,
+      r#"{"latest":1}"#,
+      r#"{"latest":null}"#,
+      r#"{"next":"1.0.0"}"#,
+      "{}",
+      "null",
+      r#""latest""#,
+      r#"["1.0.0"]"#,
+    ] {
+      assert_eq!(tagged(tags), None, "{tags}");
+    }
+    assert_eq!(parse(r#"{"versions":{"1.0.0":{}}}"#).latest_tag, None);
   }
 
   #[test]
@@ -315,7 +469,7 @@ mod tests {
     let p =
       parse(r#"{"versions":{"1.0.0":{"deprecated":"a"},"0.9.0":{},"1.0.0":{"deprecated":"b"}}}"#);
     assert_eq!(p.all_versions, ["1.0.0", "0.9.0"]);
-    assert_eq!(p.deprecated.as_deref(), Some("b"));
+    assert_eq!(notes(&p.deprecations), [("b", &[[0, 1]][..])]);
   }
 
   #[test]

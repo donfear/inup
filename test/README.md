@@ -28,21 +28,30 @@ test/
 │   ├── package-managers.test.ts
 │   ├── services.test.ts
 │   ├── apply-config-invariant.test.ts
+│   ├── held-vulnerability.test.ts     # what a cooldown leaves open, options to exit code
+│   ├── vulnerable-versions.test.ts    # the built CLI against a local registry
+│   ├── held-back-fixes.test.ts        # the built CLI: every report about a fix that the cooldown holds back
+│   ├── vulnerable-in-cooldown.test.ts # the same CLI: each vulnerable package in one place, with its reason
 │   ├── private-registry-names.test.ts     # which registry may learn which package name
 │   └── private-registry-names-cli.test.ts # the same table with the built CLI
 ├── e2e/                     # Real npm, pnpm, Yarn and Bun, on a build (`pnpm build` first); run in CI
 │   ├── package-managers.mjs # upgrades and installs from the public registry
+│   ├── registries.mjs       # they ask the registries that the rows below expect
 │   ├── release-age.mjs      # a cooldown means the same to inup and to them
 │   └── run-scripts.mjs      # started from their scripts, inup asks the right registry
 ├── fixtures/                # Test fixtures and factories
 │   ├── test-package/        # Sample package for integration detection tests
-│   ├── private-registry-rows.ts       # the table: npm configs, and who is asked with them
+│   ├── private-registry-rows.ts       # the table: configs, and who is asked with them
 │   ├── package-info-factory.ts        # makePackageInfo(overrides)
 │   ├── selection-state-factory.ts     # makeSelectionState(overrides)
 │   ├── performance-snapshot-factory.ts # makeSnapshot(overrides)
 │   └── release-age-configs.mjs        # ways to write a cooldown, for integration and e2e tests
+├── lab/                     # The built CLI in a real terminal: see lab/README.md
 └── helpers/                 # Shared test infrastructure
     ├── setup.ts             # hoisted() wrapper around vi.hoisted
+    ├── cli-project.ts       # createCliProject() — built CLI, registry and npm for one test file
+    ├── known-advisories.ts  # knownFor() — what an audit found out, for unit tests
+    ├── advisory-endpoint.ts # answers about advisories the way npm's bulk endpoint does
     ├── screen.ts            # screenOf(output) — what a terminal shows after it
     ├── registry-recorder.ts # recordRegistries() — one local server that gets every request
     ├── redirect-requests.cjs # the same for a CLI in a process of its own
@@ -80,9 +89,31 @@ function/branch coverage drops below the configured floor.
   only run during real process teardown) is marked with `/* v8 ignore start */`
   … `/* v8 ignore stop */` and a comment explaining why. Use this sparingly.
 
+## Testing what a run prints and writes
+
+A bug that people saw in a report, an exit code or a written file gets a test that
+runs the built CLI, because parts that are right one by one can still add up to a
+wrong report. **`createCliProject(packages, advisories)`**
+([helpers/cli-project.ts](helpers/cli-project.ts)) builds the CLI once per test file
+and starts an npm registry on this machine. `reset(files)` sets up a project,
+`inup(args)` runs in it and returns stdout, stderr, the exit code and every advisory
+request, and `read(path)` shows what is on the disk afterwards. Its `npm` installs
+the lowest version each range allows, or refuses to; an `npm-locked.json` with
+`{"name": "1.2.0"}` stands for a lockfile that keeps a version. No request leaves the
+machine.
+
+The advisory endpoint answers like npm's: only about the versions it was asked
+about, and with only the ranges they are in. A stub that always returns every
+advisory hides a missing question.
+
+These runs are processes of their own, so they add nothing to the coverage. The
+branches still need unit tests.
+
 ## Testing the interactive TUI
 
-The TUI is tested end-to-end in-process — no real TTY needed:
+Two ways, and a change to the picker usually needs both. [The lab](lab/README.md) (`pnpm lab`) runs
+the built CLI in a real terminal and checks what is on the screen. Unit tests pin down one cause at a
+time, in-process and without a TTY:
 
 - **`installFakeStdin()`** ([helpers/fake-stdin.ts](helpers/fake-stdin.ts))
   swaps `process.stdin` for a `PassThrough` with `isTTY = true` and a
