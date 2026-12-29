@@ -657,6 +657,24 @@ describe('newer versions that inup does not offer', () => {
     expect(bare(warning)).toContain(`${words('2.0.0')}.`)
   })
 
+  it('keep two declarations apart when another version would fix each of them', () => {
+    const held = {
+      ...{ version: '1.1.0', publishedAt: '2026-01-01T00:00:00.000Z', ageMinutes: 5 },
+      ...{ eligibleInMinutes: 5, count: 1, takeEarly: 'x' },
+    }
+    const declared = ['2.0.0', '3.0.0'].map((version, at) => ({
+      ...stuck({ current: `^1.0.${at}` }),
+      ...held,
+      vulnerability: found({
+        heldFix: { ...held, clears: 0, adds: 1 },
+        notOfferedFix: fixNotOffered(version),
+      }),
+    }))
+    const body = bare(render(reportOf([], { heldByCooldown: declared })))
+    expect(body).toContain(`${words('2.0.0')}.`)
+    expect(body).toContain(`${words('3.0.0')}.`)
+  })
+
   it.each([
     ['^1.0.0', '1.5.1', true],
     ['~1.5.0', '1.5.1', true],
