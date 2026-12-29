@@ -704,7 +704,11 @@ export class PackageDetector {
         // in-range updates still surface normally, and so does a non-breaking
         // latest the range doesn't reach (a new minor past ~x.y.z).
         let majorIgnored = false
-        if (hasMajorUpdate && this.isIgnoredMajor(dep.name, installed, latestClean)) {
+        if (
+          hasMajorUpdate &&
+          this.ignoresMajor(dep.name) &&
+          isBreakingUpdate(installed, latestClean)
+        ) {
           majorIgnored = true
           hasMajorUpdate = false
         }
@@ -718,6 +722,9 @@ export class PackageDetector {
           )
         }
 
+        // Every part of a report asks for this list, for every declaration: built when the first
+        // one does, and the same for all of them.
+        let newer: NotOffered[] | undefined
         const info: PackageInfo = {
           name: dep.name,
           currentVersion: dep.version,
@@ -735,7 +742,10 @@ export class PackageDetector {
           deprecated: noteOn(packageData, 'deprecations', effectiveLatest),
           enginesNode: noteOn(packageData, 'engines', effectiveLatest),
           notOffered,
-          newerVersions: () => this.withPolicies(dep.name, installed, offers),
+          newerVersions: () => {
+            newer ??= this.withPolicies(dep.name, installed, offers)
+            return newer
+          },
           heldByCooldown: held,
           heldUpgrades,
           heldMajors,
@@ -755,9 +765,12 @@ export class PackageDetector {
     return this.ignoreMajorPackages.length > 0 && isPackageIgnored(name, this.ignoreMajorPackages)
   }
 
-  /** Whether `ignoreMajor` rules the version out, be it on offer or held by the cooldown. */
-  private isIgnoredMajor(name: string, installed: semver.SemVer, version: string): boolean {
-    return isBreakingUpdate(installed, version) && this.ignoresMajor(name)
+  /**
+   * Which versions `ignoreMajor` rules out, be they on offer or held by the cooldown. Asked about
+   * the name once, not for each of a thousand versions.
+   */
+  private ignoredMajors(name: string, installed: semver.SemVer): (version: string) => boolean {
+    return this.ignoresMajor(name) ? (version) => isBreakingUpdate(installed, version) : () => false
   }
 
   /** The newer versions, with a mark on those that the cooldown or `ignoreMajor` would hold back. */
@@ -776,10 +789,11 @@ export class PackageDetector {
             data.publishTimes,
             { minimumReleaseAgeMinutes: this.minimumReleaseAge, exemptRanges: exemption }
           )
+    const isIgnored = this.ignoredMajors(name, installed)
     return versions.map((one) => ({
       ...one,
       ...(held.has(one.version) ? { inCooldown: true } : {}),
-      ...(this.isIgnoredMajor(name, installed, one.version) ? { majorIgnored: true } : {}),
+      ...(isIgnored(one.version) ? { majorIgnored: true } : {}),
     }))
   }
 
@@ -806,7 +820,7 @@ export class PackageDetector {
       installed,
       specifier: dep.version,
       exemptRanges: exemption,
-      neverOffered: (version) => this.isIgnoredMajor(dep.name, installed, version),
+      neverOffered: this.ignoredMajors(dep.name, installed),
     })
     if (withheldTotal === 0) return { data: decision.data }
 

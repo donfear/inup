@@ -11,6 +11,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - A first run with a release-age cooldown of up to 7 days, such as pnpm 11's default of one day, downloads and parses less: from the public npm registry inup now loads the full metadata only of packages that changed within the cooldown or belong to a family such as `@aws-sdk/*`, and not of every package. What it holds back and reports is the same. With a longer cooldown, and with a private registry or a mirror, nothing changes. ([guide](docs/guide/configuration.md#minimumreleaseage))
 
+### Fixed
+
+- Runs take less processor time again. 1.9.2 spent much more of it than 1.9.1 on every report, most in workspaces with many packages and on dependencies with many releases: it worked out the same things again for each declaration. The reports and what inup writes are the same.
+
 ## [1.9.2] - 2026-12-29
 
 ### Security

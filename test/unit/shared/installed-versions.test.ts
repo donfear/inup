@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InstallPlaces } from '../../../src/shared/install-places'
 import { InstalledVersions } from '../../../src/shared/installed-versions'
 import { PackageManagerDetector } from '../../../src/shared/package-manager'
@@ -36,6 +36,19 @@ describe('InstalledVersions', () => {
     expect(find('zod', 'package.json')).toBe('3.0.0')
     expect(find('zod', 'packages/b/package.json')).toBe('3.0.0')
     expect(find('@s/x')).toBe('1.0.0')
+  })
+
+  it('finds the way up from a manifest once, however many packages are asked about', () => {
+    install('node_modules/zod', { version: '3.0.0' })
+    const places = new InstallPlaces(PackageManagerDetector.getInfo('npm'), { cwd: root })
+    const reached = vi.spyOn(places, 'reachOf')
+    const installed = new InstalledVersions(places)
+    const manifest = join(root, 'packages/a/package.json')
+
+    for (const name of ['zod', 'absent', 'other']) installed.find(name, '*', [manifest])
+
+    expect(installed.find('zod', '*', [manifest])).toBe('3.0.0')
+    expect(reached).toHaveBeenCalledTimes(1)
   })
 
   it('is undefined for what is not installed, or has no version to speak of', () => {
