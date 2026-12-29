@@ -57,6 +57,17 @@ export interface Row {
   warns?: string[]
   /** Members of the workspace that are linked: nobody is asked, and there is nothing to report. */
   linked?: string[]
+  /**
+   * pnpm asks the registry for a member and links it all the same, so what it asked says nothing:
+   * test/e2e/registries.mjs looks at what `pnpm install` put in place of the dependency instead,
+   * `link` or the registry's version. With two entries, a newer version is published after the first
+   * install and another range of the same package is raised. With one, the newer version is out
+   * from the start.
+   *
+   * inup leaves a linked member alone in every one of these, also where pnpm does not keep it:
+   * it must not write a range that the member no longer fits.
+   */
+  installs?: string[]
 }
 
 const NO_DEFAULT = 'so packages without a registry of their own scope are not looked up'
@@ -159,8 +170,14 @@ const wrongKind = (
 
 const SECRET = '@acme/secret'
 const PNPM_8 = 'pnpm@8.15.9'
+const PNPM_9 = 'pnpm@9.15.9'
+const PNPM_11 = 'pnpm@11.29.1'
+/** What pnpm installs, and then installs again once a newer version is out. */
+const STAYS = ['link', 'link']
+const LEAVES = ['link', '1.9.0']
 const PNPM_10_LATEST = 'pnpm@10.34.10'
 const LINK_ON = 'packages:\n  - packages/*\nlinkWorkspacePackages: true\n'
+const YARN_COMPANY = { npmRegistryServer: COMPANY }
 
 /**
  * A member of a workspace that declares `tools` and, by version, `@acme/secret`, which another
@@ -176,15 +193,19 @@ const onMember = (
   const isPnpm = packageManager.startsWith('pnpm')
   const version = packageManager.includes('@') && { packageManager }
   const root = isPnpm ? { private: true, ...version } : { ...NPM_WORKSPACE, ...version }
+  // Yarn 2 and newer read no `.npmrc`.
+  const yarnrc = packageManager === YARN_4 && { 'work/.yarnrc.yml': yml(YARN_COMPANY) }
   return {
     name,
     dir: 'work/packages/app',
     files: {
       'work/package.json': root,
       ...(isPnpm && { 'work/pnpm-workspace.yaml': PNPM_WORKSPACE }),
-      'work/packages/app/package.json': APP,
+      // Yarn 1 passes over a workspace that has no version.
+      'work/packages/app/package.json': { ...APP, version: '1.0.0' },
       'work/packages/secret/package.json': { name: SECRET, version: '1.0.0', ...secret },
       'home/.npmrc': `registry=${COMPANY}`,
+      ...yarnrc,
       ...files,
     },
     ...(!packageManager.includes('@') && { packageManager }),
@@ -193,7 +214,19 @@ const onMember = (
   }
 }
 const linkedMember = (name: string, manager: string, secret: object, rest: Partial<Row> = {}) =>
-  onMember(name, manager, secret, { [COMPANY]: ['tools'] }, { linked: [SECRET], ...rest })
+  onMember(
+    name,
+    manager,
+    secret,
+    { [COMPANY]: ['tools'] },
+    {
+      linked: [SECRET],
+      ...(manager.startsWith('pnpm') && {
+        installs: manager === PNPM_11 || manager === PNPM_12 ? STAYS : LEAVES,
+      }),
+      ...rest,
+    }
+  )
 const lookedUp = (name: string, manager: string, secret: object, rest: Partial<Row> = {}) =>
   onMember(name, manager, secret, { [COMPANY]: BOTH }, rest)
 const keptBack = (name: string, manager: string, secret: object, rest: Partial<Row> = {}) =>
@@ -210,6 +243,40 @@ export const ROWS: Record<string, Row[]> = {
     linkedMember('Yarn 4 links it', YARN_4, {}),
     linkedMember('Bun links it', BUN, {}),
     linkedMember('pnpm 8 links it by default', PNPM_8, {}),
+    linkedMember(
+      'pnpm 8 keeps it with prefer-workspace-packages',
+      PNPM_8,
+      {},
+      {
+        installs: STAYS,
+        files: { 'work/.npmrc': 'prefer-workspace-packages=true' },
+      }
+    ),
+    linkedMember(
+      'pnpm 9 with link-workspace-packages in .npmrc links it',
+      PNPM_9,
+      {},
+      {
+        files: { 'work/.npmrc': 'link-workspace-packages=true' },
+      }
+    ),
+    linkedMember(
+      'pnpm 10 keeps it with preferWorkspacePackages',
+      PNPM_10_LATEST,
+      {},
+      {
+        installs: STAYS,
+        files: { 'work/pnpm-workspace.yaml': `${LINK_ON}preferWorkspacePackages: true\n` },
+      }
+    ),
+    linkedMember(
+      'pnpm 11 with linkWorkspacePackages links it',
+      PNPM_11,
+      {},
+      {
+        files: { 'work/pnpm-workspace.yaml': LINK_ON },
+      }
+    ),
     linkedMember('pnpm 12 with linkWorkspacePackages links it', PNPM_12, PRIVATE, {
       files: { 'work/pnpm-workspace.yaml': LINK_ON },
     }),
@@ -252,12 +319,23 @@ export const ROWS: Record<string, Row[]> = {
 
     lookedUp('npm takes a version that the member does not have', 'npm@11.6.2', TWO),
     lookedUp('pnpm 12 links nothing by default', PNPM_12, {}),
+    linkedMember(
+      'a fresh pnpm 12 install takes a newer version, inup stays',
+      PNPM_12,
+      {},
+      {
+        installs: ['1.9.0'],
+        files: { 'work/pnpm-workspace.yaml': LINK_ON },
+      }
+    ),
     lookedUp(
       'Yarn 4 without enableTransparentWorkspaces',
       YARN_4,
       {},
       {
-        files: { 'work/.yarnrc.yml': yml({ enableTransparentWorkspaces: false }) },
+        files: {
+          'work/.yarnrc.yml': yml({ ...YARN_COMPANY, enableTransparentWorkspaces: false }),
+        },
       }
     ),
     lookedUp(
