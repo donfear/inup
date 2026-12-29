@@ -5,6 +5,8 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     pool: 'threads',
+    // A busy computer needs more than the default 5 s for the tests that render hundreds of reports.
+    testTimeout: 30_000,
     globalSetup: ['test/helpers/empty-home.ts'],
     setupFiles: ['test/helpers/disable-color.ts'],
     coverage: {

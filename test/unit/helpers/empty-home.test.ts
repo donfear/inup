@@ -8,4 +8,10 @@ describe('the home folder in the tests', () => {
     expect(process.env.HOME).toBe(homedir())
     expect(process.env.XDG_CONFIG_HOME).toBeUndefined()
   })
+
+  it('is all that sets a package manager up', () => {
+    // `npx vitest` sets npm_config_userconfig, for one.
+    const settings = /^(?:(?:npm|pnpm|bun)_config|yarn)_/i
+    expect(Object.keys(process.env).filter((name) => settings.test(name))).toEqual([])
+  })
 })
