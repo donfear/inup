@@ -93,7 +93,8 @@ export interface HeadlessNotInstalled {
   packageJsonPath: string // pnpm-workspace.yaml for catalog entries
   /**
    * 'neverInstalled': no workspace lists the project, and it has neither a lockfile nor a
-   * node_modules folder, like a template. 'refusedByYarn': Yarn 2 and newer install a project below
+   * node_modules folder, like a template. 'membershipUnknown': the same, but the lockfile of the
+   * workspace doesn't name its projects, so it may be one of them. 'refusedByYarn': Yarn 2 and newer install a project below
    * another one only when a workspace lists it or it has a yarn.lock.
    */
   reason: NotInstalledReason

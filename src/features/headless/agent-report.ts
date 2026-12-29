@@ -392,11 +392,17 @@ function noInstallLines({ notInstalled = [] }: HeadlessReport): string[] {
   const filesWith = (reason: HeadlessNotInstalled['reason']) =>
     notInstalled.filter((file) => file.reason === reason).map((file) => file.packageJsonPath)
   const never = filesWith('neverInstalled')
+  const untold = filesWith('membershipUnknown')
   const refused = filesWith('refusedByYarn')
   return [
     ...(never.length > 0
       ? [
-          `- Never installed before, as is usual for templates and fixtures: ${listSome(never)}. To have one installed, start inup in its folder.`,
+          `- Never installed before, as is usual for templates and fixtures: ${listSome(never)}. To have one installed, start inup in its folder. Yarn 2 and newer need an empty yarn.lock there first.`,
+        ]
+      : []),
+    ...(untold.length > 0
+      ? [
+          `- The workspace doesn't seem to list these, and its lockfile doesn't name its projects, as with Yarn 1 or Bun's bun.lockb: ${listSome(untold)}. Nothing was installed for them. If one is part of the workspace, run the install at the workspace's root.`,
         ]
       : []),
     ...(refused.length > 0

@@ -144,6 +144,7 @@ const full = (): HeadlessReport =>
     notInstalled: [
       { packageJsonPath: '/repo/templates/a/package.json', reason: 'neverInstalled' },
       { packageJsonPath: '/repo/tools/x/package.json', reason: 'refusedByYarn' },
+      { packageJsonPath: '/repo/templates/b/package.json', reason: 'membershipUnknown' },
     ],
     cooldown: { minimumReleaseAge: 1440, source: 'bunfig.toml', publishTimesAvailable: true },
     changelogs: [

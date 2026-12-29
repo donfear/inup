@@ -357,6 +357,58 @@ describe('inup --apply installs', { timeout: 60_000 }, () => {
   })
 })
 
+describe('a project that only the lockfile of the workspace knows', { timeout: 60_000 }, () => {
+  const bunLock = `{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "root",
+    },
+    "packages/a/test/fix": {
+      "name": "fix",
+      "dependencies": {
+        "left": "^1.0.0",
+      },
+    },
+  },
+}
+`
+  const npmLock = JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'local/l': {} } })
+
+  it.each([
+    {
+      name: 'a folder that Bun 1.3 keeps as a member although a ! pattern excludes it',
+      files: {
+        'package.json': JSON.stringify({ workspaces: ['packages/**', '!**/test/**'] }),
+        'bun.lock': bunLock,
+      },
+      project: 'packages/a/test/fix',
+      install: 'bun install in .',
+    },
+    {
+      name: 'a folder that is a dependency of the workspace',
+      files: {
+        'package.json': JSON.stringify({
+          workspaces: ['packages/*'],
+          dependencies: { l: 'file:./local/l' },
+        }),
+        'package-lock.json': npmLock,
+      },
+      project: 'local/l',
+      install: 'npm install in .',
+    },
+  ])('is installed at the root: $name', async ({ files, project, install }) => {
+    writeAll({ ...files, [`${project}/package.json`]: manifest() })
+    const before = Object.keys(contents()).sort()
+    const { code, installs, stdout } = await inup(['--apply'])
+    expect(installs).toEqual([install])
+    expect(stdout).not.toContain('Not installed')
+    expect(Object.keys(contents()).sort()).toEqual(before)
+    expect(read(`${project}/package.json`)).toBe(manifest({}, '^1.1.0'))
+    expect(code).toBe(0)
+  })
+})
+
 describe('projects in a workspace that were never installed', { timeout: 60_000 }, () => {
   const YAML = { 'pnpm-workspace.yaml': 'packages: [packages/*]\n' }
   const KINDS = [
@@ -374,6 +426,8 @@ describe('projects in a workspace that were never installed', { timeout: 60_000 
       lockfile: 'yarn.lock',
       content: '# yarn lockfile v1\n',
       install: 'yarn install --no-immutable',
+      // Its lockfile doesn't say which projects the workspace has.
+      reason: 'membershipUnknown',
     },
     {
       name: 'Yarn 4',
@@ -385,10 +439,15 @@ describe('projects in a workspace that were never installed', { timeout: 60_000 
   ]
   const names = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `packages/create-app/template-${name}`)
   const templates = Object.fromEntries(names.map((dir) => [`${dir}/package.json`, manifest()]))
-  const LINE = `Not installed: 6 projects that were never installed before (${names.slice(0, 5).join(', ')} and 1 more)`
+  const listed = `(${names.slice(0, 5).join(', ')} and 1 more)`
+  const LINES = {
+    neverInstalled: `Not installed: 6 projects that were never installed before ${listed}`,
+    membershipUnknown: `Not installed: 6 projects that the workspace doesn't seem to list ${listed}. Its lockfile doesn't name its projects: if one of these is part of it, run the install at the workspace's root.`,
+  }
+  const LINE = LINES.neverInstalled
 
   it.each(KINDS)('get their versions but no files, with $name', async (kind) => {
-    const { lockfile, content, install, inside = '', files = {} } = kind
+    const { lockfile, content, install, inside = '', files = {}, reason = 'neverInstalled' } = kind
     writeAll({
       ...files,
       ...templates,
@@ -410,13 +469,13 @@ describe('projects in a workspace that were never installed', { timeout: 60_000 
     expect(code).toBe(0)
     // On stderr once.
     expect(stderr.split('\n').filter((line) => /install(ed)?:|No install/i.test(line))).toEqual([
-      expect.stringContaining(LINE),
+      expect.stringContaining(LINES[reason as keyof typeof LINES]),
     ])
     expect(stderr).not.toMatch(/fail/i)
     const { outdated, notInstalled } = JSON.parse(stdout)
     expect(outdated).toHaveLength(9)
     const reported = names.map((dir) => {
-      return { packageJsonPath: join(repo, dir, 'package.json'), reason: 'neverInstalled' }
+      return { packageJsonPath: join(repo, dir, 'package.json'), reason }
     })
     expect(notInstalled).toEqual(reported)
   })
@@ -505,7 +564,9 @@ describe('--agent', { timeout: 60_000 }, () => {
   const TESTS =
     'Add `--verify "npm test"`, or whatever runs the tests here, to put back the ones they fail with.'
   const NEVER = (...files: string[]) =>
-    `- Never installed before, as is usual for templates and fixtures: ${files.join(', ')}. To have one installed, start inup in its folder.`
+    `- Never installed before, as is usual for templates and fixtures: ${files.join(', ')}. To have one installed, start inup in its folder. Yarn 2 and newer need an empty yarn.lock there first.`
+  const UNNAMED =
+    "- The workspace doesn't seem to list these, and its lockfile doesn't name its projects, as with Yarn 1 or Bun's bun.lockb: templates/a/package.json. Nothing was installed for them. If one is part of the workspace, run the install at the workspace's root."
   const REFUSED =
     '- Yarn refuses to install these, because no workspace lists them and they have no yarn.lock: tools/x/package.json. An empty yarn.lock next to it makes one a project of its own. Whether it should be one is for the user to decide.'
   const left = (version: string) => JSON.stringify({ name: 'left', version })
@@ -566,6 +627,24 @@ describe('--agent', { timeout: 60_000 }, () => {
         upgraded: `Upgraded 1 package in 1 file. Nothing was installed: see "${NO_INSTALL}".`,
         step: '- Commit the changed manifests. No lockfile changed, because nothing was installed.',
         noInstall: [NEVER('templates/a/package.json')],
+      },
+      installs: [],
+    },
+    {
+      name: 'one that the lockfile cannot tell of',
+      files: {
+        'package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+        'yarn.lock': '# yarn lockfile v1\n',
+        'templates/a/package.json': manifest(),
+      },
+      look: {
+        step: `- \`inup --apply --agent\` writes the compatible updates. It installs nothing: see "${NO_INSTALL}".`,
+        noInstall: [UNNAMED],
+      },
+      apply: {
+        upgraded: `Upgraded 1 package in 1 file. Nothing was installed: see "${NO_INSTALL}".`,
+        step: '- Commit the changed manifests. No lockfile changed, because nothing was installed.',
+        noInstall: [UNNAMED],
       },
       installs: [],
     },

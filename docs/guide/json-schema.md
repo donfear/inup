@@ -233,7 +233,7 @@ A file that `--apply` wrote versions in without running an install for it. The a
 | Field | Type | Notes |
 | --- | --- | --- |
 | `packageJsonPath` | `string` | Absolute path of the file; `pnpm-workspace.yaml` for catalog entries. |
-| `reason` | `string` | `neverInstalled`: the project lies inside a workspace that doesn't list it, and has neither a lockfile nor a `node_modules` folder, like a template. `refusedByYarn`: Yarn 2 and newer install a project below another one only when a workspace lists it or it has a `yarn.lock`. |
+| `reason` | `string` | `neverInstalled`: the project lies inside a workspace that doesn't list it, and has neither a lockfile nor a `node_modules` folder, like a template. `membershipUnknown`: the same, but the workspace has a lockfile that doesn't name its projects (`yarn.lock` of Yarn 1, `bun.lockb`), so it may be one of them after all. `refusedByYarn`: Yarn 2 and newer install a project below another one only when a workspace lists it or it has a `yarn.lock`. |
 
 ## `ReleaseHistory`
 

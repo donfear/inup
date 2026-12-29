@@ -3,9 +3,10 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { readOptionalFile } from './fs/io'
 import { findLinks, isPassedOver, type Link, pathsThrough } from './fs/links'
 import { isWithin, realFolder } from './fs/paths'
+import { type LockedFolders, readLockedFolders } from './lockfile-folders'
 import { type FolderHints, hasLockFile, PackageManagerDetector } from './package-manager'
 import { declaredVersion, yarnVersion } from './package-manager-version'
-import type { PackageManager, PackageManagerInfo } from './types'
+import type { PackageJson, PackageManager, PackageManagerInfo } from './types'
 import {
   canHoldMembers,
   type FoundWorkspace,
@@ -13,6 +14,7 @@ import {
   findPnpmWorkspace,
   findWorkspaces,
   findWorkspacesAround,
+  type ProjectPath,
 } from './workspace'
 
 /** Where a project is installed, and with what. */
@@ -28,7 +30,11 @@ export interface InstallPlace {
   skipped?: NotInstalledReason
 }
 
-export type NotInstalledReason = 'neverInstalled' | 'refusedByYarn'
+export type NotInstalledReason = 'neverInstalled' | 'membershipUnknown' | 'refusedByYarn'
+
+/** A place that was never installed, as far as anybody can tell. Nothing runs there. */
+const isAbsent = ({ skipped }: InstallPlace) =>
+  skipped === 'neverInstalled' || skipped === 'membershipUnknown'
 
 /** A workspace that has a project in it, and the path by which it has it. */
 interface WorkspaceOf extends FoundWorkspace {
@@ -45,7 +51,8 @@ export interface InstallPlacesOptions {
 /**
  * Decides for each project of a run where it is installed and with which package manager, as the
  * package managers themselves do: a member of a workspace at the workspace's root, any other
- * project in its own folder, whatever lockfile lies above it. Templates and fixtures in a workspace,
+ * project in its own folder. A member is what the workspace lists, or what its lockfile names: the
+ * latter is what the package manager really made of the list. Templates and fixtures in a workspace,
  * which nobody ever installed, stay that way: an upgrade doesn't add files to a repository.
  *
  * The answers stay the same for the whole run, even when a lockfile appears during it.
@@ -58,6 +65,8 @@ export class InstallPlaces {
   private readonly hints: FolderHints = new Map()
   private readonly realPaths = new Map<string, string>()
   private readonly files = new Map<string, { value?: unknown; error?: unknown }>()
+  private readonly lockfiles = new Map<string, LockedFolders | null>()
+  private readonly lockedRealFolders = new Map<string, Map<string, string>>()
   private links?: Link[]
 
   private readonly startedIn: string
@@ -82,7 +91,7 @@ export class InstallPlaces {
     let places = this.byProject.get(dir)
     if (!places) {
       const all = new Set(this.foldersOf(dir).flatMap((folder) => this.placesOf(folder)))
-      const installed = [...all].filter(({ skipped }) => skipped !== 'neverInstalled')
+      const installed = [...all].filter((place) => !isAbsent(place))
       places = installed.length > 0 ? installed : [...all]
       this.byProject.set(dir, places)
     }
@@ -149,7 +158,7 @@ export class InstallPlaces {
     const command = packageManager.writeInstallCommand ?? packageManager.installCommand
     const place: InstallPlace = { dir: root, cwd: root, packageManager, command }
     if (this.wasNeverInstalled(root)) {
-      place.skipped = 'neverInstalled'
+      place.skipped = this.isUntold(root) ? 'membershipUnknown' : 'neverInstalled'
       return place
     }
 
@@ -222,9 +231,82 @@ export class InstallPlaces {
           return { root: this.outermost(root), excludes, member: member.path }
         })
       })
+      // The globs can be read in another way than the package manager reads them.
+      if (found.every(({ root }) => this.real(root) === real)) {
+        found.push(...this.lockedIn(folder, paths))
+      }
       this.rootsByFolder.set(folder, found)
     }
     return found
+  }
+
+  /**
+   * The workspaces whose lockfile has the project in `folder`, though their globs don't seem to. Like
+   * a project that Yarn 1 excludes, it is installed in its own folder too when it has a lockfile.
+   */
+  private lockedIn(folder: string, paths: ProjectPath[]): WorkspaceOf[] {
+    const real = this.real(folder)
+    const around = paths.flatMap(({ path }) => findWorkspacesAround(path, this.read))
+    const roots = new Set(around.map(({ root }) => root))
+    return [...roots].flatMap((root) => {
+      const member = this.real(root) === real ? undefined : this.lockedPath(root, folder, paths)
+      return member ? [{ root: this.outermost(root), excludes: true, member }] : []
+    })
+  }
+
+  /** The path by which the lockfile in `root`, or what it installed, has the project in `folder`. */
+  private lockedPath(root: string, folder: string, paths: ProjectPath[]): string | undefined {
+    const real = this.real(folder)
+    const locked = this.lockfileOf(root)
+    if (locked) {
+      const names = new Set(locked.folders)
+      const named = paths.find(({ path }) => names.has(relative(root, path).split(sep).join('/')))
+      // Else under another name: behind another link, or in another case.
+      const found = named?.path ?? this.realFoldersOf(root, locked).get(real)
+      if (found || locked.namesMembers) return found
+    }
+    // Where no lockfile says it, the package manager still links its members at the root.
+    const name = this.nameOf(folder)
+    if (!name) return undefined
+    const link = join(root, 'node_modules', name)
+    return this.real(link) === real ? link : undefined
+  }
+
+  private lockfileOf(root: string): LockedFolders | null {
+    let locked = this.lockfiles.get(root)
+    if (locked === undefined) {
+      locked = readLockedFolders(root, this.packageManagerOf(root).name)
+      this.lockfiles.set(root, locked)
+    }
+    return locked
+  }
+
+  private realFoldersOf(root: string, { folders }: LockedFolders): Map<string, string> {
+    let known = this.lockedRealFolders.get(root)
+    if (!known) {
+      // Not `this.real`, which takes a name below the start for the one on the disk.
+      known = new Map(folders.map((name) => [realFolder(join(root, name)), join(root, name)]))
+      this.lockedRealFolders.set(root, known)
+    }
+    return known
+  }
+
+  private nameOf(folder: string): string | undefined {
+    try {
+      const file = join(folder, 'package.json')
+      const name = this.read<PackageJson>(file, 'JSON', JSON.parse)?.name
+      return typeof name === 'string' ? name : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Whether a workspace around the project could have it, in a lockfile that doesn't say. */
+  private isUntold(root: string): boolean {
+    if (this.workspacesAbove(root).length > 0) return false
+    return findWorkspacesAround(this.real(root), this.read).some(
+      (around) => this.lockfileOf(around.root)?.namesMembers === false
+    )
   }
 
   /** Yarn 2 and newer know workspaces within workspaces: all share the outermost lockfile. */

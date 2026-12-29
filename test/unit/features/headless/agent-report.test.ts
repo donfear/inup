@@ -72,7 +72,7 @@ const TEMPLATE: HeadlessNotInstalled[] = [
   { packageJsonPath: '/repo/templates/a/package.json', reason: 'neverInstalled' },
 ]
 const TEMPLATE_LINES = [
-  '- Never installed before, as is usual for templates and fixtures: templates/a/package.json. To have one installed, start inup in its folder.',
+  '- Never installed before, as is usual for templates and fixtures: templates/a/package.json. To have one installed, start inup in its folder. Yarn 2 and newer need an empty yarn.lock there first.',
 ]
 
 /** Enough packages for the one-line form. */
@@ -815,6 +815,14 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       '- Yarn refuses to install these, because no workspace lists them and they have no yarn.lock: `tools/x y/package.json`. An empty yarn.lock next to it makes one a project of its own. Whether it should be one is for the user to decide.',
     ])
     expect(render([pkg('zod')], {}, { notInstalled: [] })).not.toContain(NO_INSTALL)
+  })
+
+  it('does not call a file never installed when its lockfile cannot tell', () => {
+    const untold = { ...TEMPLATE[0], reason: 'membershipUnknown' as const }
+    const report = render([inTemplate('zod')], {}, { notInstalled: [untold] })
+    expect(section(report, NO_INSTALL)).toEqual([
+      "- The workspace doesn't seem to list these, and its lockfile doesn't name its projects, as with Yarn 1 or Bun's bun.lockb: templates/a/package.json. Nothing was installed for them. If one is part of the workspace, run the install at the workspace's root.",
+    ])
   })
 
   describe('after --apply', () => {

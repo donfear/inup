@@ -19,11 +19,76 @@ const PNPM = 'pnpm install --no-frozen-lockfile'
 const YARN = 'yarn install --no-immutable'
 const BUN = 'bun install'
 const NEVER = 'neverInstalled'
+const UNKNOWN = 'membershipUnknown'
 
 const YARN_1 = '# yarn lockfile v1\n'
 const YARN_4 = '__metadata:\n  version: 9\n'
 const members = (...globs: string[]) => ({ workspaces: globs })
 const yaml = (...globs: string[]) => JSON.stringify({ packages: globs })
+
+// Lockfiles as the package managers write them, with the projects of a workspace in them.
+const npmLock = (...folders: string[]) => ({
+  lockfileVersion: 3,
+  packages: Object.fromEntries(
+    ['', 'node_modules/left', 'node_modules/@s/linked', ...folders].map((folder) => [folder, {}])
+  ),
+})
+const pnpmLock = (projects: string[], ...directories: string[]) =>
+  [
+    "lockfileVersion: '9.0'",
+    '',
+    'importers:',
+    '',
+    '  .: {}',
+    ...projects.flatMap((folder) => [
+      '',
+      `  ${folder.startsWith('@') ? `'${folder.replaceAll("'", "''")}'` : folder}:`,
+      '    dependencies:',
+      '      left:',
+      '        specifier: 1.0.0',
+      '        version: 1.0.0',
+    ]),
+    '',
+    'packages:',
+    '',
+    ...directories.flatMap((folder) => [
+      `  l@file:${folder}:`,
+      `    resolution: {directory: ${folder}, type: directory}`,
+      '',
+    ]),
+    '  left@1.0.0:',
+    '    resolution: {integrity: sha512-x}',
+    '',
+  ].join('\n')
+const yarnLock = (...resolutions: string[]) =>
+  YARN_4 +
+  resolutions
+    .map((resolution) => `\n"${resolution}":\n  version: 1.0.0\n  resolution: "${resolution}"\n`)
+    .join('')
+const bunLock = (folders: string[], ...directories: string[]) =>
+  [
+    '{',
+    '  "lockfileVersion": 1,',
+    '  "workspaces": {',
+    '    "": {',
+    '      "name": "root",',
+    '    },',
+    ...folders.flatMap((folder) => [
+      `    ${JSON.stringify(folder)}: {`,
+      '      "name": "a",',
+      '      "dependencies": {',
+      '        "left": "1.0.0",',
+      '      },',
+      '    },',
+    ]),
+    '  },',
+    '  "packages": {',
+    ...directories.map((folder) => `    "l": ["l@file:${folder}", { "dependencies": {} }],`),
+    '    "left": ["left@1.0.0", "", {}, "sha512-x"],',
+    '  }',
+    '}',
+    '',
+  ].join('\n')
 
 interface Row {
   name: string
@@ -40,6 +105,8 @@ interface Row {
   start?: string
   run?: PackageManager
   forAll?: true
+  /** Only a disk that takes `PACKAGES` for `packages` has the problem. */
+  ignoresCase?: true
 }
 
 /** What the package managers do was tried with npm 10 to 12, pnpm 9 to 12, Yarn 1 and 4, Bun 1.5. */
@@ -189,7 +256,7 @@ const ROWS: Row[] = [
       'yarn/libs/a': `${YARN} in yarn/libs/a`,
       // pnpm doesn't read `workspaces`.
       'pnpm/packages/a': `${PNPM} --ignore-workspace in pnpm/packages/a`,
-      'yarn/libs/new': NEVER,
+      'yarn/libs/new': UNKNOWN,
       'pnpm/packages/new': NEVER,
       'pnpm/libs/a': `${PNPM} in pnpm`,
     },
@@ -416,7 +483,7 @@ const ROWS: Row[] = [
       'npm/groups/a': NEVER,
       'npm/named/a': `${NPM} in npm`,
       'yarn1/one/single': `${YARN} in yarn1`,
-      'yarn1/groups/a': NEVER,
+      'yarn1/groups/a': UNKNOWN,
       'yarn1/named/a': `${YARN} in yarn1`,
       'yarn4/one/single': `${YARN} in yarn4`,
       'yarn4/groups/a': `${YARN} in yarn4`,
@@ -565,7 +632,7 @@ const ROWS: Row[] = [
       'npm/packages/create-app/template-a': NEVER,
       'npm/templates/locked': `${NPM} in npm/templates/locked`,
       'npm/templates/field': NEVER,
-      'yarn1/templates/a': NEVER,
+      'yarn1/templates/a': UNKNOWN,
       'yarn4/templates/a': NEVER,
       'yarn4/templates/field': NEVER,
       'bun/templates/a': NEVER,
@@ -603,11 +670,239 @@ const ROWS: Row[] = [
     installs: { 'templates/a/apps/web': `${NPM} in templates/a` },
     start: 'templates/a/apps/web',
   },
+  {
+    name: 'what the lockfile above names, though it lies behind two links',
+    files: {
+      ...Object.fromEntries(
+        ['npm', 'npm10', 'yarn1', 'yarn4'].map((root) => [
+          `${root}/package.json`,
+          members('packages/group/*'),
+        ])
+      ),
+      'npm/package-lock.json': npmLock('packages/group/a'),
+      // npm 10 writes down the real folder as well.
+      'npm10/package-lock.json': npmLock('y/a'),
+      'yarn1/yarn.lock': YARN_1,
+      'yarn1/y/a/package.json': { name: '@s/a' },
+      'yarn4/yarn.lock': yarnLock('a@workspace:packages/group/a'),
+      'pnpm/pnpm-workspace.yaml': yaml('packages/group/*'),
+      'pnpm/pnpm-lock.yaml': pnpmLock(['packages/group/a']),
+    },
+    links: {
+      ...Object.fromEntries(
+        ['npm', 'npm10', 'yarn1', 'yarn4', 'pnpm'].flatMap((root) => [
+          [`${root}/x/group/a`, `${root}/y/a`],
+          [`${root}/packages/group`, `${root}/x/group`],
+        ])
+      ),
+      // Yarn 1 doesn't write down its members, but it links them there.
+      'yarn1/node_modules/@s/a': 'yarn1/y/a',
+    },
+    installs: {
+      'npm/y/a': `${NPM} in npm`,
+      'npm10/y/a': `${NPM} in npm10`,
+      'yarn1/y/a': `${YARN} in yarn1`,
+      'yarn4/y/a': `${YARN} in yarn4`,
+      'pnpm/y/a': `${PNPM} in pnpm`,
+    },
+  },
+  {
+    name: 'what the lockfile above names, though no glob seems to',
+    files: {
+      'pnpm/pnpm-workspace.yaml': yaml('packages/\\[id\\]', '@libs/\\[id\\]'),
+      'pnpm/pnpm-lock.yaml': pnpmLock(['packages/[id]', '@libs/[id]']),
+      'pnpm/pnpm/pnpm-lock.yaml': '',
+      'crlf/pnpm-workspace.yaml': yaml('packages/\\[id\\]'),
+      'crlf/pnpm-lock.yaml': pnpmLock(['packages/[id]']).replaceAll('\n', '\r\n'),
+      'bun/package.json': members('packages/**', '!**/test/**'),
+      'bun/bun.lock': bunLock(['packages/a', 'packages/a/test/fix', 'packages/a/test/own']),
+      'bun/packages/a/test/own/bun.lock': '',
+      'first/package.json': members('!packages/b', 'packages/*'),
+      'first/bun.lock': bunLock(['packages/b']).replaceAll('\n', '\r\n'),
+      'dot/package.json': members('packages/*', '!./packages/b'),
+      'dot/bun.lock': bunLock(['packages/b']),
+      // Bun 1.5 leaves them out, and so does its lockfile.
+      'later/package.json': members('packages/**', '!**/test/**'),
+      'later/bun.lock': bunLock(['packages/a']),
+      'yarn1/package.json': members('packages/\\[id\\]'),
+      'yarn1/yarn.lock': YARN_1,
+      'yarn1/packages/[id]/package.json': { name: 'id' },
+    },
+    links: { 'yarn1/node_modules/id': 'yarn1/packages/[id]' },
+    installs: {
+      'pnpm/packages/[id]': `${PNPM} in pnpm`,
+      'pnpm/@libs/[id]': `${PNPM} in pnpm`,
+      // pnpm passes over a lockfile in a member.
+      'pnpm/pnpm': `${PNPM} --ignore-workspace in pnpm/pnpm`,
+      'crlf/packages/[id]': `${PNPM} in crlf`,
+      'bun/packages/a': `${BUN} in bun`,
+      'bun/packages/a/test/fix': `${BUN} in bun`,
+      'bun/packages/a/test/own': `${BUN} in bun/packages/a/test/own + ${BUN} in bun`,
+      'bun/packages/a/test/new': NEVER,
+      'first/packages/b': `${BUN} in first`,
+      'dot/packages/b': `${BUN} in dot`,
+      'later/packages/a/test/fix': NEVER,
+      'yarn1/packages/[id]': `${YARN} in yarn1`,
+    },
+  },
+  {
+    name: 'a folder that is a dependency, where the lockfile above has what it needs',
+    files: {
+      ...Object.fromEntries(
+        ['npm', 'yarn1', 'yarn4', 'bun'].map((root) => [
+          `${root}/package.json`,
+          members('packages/*'),
+        ])
+      ),
+      'npm/package-lock.json': npmLock('local/l'),
+      'yarn1/yarn.lock': `${YARN_1}\n"l@file:./local/l":\n  version "1.0.0"\n\n"@s/s@file:local/s", "@s/s@file:local/s/":\n  version "1.0.0"\n`,
+      'yarn4/yarn.lock': yarnLock(
+        'l@file:./local/l#./local/l::hash=30b04b&locator=root%40workspace%3A.',
+        'p@portal:./local/p::locator=root%40workspace%3A.',
+        'q@portal:../../local/q::locator=a%40workspace%3Apackages%2Fa',
+        'r@portal:./r::locator=p%40portal%3A.%2Flocal%2Fp',
+        't@file:./t.tgz#./t.tgz::hash=1&locator=root%40workspace%3A.',
+        'a@workspace:packages/a',
+        'root@workspace:.'
+      ),
+      'pnpm/pnpm-workspace.yaml': yaml('packages/*'),
+      'pnpm/pnpm-lock.yaml': pnpmLock(['packages/a'], 'local/l'),
+      'bun/bun.lock': bunLock(['packages/a'], 'local/l'),
+    },
+    installs: {
+      'npm/local/l': `${NPM} in npm`,
+      'npm/local/new': NEVER,
+      'yarn1/local/l': `${YARN} in yarn1`,
+      'yarn1/local/s': `${YARN} in yarn1`,
+      'yarn4/local/l': `${YARN} in yarn4`,
+      'yarn4/local/p': `${YARN} in yarn4`,
+      'yarn4/local/q': `${YARN} in yarn4`,
+      'yarn4/local/new': NEVER,
+      'pnpm/local/l': `${PNPM} in pnpm`,
+      'pnpm/local/new': NEVER,
+      'bun/local/l': `${BUN} in bun`,
+      'bun/local/new': NEVER,
+    },
+  },
+  {
+    name: 'what is linked into a workspace whose lockfile names the link',
+    files: {
+      'bun/package.json': members('packages/**', '!**/test/**'),
+      'bun/bun.lock': bunLock(['packages/test/a']),
+    },
+    links: { 'bun/packages/test/a': 'shared/a' },
+    installs: { 'shared/a': `${BUN} in bun` },
+  },
+  {
+    name: 'a member at its root only, though it has a lockfile and the one above names it',
+    files: {
+      'package.json': members('packages/*'),
+      'package-lock.json': npmLock('packages/a'),
+      'packages/a/package-lock.json': '{}',
+    },
+    installs: { 'packages/a': `${NPM} in .` },
+  },
+  {
+    name: 'nothing where the lockfile above cannot say whether it was ever installed',
+    files: {
+      ...Object.fromEntries(
+        ['yarn1', 'lockb', 'broken', 'none'].map((root) => [
+          `${root}/package.json`,
+          members('packages/*'),
+        ])
+      ),
+      'yarn1/yarn.lock': YARN_1,
+      // A copy, not the folder itself.
+      'yarn1/node_modules/copy/package.json': { name: 'copy' },
+      'yarn1/templates/copy/package.json': { name: 'copy' },
+      'lockb/bun.lockb': 'binary',
+      'lockb/tools/x/package.json': { name: 'x' },
+      'broken/package-lock.json': '{',
+      'none/tools/x/package.json': { name: 'x' },
+    },
+    links: { 'lockb/node_modules/x': 'lockb/tools/x', 'none/node_modules/x': 'none/tools/x' },
+    installs: {
+      'yarn1/templates/a': UNKNOWN,
+      'yarn1/templates/copy': UNKNOWN,
+      'lockb/templates/a': UNKNOWN,
+      'lockb/tools/x': `${BUN} in lockb`,
+      'broken/templates/a': UNKNOWN,
+      // Without any lockfile, what the package manager linked is all there is.
+      'none/tools/x': `${NPM} in none`,
+      'none/templates/a': NEVER,
+    },
+  },
+  {
+    name: 'what the lockfile above names in another case than the folder',
+    ignoresCase: true,
+    files: {
+      'npm/package.json': members('PACKAGES/*'),
+      'npm/package-lock.json': npmLock('PACKAGES/a'),
+      'yarn4/package.json': members('PACKAGES/*'),
+      'yarn4/yarn.lock': yarnLock('a@workspace:PACKAGES/a'),
+      'pnpm/pnpm-workspace.yaml': yaml('PACKAGES/*'),
+      'pnpm/pnpm-lock.yaml': pnpmLock(['PACKAGES/a']),
+    },
+    installs: {
+      'npm/packages/a': `${NPM} in npm`,
+      'yarn4/packages/a': `${YARN} in yarn4`,
+      'pnpm/packages/a': `${PNPM} in pnpm`,
+    },
+  },
+  {
+    name: 'an excluded folder once with Yarn 1 when it is started in but has no lockfile',
+    files: { 'package.json': members('packages/*', '!packages/x'), 'yarn.lock': YARN_1 },
+    installs: { 'packages/x': `${YARN} in .` },
+    start: 'packages/x',
+  },
+  {
+    name: 'nothing for the members of a member that lies outside its workspace, behind a link',
+    files: {
+      'package.json': {},
+      'app/package.json': members('packages/*'),
+      'app/package-lock.json': '{}',
+      'src/in/package.json': members('sub/*'),
+    },
+    links: { 'app/packages/in': 'src/in' },
+    installs: { 'src/in': `${NPM} in app`, 'src/in/sub/s': NEVER },
+  },
+  {
+    name: 'Yarn 4 workspaces that have each other for a member, without going round for ever',
+    files: {
+      'one/package.json': members('packages/*'),
+      'one/yarn.lock': YARN_4,
+      'two/package.json': members('packages/*'),
+      'two/yarn.lock': YARN_4,
+    },
+    links: { 'one/packages/two': 'two', 'two/packages/one': 'one' },
+    installs: { one: `${YARN} in one`, two: `${YARN} in one` },
+  },
+  {
+    name: 'a linked member of a workspace that is a member itself in that workspace',
+    files: {
+      'package.json': members('packages/*'),
+      'package-lock.json': '{}',
+      'packages/inner/package.json': members('lib/*'),
+      'packages/inner/package-lock.json': '{}',
+    },
+    links: { 'packages/inner/lib/a': 'src/a' },
+    // Started in the link, npm would be in src/a, which is in neither workspace.
+    installs: { 'src/a': `${NPM} in packages/inner` },
+  },
+  {
+    name: 'a member that is a link in a folder that is reached through a link',
+    files: { 'package.json': members('elsewhere/*') },
+    links: { dir: 'real-dir', 'real-dir/proj': 'elsewhere/proj' },
+    installs: { 'dir/proj': `${NPM} in .` },
+  },
 ]
 
 // Windows lets only administrators link files.
 const linksFiles = ({ links = {} }: Row) => Object.keys(links).some((path) => /json$/.test(path))
-const TRIED = process.platform === 'win32' ? ROWS.filter((row) => !linksFiles(row)) : ROWS
+const IGNORES_CASE = existsSync(tmpdir().toUpperCase())
+const TRIED = ROWS.filter(
+  (row) => (process.platform !== 'win32' || !linksFiles(row)) && (IGNORES_CASE || !row.ignoresCase)
+)
 
 describe('InstallPlaces', () => {
   let root: string
@@ -670,11 +965,15 @@ describe('InstallPlaces', () => {
     write('site/pnpm-workspace.yaml', yaml('libs/*'))
     write('site/pnpm-lock.yaml')
     link('tools/x/apps/b', 'site/libs/b')
+    write('old/package.json', members('packages/*'))
+    write('old/yarn.lock', YARN_1)
+    write('old/templates/a/package.json')
 
     const asked = places()
     const why = (project: string) => asked.whyNotInstalled(join(root, project))
     expect(why('packages/a')).toBeUndefined()
     expect(why('templates/a')).toBe(NEVER)
+    expect(why('old/templates/a')).toBe(UNKNOWN)
     expect(why('tools/x/apps/a')).toBe('refusedByYarn')
     expect(asked.of(join(root, 'tools/x/apps/b'))).toMatchObject([
       { skipped: 'refusedByYarn' },
@@ -739,6 +1038,18 @@ describe('InstallPlaces', () => {
     expect(asked.of(root)[0]).toBe(place)
   })
 
+  it('reads each lockfile once, and keeps to what it said', () => {
+    write('package.json', members('packages/*', '!**/test/**'))
+    write('bun.lock', bunLock(['packages/test/a', 'packages/test/b']))
+    for (const name of ['a', 'b']) write(`packages/test/${name}/package.json`)
+    const asked = places()
+    const [place] = asked.of(join(root, 'packages', 'test', 'a'))
+    expect(place.dir).toBe(root)
+
+    write('bun.lock', bunLock([]))
+    expect(asked.of(join(root, 'packages', 'test', 'b'))[0]).toBe(place)
+  })
+
   it('keeps leaving out what was never installed when that changes during the run', () => {
     write('package.json', members('packages/*'))
     write('templates/a/package.json')
@@ -761,6 +1072,17 @@ describe('InstallPlaces', () => {
     expect(asked.of(join(root, 'shortcut'))[0].skipped).toBeUndefined()
     expect(asked.of(join(root, 'shortcut', 'nested'))[0].skipped).toBe(NEVER)
     expect(places().of(join(root, 'shortcut'))[0].skipped).toBe(NEVER)
+  })
+
+  it('says where a project really is, when a linked folder holds a link to it', () => {
+    write('package.json', members('elsewhere/*'))
+    write('elsewhere/proj/package.json')
+    mkdirSync(join(root, 'real-dir'))
+    link('real-dir', 'dir')
+    link('elsewhere/proj', 'real-dir/proj')
+
+    const { directory } = places().reachOf(join(root, 'dir', 'proj'))
+    expect(directory).toBe(join(root, 'elsewhere', 'proj'))
   })
 
   it('knows a member that is a link, and one that is reached through a link', () => {

@@ -169,26 +169,39 @@ export class PackageUpgrader {
   /** Names the projects whose versions were written without an install. */
   private saySkipped(projects: Map<InstallPlace, string[]>): void {
     const neverInstalled: string[] = []
+    const untold: string[] = []
     for (const [place, folders] of projects) {
       if (!place.skipped || this.saidSkipped.has(place)) continue
       this.saidSkipped.add(place)
-      if (place.skipped === 'neverInstalled') {
-        neverInstalled.push(...folders)
-        continue
+      if (place.skipped === 'neverInstalled') neverInstalled.push(...folders)
+      else if (place.skipped === 'membershipUnknown') untold.push(...folders)
+      else {
+        this.log(
+          chalk.yellow(
+            `\n⚠️  No install in ${place.dir}: no workspace lists it and it has no yarn.lock, so Yarn refuses to. To make it a project of its own, create an empty yarn.lock in it.`
+          )
+        )
       }
+    }
+
+    const listed = (dirs: string[]) =>
+      listNames(dirs.map((dir) => relative(this.cwd, dir).replaceAll('\\', '/')))
+    const count = ({ length }: string[]) => `${length} project${length === 1 ? '' : 's'}`
+    if (neverInstalled.length > 0) {
+      const were = neverInstalled.length === 1 ? 'was' : 'were'
       this.log(
         chalk.yellow(
-          `\n⚠️  No install in ${place.dir}: no workspace lists it and it has no yarn.lock, so Yarn refuses to. To make it a project of its own, create an empty yarn.lock in it.`
+          `\nℹ️  Not installed: ${count(neverInstalled)} that ${were} never installed before (${listed(neverInstalled)})`
         )
       )
     }
-
-    if (neverInstalled.length === 0) return
-    const names = neverInstalled.map((dir) => relative(this.cwd, dir).replaceAll('\\', '/'))
-    const count = `${names.length} project${names.length === 1 ? ' that was' : 's that were'}`
-    this.log(
-      chalk.yellow(`\nℹ️  Not installed: ${count} never installed before (${listNames(names)})`)
-    )
+    if (untold.length > 0) {
+      this.log(
+        chalk.yellow(
+          `\nℹ️  Not installed: ${count(untold)} that the workspace doesn't seem to list (${listed(untold)}). Its lockfile doesn't name its projects: if one of these is part of it, run the install at the workspace's root.`
+        )
+      )
+    }
   }
 
   /**

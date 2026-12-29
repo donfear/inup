@@ -201,9 +201,10 @@
           "reason": {
             "enum": [
               "neverInstalled",
+              "membershipUnknown",
               "refusedByYarn"
             ],
-            "description": "neverInstalled: the project lies inside a workspace that does not list it, and has neither a lockfile nor a node_modules directory, like a template. refusedByYarn: Yarn 2 and newer install a project below another one only when a workspace lists it or it has a yarn.lock."
+            "description": "neverInstalled: the project lies inside a workspace that does not list it, and has neither a lockfile nor a node_modules directory, like a template. membershipUnknown: the same, but the workspace has a lockfile that does not name its projects (yarn.lock of Yarn 1, bun.lockb), so it may be one of them after all. refusedByYarn: Yarn 2 and newer install a project below another one only when a workspace lists it or it has a yarn.lock."
           }
         }
       }

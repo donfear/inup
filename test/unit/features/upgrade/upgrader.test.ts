@@ -1050,6 +1050,25 @@ catalogs:
         expect(said()).toHaveLength(1)
       })
 
+      it('does not call a project never installed where the lockfile cannot tell', async () => {
+        writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
+        writeFileSync(join(testDir, 'yarn.lock'), '# yarn lockfile v1\n')
+        const templates = ['b', 'a'].map((name) =>
+          makeChoice(writeFixture(join(testDir, 'templates', name)))
+        )
+        const upgrader = new PackageUpgrader(makePackageManager(), { cwd: testDir })
+        await upgrader.upgradePackages(templates)
+        await upgrader.reinstall(templates)
+
+        expect(ran()).toEqual([])
+        const said = log.mock.calls
+          .flat()
+          .filter((line) => /not installed|never/i.test(String(line)))
+        expect(said.map((line) => stripVTControlCharacters(String(line)).trim())).toEqual([
+          "ℹ️  Not installed: 2 projects that the workspace doesn't seem to list (templates/a, templates/b). Its lockfile doesn't name its projects: if one of these is part of it, run the install at the workspace's root.",
+        ])
+      })
+
       it('starts npm in a member of a workspace that is a member itself', async () => {
         writeFileSync(join(testDir, 'package.json'), '{"workspaces":["packages/*"]}')
         const inner = join(testDir, 'packages', 'inner')
