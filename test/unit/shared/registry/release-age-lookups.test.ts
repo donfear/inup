@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import semver from 'semver'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
@@ -34,7 +35,7 @@ vi.mock('../../../../src/shared/http/retry', async (importOriginal) => ({
   sleep: vi.fn().mockResolvedValue(undefined),
 }))
 
-import { versionsInCooldown } from '../../../../src/shared/cooldown'
+import { applyReleaseAgeCooldown, versionsInCooldown } from '../../../../src/shared/cooldown'
 import { debugLog } from '../../../../src/shared/debug-logger'
 import { setEtagCacheRoot } from '../../../../src/shared/http/etag-store'
 import { sleep } from '../../../../src/shared/http/retry'
@@ -213,6 +214,16 @@ const cacheEntry = (name: string, full: boolean) =>
       .update(`https://registry.npmjs.org/${name}${full ? '#full' : ''}`)
       .digest('hex')}.json`
   )
+
+const recentEntry = (name: string, registry = 'https://registry.npmjs.org') =>
+  join(
+    cacheRoot,
+    'v3',
+    `${createHash('sha1').update(`${registry}/${name}#recent`).digest('hex')}.json`
+  )
+/** What names a list of versions in the entry of the recent times. */
+const listed = (...versions: string[]) =>
+  createHash('sha1').update(JSON.stringify(versions)).digest('hex')
 
 let cacheRoot: string
 
@@ -519,6 +530,7 @@ describe('registry lookups under a release-age cooldown', () => {
     served = { busy: busy() }
     await lookUp(policy())
     served.busy.etag = { short: '"deprecated since"' }
+    served.busy.modified = ago(30)
     const data = (await lookUp(policy())).get('busy')
     expect(asked).toEqual(['short busy 200'])
     expect(data?.publishTimes).toEqual(BUSY_TIMES)
@@ -551,6 +563,14 @@ describe('registry lookups under a release-age cooldown', () => {
     const data = (await lookUp(policy())).get('busy')
     expect(data?.publishTimes).toEqual(BUSY_TIMES)
     expect(existsSync(cacheEntry('busy', true))).toBe(false)
+  })
+
+  it('keeps no times apart from documents of two states, and asks again in the next run', async () => {
+    served = { busy: busy({ time: { modified: ago(1), ...BUSY_TIMES } }) }
+    await lookUp(policy())
+    expect(existsSync(recentEntry('busy'))).toBe(false)
+    await lookUp(policy())
+    expect(asked).toEqual(['short busy 304', 'end busy 206'])
   })
 
   it('cancels between the two requests', async () => {
@@ -648,6 +668,8 @@ describe('registry lookups under a release-age cooldown', () => {
     const data = (await lookUp(policy())).get('is-number')
     expect(data?.latestVersion).toBe('7.0.0')
     expect(data?.publishTimes).toHaveProperty('7.0.0')
+    // Nothing says which state of the package this is of, so nothing is kept apart for it.
+    expect(existsSync(recentEntry('is-number'))).toBe(false)
     requestSpy.mockImplementation(registry)
     await lookUp(policy())
     expect(asked[0]).toBe('short is-number 200')
@@ -704,6 +726,13 @@ describe('registry lookups under a release-age cooldown', () => {
     expect(data?.publishTimes?.['7.0.0']).toBe('2018-07-04T15:08:58.238Z')
   })
 
+  it('keeps the recent times of what 1.9.2 cached, and leaves its entry as it was', async () => {
+    leftBy192('full', { modified: ago(60) })
+    await lookUp(policy())
+    expect(existsSync(recentEntry('is-number'))).toBe(true)
+    expect(readFileSync(cacheEntry('is-number', true), 'utf8')).toBe(OF_1_9_2.full.text)
+  })
+
   it('writes entries that 1.9.2 reads: the same place, and only one field more', async () => {
     served = { 'is-number': { versions: { '7.0.0': 3000 * DAY } } }
     await lookUp(policy())
@@ -726,6 +755,185 @@ describe('registry lookups under a release-age cooldown', () => {
     const found = (await lookUp(policy())).get('busy')
     expect(asked).toEqual(['short busy 304', 'end busy 206'])
     expect(found?.publishTimes).toEqual(BUSY_TIMES)
+  })
+
+  describe('the publish times inside the window, kept apart', () => {
+    const since = NOW - DAY * 60_000
+    const recent = (name: string) => JSON.parse(readFileSync(recentEntry(name), 'utf8'))
+    const timesOfBusy = async (releaseAge = policy()) =>
+      (await lookUp(releaseAge)).get('busy')?.publishTimes
+    /** A first run, and the repeated one that keeps the times apart. */
+    const twice = async () => {
+      await lookUp(policy())
+      await lookUp(policy())
+    }
+
+    it('keeps none apart in a first run, which has nothing to read back', async () => {
+      served = { busy: busy() }
+      await lookUp(policy())
+      expect(existsSync(recentEntry('busy'))).toBe(false)
+      expect(await timesOfBusy()).toEqual(BUSY_TIMES)
+      expect(existsSync(recentEntry('busy'))).toBe(true)
+    })
+
+    it('keeps them with the state, the versions and the window they are of', async () => {
+      served = { busy: busy() }
+      await twice()
+      expect(recent('busy')).toEqual({
+        etag: ago(60),
+        data: {
+          since,
+          versions: listed('1.1.0', '1.0.0'),
+          publishTimes: { '1.1.0': ago(60) },
+        },
+      })
+    })
+
+    it('takes them in a repeated run, and reads the full entry no more', async () => {
+      served = { busy: busy() }
+      await twice()
+      rmSync(cacheEntry('busy', true))
+      expect(await timesOfBusy()).toEqual({ '1.1.0': ago(60) })
+      expect(asked).toEqual(['short busy 304'])
+    })
+
+    it('holds back and reports the same as with every time', async () => {
+      served = {
+        busy: {
+          versions: {
+            '1.0.0': 30 * DAY,
+            '1.0.5': 2 * DAY,
+            '1.0.6': DAY,
+            '1.0.7': DAY - 1,
+            '1.1.0': 60,
+            '2.0.0': 45,
+            '2.1.0-beta.1': 30,
+          },
+        },
+      }
+      const all = (await lookUp(policy())).get('busy')!
+      await lookUp(policy())
+      const kept = (await lookUp(policy())).get('busy')!
+      expect(Object.keys(kept.publishTimes!)).toHaveLength(4)
+
+      const versions = [...all.allVersions, ...all.prereleaseVersions!]
+      for (const exemptRanges of [[], ['1.1.0'], ['^2.0.0'], ['*']]) {
+        const window = { minimumReleaseAgeMinutes: DAY, exemptRanges }
+        expect(versionsInCooldown(versions, kept.publishTimes, window)).toEqual(
+          versionsInCooldown(versions, all.publishTimes, window)
+        )
+        for (const installed of ['1.0.0', '1.1.0', '2.1.0-beta.1']) {
+          const decide = (data: typeof all) => {
+            const context = { ...window, installed: semver.parse(installed), specifier: installed }
+            const { data: offered, ...said } = applyReleaseAgeCooldown(data, context)
+            return { ...said, offered: { ...offered, publishTimes: undefined } }
+          }
+          expect(decide(kept)).toEqual(decide(all))
+        }
+      }
+    })
+
+    it('takes every time again for a longer window, and keeps what that one needs', async () => {
+      served = { busy: busy() }
+      await twice()
+      expect(await timesOfBusy(policy(60 * DAY))).toEqual(BUSY_TIMES)
+      expect(recent('busy').data.publishTimes).toEqual(BUSY_TIMES)
+      expect(await timesOfBusy()).toEqual(BUSY_TIMES)
+    })
+
+    it('does not take them after the clock went back', async () => {
+      served = { busy: busy() }
+      await twice()
+      vi.setSystemTime(NOW - 2 * DAY * 60_000)
+      try {
+        expect(await timesOfBusy()).toEqual(BUSY_TIMES)
+      } finally {
+        vi.setSystemTime(NOW)
+      }
+    })
+
+    it('does not take those of an earlier state of the package', async () => {
+      served = { busy: busy() }
+      await twice()
+      served.busy.etag = { short: '"deprecated since"' }
+      served.busy.modified = ago(30)
+      expect(await timesOfBusy()).toEqual(BUSY_TIMES)
+      expect(recent('busy').etag).toBe(ago(30))
+    })
+
+    it('does not take those of other versions, as many, with the same last change', async () => {
+      served = { busy: busy({ modified: ago(30) }) }
+      await twice()
+      served.busy.versions = { '1.0.0': 30 * DAY, '1.2.0': 45 }
+      served.busy.etag = { short: '"another list"' }
+      expect(await timesOfBusy()).toEqual({ '1.0.0': ago(30 * DAY), '1.2.0': ago(45) })
+      expect(asked).toEqual(['short busy 200', 'end busy 206'])
+    })
+
+    // Taken, the first of these would hold nothing back: each of the others is it with one flaw.
+    const good = {
+      etag: ago(60),
+      data: { since, versions: listed('1.1.0', '1.0.0'), publishTimes: {} },
+    }
+    const withData = (data: object) => JSON.stringify({ ...good, data: { ...good.data, ...data } })
+    it.each([
+      ['nothing', ''],
+      ['cut off', JSON.stringify(good).slice(0, -5)],
+      ['written over by a second run', `${JSON.stringify(good)}"}}`],
+      ['no object', '"recent"'],
+      ['no data', JSON.stringify({ etag: good.etag })],
+      ['of another state', JSON.stringify({ ...good, etag: ago(61) })],
+      ['of other versions', withData({ versions: listed('1.1.0') })],
+      ['of no window', withData({ since: undefined })],
+      ['of a window that is null', withData({ since: null })],
+      ['of a window in words', withData({ since: 'yesterday' })],
+      ['without times', withData({ publishTimes: undefined })],
+      ['with times that are null', withData({ publishTimes: null })],
+      ['with a list of times', withData({ publishTimes: [] })],
+      ['with a word for the times', withData({ publishTimes: 'none' })],
+      ['with a number for a time', withData({ publishTimes: { '1.1.0': 5 } })],
+      ['with a time that is no date', withData({ publishTimes: { '1.1.0': 'soon' } })],
+      ['with a time outside its window', withData({ publishTimes: { '1.1.0': ago(2 * DAY) } })],
+      ['with a version that is not listed', withData({ publishTimes: { '9.9.9': ago(60) } })],
+    ])('takes no entry that is %s', async (_what, text) => {
+      served = { busy: busy() }
+      await twice()
+      writeFileSync(recentEntry('busy'), text)
+      expect(await timesOfBusy()).toEqual(BUSY_TIMES)
+      expect(asked).toEqual(['short busy 304'])
+      expect(recent('busy').data.publishTimes).toEqual({ '1.1.0': ago(60) })
+    })
+
+    it('takes an entry with no time in it, where no version is inside the window', async () => {
+      served = { busy: busy() }
+      await twice()
+      writeFileSync(recentEntry('busy'), JSON.stringify(good))
+      expect(await timesOfBusy()).toEqual({})
+    })
+
+    it('keeps none where a time cannot be read', async () => {
+      served = { busy: busy({ time: { modified: ago(60), ...BUSY_TIMES, '1.1.0': 'soon' } }) }
+      expect(await timesOfBusy()).toEqual({ ...BUSY_TIMES, '1.1.0': 'soon' })
+      expect(await timesOfBusy()).toEqual({ ...BUSY_TIMES, '1.1.0': 'soon' })
+      expect(existsSync(recentEntry('busy'))).toBe(false)
+    })
+
+    it('takes nothing of what another registry left', async () => {
+      served = { busy: busy() }
+      await twice()
+      target.origin = 'https://registry.yarnpkg.com'
+      // The same state and versions, but the newest one is older here.
+      served.busy = busy({
+        modified: ago(60),
+        time: { modified: ago(60), ...BUSY_TIMES, '1.1.0': ago(90) },
+      })
+      expect(await timesOfBusy()).toEqual({ ...BUSY_TIMES, '1.1.0': ago(90) })
+      await lookUp(policy())
+      expect(existsSync(recentEntry('busy', 'https://registry.yarnpkg.com'))).toBe(true)
+      target.origin = 'https://mirror.example.com'
+      expect(await timesOfBusy()).toEqual({ ...BUSY_TIMES, '1.1.0': ago(90) })
+      expect(asked).toEqual(['full busy 200'])
+    })
   })
 
   describe('with the native core', () => {
