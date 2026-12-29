@@ -282,7 +282,7 @@ function expectSaid(name: string, says: Says, { plain, json, agent, body }: Repo
     )
     if (adds)
       expect(line).toMatch(new RegExp(`${version} has a known vulnerability too: \\w+, GHSA-`))
-    const inBody = 'both' in says ? '(fixes it|has a fix)' : words(says)
+    const inBody = 'both' in says ? 'fixes it' : words(says)
     expect(body).toMatch(
       new RegExp(
         `${version}\\*{0,2} ${inBody},? (but )?\`ignoreMajor\` and the cooldown hold it back`
@@ -314,7 +314,7 @@ function expectTrue({ versions, holes, declared = '^1.0.0' }: Case, { json, ...t
   for (const text of Object.values(texts)) {
     const all = (pattern: RegExp) => Array.from(text.matchAll(pattern), ([, version]) => version)
     const fixes = [
-      ...all(/(\d+\.\d+\.\d+)\W* (?:fixes it|has a fix)/g),
+      ...all(/(\d+\.\d+\.\d+)\W* (?:fixes it|would fix it)/g),
       ...all(/(?:fix|fixed by) (\d+\.\d+\.\d+)/g),
     ]
     const others = [
@@ -353,7 +353,8 @@ describe('a fix that is held back', () => {
       ...more,
     })
   }
-  const bodyOf = (json: string) => render(JSON.parse(json))
+  /** Without the code quotes around versions, which are the same everywhere. */
+  const bodyOf = (json: string) => render(JSON.parse(json)).replace(/`(\d[^`]*)`/g, '$1')
 
   it.each(Object.keys(CASES))(
     'is named with what it does in every report: %s',
@@ -399,6 +400,8 @@ describe('a fix that is held back', () => {
         else expectSaid(name, says, { ...reports, plain: (await cli.inup([])).stdout })
       }
       expectTrue(CASES[name], reports)
+      // What was written never fixes everything here.
+      expect(reports.body).not.toContain('🟢')
 
       // The next run finds the same.
       if (written) {
