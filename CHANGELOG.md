@@ -21,6 +21,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - `npm_config_registry` no longer beats an `.npmrc` with pnpm 11 and newer, which ignore that variable. Where no file names a registry, it still counts.
 - A login in the address of a registry (`https://user:password@…`) is sent to that registry, as the package managers do. Before, inup left it out.
 - A broken `pnpm-workspace.yaml` or `.yarnrc.yml` is no longer quoted in warnings and in the `--debug` log, because the line may hold a token. They name the line instead.
+- A registry that redirects is handled like in npm, pnpm, Yarn and Bun: the request follows, with the package names in it. Package lookups do that now without the native core, too; before, they failed. A token goes along only to the same scheme, host and port, or from http to https on the same host.
+- An audit that the registry redirects with 301, 302 or 303 is reported as not checked. Such a redirect leaves out the list of packages, and an empty answer read as no known vulnerabilities.
 - A token that is a part of a registry's address is no longer printed. When the security audit failed, the warning and `unaudited` in `--json` and `--agent` had the whole address, path included; they now have its scheme, host and port. The same goes for a failed download of the native core in the `--debug` log.
 
 [The guide](docs/guide/faq.md#do-private-registries-work) says which files count, when a private name can still reach the public registry, and what to do about it.

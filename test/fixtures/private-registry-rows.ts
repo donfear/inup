@@ -61,6 +61,12 @@ export interface Row {
   unaudited?: string[]
   /** A part of an address that must not be printed, wherever it came from. */
   secret?: string
+  /** Registries, by their address, that send every request on to another one. */
+  redirects?: Record<string, string>
+  /** With which status they do that. */
+  redirectStatus?: number
+  /** With `redirects`: the registries that got a request without credentials. */
+  unsigned?: string[]
 }
 
 const NO_DEFAULT = 'so packages without a registry of their own scope are not looked up'
@@ -1650,6 +1656,41 @@ export const ROWS: Record<string, Row[]> = {
     ),
   ],
 
+  'a registry that redirects, as npm follows it': (() => {
+    const elsewhere = 'https://cdn.example/files/'
+    const token = '//npm.company.example/:_authToken=made-up'
+    const redirected = (name: string, from: string, to: string, rest: Partial<Row>): Row =>
+      projectOf(
+        name,
+        'npm',
+        { 'app/.npmrc': `registry=${from}`, 'home/.npmrc': token },
+        { [COMPANY]: BOTH, [to]: BOTH },
+        { redirects: { [COMPANY]: to }, ...rest }
+      )
+    return [
+      redirected('to another host, which gets the names and no token', COMPANY, elsewhere, {
+        unsigned: [elsewhere],
+      }),
+      // The same host, by another protocol: the plain upgrade to https keeps the token, as in npm.
+      projectOf(
+        'from http to https of the same host, with the token',
+        'npm',
+        {
+          'app/.npmrc': 'registry=http://npm.company.example/',
+          'home/.npmrc': token,
+        },
+        { [COMPANY]: BOTH, [`${COMPANY}up/`]: ['@acme/secret'] },
+        { redirects: { [`${COMPANY}@`]: `${COMPANY}up/@` }, unsigned: [] }
+      ),
+      // A 302 turns the audit into a request without the list, so it says nothing about the packages.
+      redirected('an audit that is redirected with 302 is not an answer', COMPANY, elsewhere, {
+        redirectStatus: 302,
+        unsigned: [elsewhere],
+        unaudited: ['https://npm.company.example'],
+      }),
+    ]
+  })(),
+
   'a token in the path of a registry is not printed': [
     ...(
       [
@@ -2487,12 +2528,24 @@ export function writeRow(
 }
 
 /** How the registries of a row answer. */
-export function answersOf({ auditFails = [] }: Partial<Row>): Answering {
+export function answersOf({ auditFails = [], ...row }: Partial<Row>): Answering {
+  const { redirects = {}, redirectStatus = 307 } = row
   return ({ method, host, url }) => {
     const address = `https://${host}${url}`
+    const moved = Object.entries(redirects).find(([from]) => address.startsWith(from))
+    if (moved) {
+      const [from, to] = moved
+      return { status: redirectStatus, headers: { location: to + address.slice(from.length) } }
+    }
     const isDown = method === 'POST' && auditFails.some((base) => address.startsWith(base))
     return isDown ? { status: 500 } : undefined
   }
+}
+
+/** The registries that got a request without credentials. */
+export function unsignedRegistries(requests: RecordedRequest[]): string[] {
+  const unsigned = requests.filter(({ headers }) => !headers.authorization)
+  return Object.keys(askedNames(unsigned)).sort()
 }
 
 /** The names each registry was asked about, by a lookup or by the audit. */

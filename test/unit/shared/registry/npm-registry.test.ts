@@ -1480,6 +1480,40 @@ describe('npm-registry', () => {
         })
       })
 
+      // The core drops the token on the way from http to https of the same host. npm does not.
+      it.each([401, 403, 404])(
+        'asks again in JS after a %i for a token sent over http',
+        async (status) => {
+          registryTargetMock.mockReturnValueOnce({
+            origin: 'http://npm.example.com',
+            pathPrefix: '',
+            authHeader: 'Bearer made-up',
+          })
+          const { fetch } = useTransport(outcome({ kind: 'not-found', status }))
+          requestMock.mockResolvedValueOnce(makeOkBody({ versions: { '3.0.0': {} } }))
+          const denied = vi.fn()
+
+          const result = await fetchPackageVersions(['@myco/private'], { onAccessDenied: denied })
+
+          expect(fetch).toHaveBeenCalledTimes(1)
+          expect(requestMock).toHaveBeenCalledTimes(1)
+          expect(result.get('@myco/private')?.latestVersion).toBe('3.0.0')
+          expect(denied).not.toHaveBeenCalled()
+        }
+      )
+
+      it.each([
+        ['an https registry', 'https://npm.example.com', 'Bearer expired'],
+        ['a request without a token', 'http://npm.example.com', undefined],
+      ])('takes the native refusal of %s as it is', async (_, origin, authHeader) => {
+        registryTargetMock.mockReturnValueOnce({ origin, pathPrefix: '', authHeader })
+        useTransport(outcome({ kind: 'not-found', status: 401 }))
+
+        await fetchPackageVersions(['@myco/private'])
+
+        expect(requestMock).not.toHaveBeenCalled()
+      })
+
       it('reports nothing for a native 404', async () => {
         useTransport(outcome({ kind: 'not-found', status: 404 }))
         const denied = vi.fn()

@@ -16,6 +16,7 @@ import {
   outcome,
   ROWS,
   type Row,
+  unsignedRegistries,
   writeRow,
 } from '../fixtures/private-registry-rows'
 import { isolateNpmConfig } from '../helpers/isolate-npm-config'
@@ -92,6 +93,7 @@ for (const [group, rows] of Object.entries(ROWS)) {
       expect(askedNames(registries.requests)).toEqual(row.asked)
       expect(outcome(root, stdout.join(''), stderr)).toEqual(expectedOutcome(row))
       if (row.secret) expect([...stdout, ...stderr].join('\n')).not.toContain(row.secret)
+      if (row.unsigned) expect(unsignedRegistries(registries.requests)).toEqual(row.unsigned)
     })
   })
 }

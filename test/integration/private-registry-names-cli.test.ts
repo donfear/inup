@@ -11,6 +11,7 @@ import {
   outcome,
   ROWS,
   type Row,
+  unsignedRegistries,
   writeRow,
 } from '../fixtures/private-registry-rows'
 import { isolatedEnv } from '../helpers/isolate-npm-config'
@@ -86,6 +87,7 @@ for (const [group, rows] of Object.entries(ROWS)) {
         expect(askedNames(registries.requests)).toEqual(row.asked)
         expect(outcome(root, stdout, stderr.split('\n'))).toEqual(expectedOutcome(row))
         if (row.secret) expect(stdout + stderr).not.toContain(row.secret)
+        if (row.unsigned) expect(unsignedRegistries(registries.requests)).toEqual(row.unsigned)
       } finally {
         await registries.close()
         rmSync(root, { recursive: true, force: true })

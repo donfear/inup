@@ -78,7 +78,7 @@ If nothing names a registry for a package, it is looked up on registry.npmjs.org
 - **Its registry is set in the config of a separate project below the folder where you start inup.** Only the config of the folder you start in counts. Start inup in that project, or name it with `--dir`.
 - **It is a package of the workspace itself that others depend on by version**, such as `"@acme/ui": "^1.0.0"`. inup looks that up like any other. Write `workspace:^1.0.0` where your package manager knows it, or set a registry for the scope.
 - **A variable names the public registry.** `npm_config_registry` counts more than a `registry=` in any `.npmrc`, as in npm, except with pnpm 11 and newer. A registry for the scope still beats it.
-- **Your registry redirects to the public one.** A redirect is followed, and the request repeats the names.
+- **Your registry redirects elsewhere**, to the public registry for example. inup follows a redirect, as npm, pnpm, Yarn and Bun do, and the request repeats the names there. A token doesn't go along, unless the address has the same scheme, host and port, or only changes from http to https on the same host.
 
 If a registry refuses access (401 or 403), inup prints one warning naming that registry and how many packages it refused, so an expired or missing token doesn't look like packages that don't exist. The warning goes to stderr, so `--json` output stays clean, and it never includes the token.
 

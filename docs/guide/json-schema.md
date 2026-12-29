@@ -113,7 +113,8 @@ Advisories are requested from the registry that serves each package. If one regi
 answer (it is down, or has no advisory endpoint, like many private registries), only its own
 packages go unaudited: `unaudited` has the registry, the reason and the names of all its packages,
 every outdated or held one carries `auditFailed: true`, and the other registries' advisories are
-kept. A package with `auditFailed` and no `vulnerability` was **not checked** — it is not known to
+kept. So does a registry that redirects the request with 301, 302 or 303: what follows such a redirect
+is a request without the list of packages. A package with `auditFailed` and no `vulnerability` was **not checked** — it is not known to
 be clean. `summary.vulnerable` counts the packages that were checked, and is `null` when none of them
 could be. inup also writes a warning to stderr naming each registry that failed.
 

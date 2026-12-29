@@ -10,8 +10,8 @@ import { POOL_CONNECTIONS } from '../config'
 import { debugLog } from '../debug-logger'
 import { etagFileFor, readEtag, writeEtag } from '../http/etag-store'
 import { type ControlTick, HillClimbController } from '../http/hill-climb-controller'
-import { httpRequest } from '../http/http-request'
 import { InflightMap } from '../http/inflight'
+import { httpRequestFollowing } from '../http/redirect'
 import { ResizableSemaphore } from '../http/resizable-semaphore'
 import { isCongestionStatus, isRetryableStatus, parseRetryAfterMs, sleep } from '../http/retry'
 import { clamp } from '../math'
@@ -235,6 +235,9 @@ async function attemptNative(
         bytes: result.bytes,
       }
     case 'not-found':
+      // The core drops the token on the way from http to https of the same host, which npm and the
+      // JS transport don't. A registry then refuses, or says it has no such package: asked again there.
+      if (target.authHeader && target.origin.startsWith('http:')) return null
       return finalFailure(target.origin, result.status)
     case 'retryable':
       return { kind: 'retryable' }
@@ -304,7 +307,7 @@ async function attemptWithNodeHttp(
       requestHeaders['if-none-match'] = cached.etag
     }
 
-    const { statusCode, headers, body } = await httpRequest(target.origin, {
+    const { statusCode, headers, body } = await httpRequestFollowing(target.origin, {
       path,
       headers: requestHeaders,
       silenceTimeoutMs: SILENCE_TIMEOUT_MS,
