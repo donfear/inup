@@ -101,6 +101,11 @@ async function ask(row) {
     asked[registry] = [...new Set([...(asked[registry] ?? []), name])].sort()
   }
   let published = row.installs?.length === 1 ? ['1.0.0', '1.9.0'] : ['1.0.0']
+  const askedTheOthers = () =>
+    Object.entries(expectedOf(row)).every(
+      ([registry, names]) =>
+        registry === 'PUBLIC' || names.every((name) => asked[registry]?.includes(name))
+    )
   const server = createServer((request, response) => {
     const [, host, rest] = /^\/([^/]+)\/([^?]*)/.exec(decodeURIComponent(request.url))
     const [, asksFor = rest, version] = /^(.*)\/-\/x-([^/]+)\.tgz$/.exec(rest) ?? []
@@ -118,7 +123,11 @@ async function ask(row) {
     socket.on('error', () => {})
     // Which packages it is about is encrypted.
     if (/^registry\.(npmjs\.org|yarnpkg\.com):/.test(request.url)) note('PUBLIC', '?')
-    socket.end('HTTP/1.1 502 Refused\r\n\r\n')
+    // One refusal ends the run of some of them, so it waits for what the others are to be asked.
+    const refuse = () => socket.end('HTTP/1.1 502 Refused\r\n\r\n')
+    const latest = Date.now() + 5_000
+    const wait = () => (askedTheOthers() || Date.now() > latest ? refuse() : setTimeout(wait, 20))
+    wait()
   })
   const port = await listen(server)
   const proxyUrl = `http://127.0.0.1:${await listen(proxy)}`
