@@ -1,10 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import semver from 'semver'
 import { debugLog } from './debug-logger'
 import { findUp } from './fs/find-up'
-import { stripBom } from './fs/io'
-import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
+import { readOptionalText } from './fs/io'
+import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 
 /** package name → the version selectors its patches are pinned to (`16.3.5`, `^2.0.0`). */
 type PatchSelectors = Map<string, string[]>
@@ -66,7 +66,8 @@ function loadPatchSelectors(rootDir: string): PatchSelectors {
   const selectors: PatchSelectors = new Map()
   const collect = (path: string, read: (raw: string) => unknown) => {
     try {
-      const patched = read(readFileSync(path, 'utf8'))
+      const text = readOptionalText(path)
+      const patched = text === null ? undefined : read(text)
       if (!patched || typeof patched !== 'object' || Array.isArray(patched)) return
       for (const key of Object.keys(patched)) {
         // A leading `@` belongs to a scoped name; only a later one separates the selector.
@@ -82,22 +83,14 @@ function loadPatchSelectors(rootDir: string): PatchSelectors {
     }
   }
 
-  const workspaceFile = join(rootDir, PNPM_WORKSPACE_FILE)
-  if (existsSync(workspaceFile)) {
-    collect(
-      workspaceFile,
-      (raw) =>
-        (loadYaml().parse(raw) as { patchedDependencies?: unknown } | null)?.patchedDependencies
-    )
-  }
-  const manifestPath = join(rootDir, 'package.json')
-  if (existsSync(manifestPath)) {
-    collect(
-      manifestPath,
-      (raw) =>
-        (JSON.parse(stripBom(raw)) as { pnpm?: { patchedDependencies?: unknown } }).pnpm
-          ?.patchedDependencies
-    )
-  }
+  collect(
+    join(rootDir, PNPM_WORKSPACE_FILE),
+    (raw) => (parseYaml(raw) as { patchedDependencies?: unknown } | null)?.patchedDependencies
+  )
+  collect(
+    join(rootDir, 'package.json'),
+    (raw) =>
+      (JSON.parse(raw) as { pnpm?: { patchedDependencies?: unknown } }).pnpm?.patchedDependencies
+  )
   return selectors
 }

@@ -44,10 +44,8 @@ function start(root: string, port: number, { dir = 'app', cwd = dir, env, packag
       ...Object.fromEntries(
         Object.entries({ ...process.env, ...isolatedEnv(root) }).filter(([, value]) => value)
       ),
-      // Caches and settings of inup itself.
+      // Caches and settings of inup itself. XDG_CONFIG_HOME would move files of Bun and pnpm, too.
       XDG_CACHE_HOME: root,
-      XDG_CONFIG_HOME: root,
-      LOCALAPPDATA: root,
       APPDATA: root,
       NO_COLOR: '1',
       TEST_PORT: String(port),

@@ -4,7 +4,7 @@ import { checkNodeEngineCompatibility } from '../../shared/engines'
 import { describeNotOffered } from '../../shared/offers'
 import { isPackageName } from '../../shared/package-names'
 import { shellArgument } from '../../shared/shell-argument'
-import { longestBacktickRun } from '../../shared/untrusted-text'
+import { longestBacktickRun, writeOutLongRuns } from '../../shared/untrusted-text'
 import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
 import { isAffected, unofferedFixInRange, type VersionAdvisory, worstFirst } from '../audit'
 import type { ReleaseHistory } from '../changelog'
@@ -703,7 +703,8 @@ function renderHistory(history: ReleaseHistory): string {
 
   for (const { version, notes, truncated } of releases) {
     // A fence longer than any in the notes, so they can't end their own quotation.
-    const fence = '`'.repeat(Math.max(3, longestBacktickRun(notes) + 1))
+    const quoted = writeOutLongRuns(notes)
+    const fence = '`'.repeat(Math.max(3, longestBacktickRun(quoted) + 1))
     const marks = [breaking.includes(version) && 'breaking', truncated && 'cut short']
     const marked = marks.filter(Boolean).join(', ')
     lines.push(
@@ -711,7 +712,7 @@ function renderHistory(history: ReleaseHistory): string {
       `### ${version}${marked ? ` (${marked})` : ''}`,
       '',
       `${fence}markdown`,
-      notes,
+      quoted,
       fence
     )
   }

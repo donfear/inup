@@ -371,11 +371,13 @@ describe('what is said about the vulnerabilities of a version', () => {
         })
         const action = pathToFileURL(join(process.cwd(), 'action/render-pr-body.mjs')).href
         const body = (await import(action)).render(report)
+        expect(body).toContain('**2** with a known vulnerability (**2** without an upgrade).')
         expect(body).toContain('- `fine` `^1.0.0` → `^1.5.0` (dependencies)')
-        expect(body).toContain('**2** more with a known vulnerability, but no upgrade.')
-        expect(body).toMatch(/\| `request` \| \^2\.88\.2 \| .* \| no version on offer fixes it \|/)
         expect(body).toMatch(
-          /\| `capped` \| .* \| 2\.0\.0 fixes it, `ignoreMajor` holds it back \|/
+          /\| `request` \| `\^2\.88\.2` \| .* \| no version on offer fixes it \|/
+        )
+        expect(body).toMatch(
+          /\| `capped` \| .* \| `2\.0\.0` fixes it, `ignoreMajor` holds it back \|/
         )
       },
       SLOW

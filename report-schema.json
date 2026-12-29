@@ -344,7 +344,7 @@
         },
         "installed": {
           "type": "string",
-          "description": "The version in node_modules for this manifest when the run ended. Only for vulnerable packages. For a catalog entry, the version that every scanned package.json using it has. Absent when that can't be told: it isn't installed, not everywhere the same, or Yarn Plug'n'Play is used. Never taken from outside of the project's own root."
+          "description": "The version that is installed for this manifest when the run ended: the one in node_modules or, with Yarn Plug'n'Play, in yarn.lock. overrides and resolutions can make it another one than the range asks for. Only for vulnerable packages. For a catalog entry, the version that every scanned package.json using it has. Absent when it isn't installed, not everywhere the same, or can't be told. Never taken from outside of the project's own root."
         },
         "advisoriesByVersion": {
           "$ref": "#/definitions/advisoriesByVersion"
@@ -522,7 +522,7 @@
         },
         "installed": {
           "type": "string",
-          "description": "The version in node_modules, as in `outdated`."
+          "description": "The version that is installed, as in `outdated`."
         },
         "advisoriesByVersion": {
           "$ref": "#/definitions/advisoriesByVersion"

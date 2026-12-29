@@ -134,6 +134,13 @@ describe('codeSpan', () => {
     expect(codeSpan('x ``')).toBe('``` x `` ```')
   })
 
+  it('writes long runs of backticks out, because GitHub knows no quotes of more than 80', () => {
+    const run = (length: number) => '`'.repeat(length)
+    expect(codeSpan(`${run(9)} a`)).toBe(`${run(10)} ${run(9)} a ${run(10)}`)
+    expect(codeSpan(`${run(10)} a`)).toBe(`\`${'\\u{60}'.repeat(10)} a\``)
+    expect(codeSpan(`a \`b\` ${run(80)}`)).toBe(`\`\`a \`b\` ${'\\u{60}'.repeat(80)}\`\``)
+  })
+
   it('knows the longest run of backticks', () => {
     expect(longestBacktickRun('a')).toBe(0)
     expect(longestBacktickRun('` ``` ``')).toBe(3)
