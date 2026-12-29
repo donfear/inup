@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -131,6 +131,15 @@ describe('etag-store', () => {
 
     expect(existsSync(oldGeneration)).toBe(false)
     expect(existsSync(etagCacheDir())).toBe(true)
+  })
+})
+
+describe('etag-store entries of an older inup', () => {
+  // v2 entries don't have the registry's latest tag, which reads as a registry without one.
+  it('does not read an entry written before the latest tag was kept', () => {
+    writeEtag('/pkg', 'W/"v2"', data)
+    renameSync(etagCacheDir(), join(testRoot, 'v2'))
+    expect(readEtag('/pkg')).toBeNull()
   })
 })
 

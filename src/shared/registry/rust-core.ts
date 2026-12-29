@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import envPaths from 'env-paths'
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../config'
 import { debugLog } from '../debug-logger'
-import type { ParsedVersions } from '../versions'
+import type { ParsedVersions, VersionNote } from '../versions'
 import { downloadNativeCore, nativeCoreFile, sha512Integrity } from './native-download'
 import { NATIVE_INTEGRITY } from './native-integrity'
 
@@ -33,7 +33,7 @@ import { NATIVE_INTEGRITY } from './native-integrity'
  */
 
 /** Must equal inup_core::ABI_VERSION in native/core/src/lib.rs. */
-export const CORE_ABI_VERSION = 1
+export const CORE_ABI_VERSION = 2
 
 export type CoreName = 'native' | 'js'
 
@@ -59,8 +59,9 @@ export interface RawParsed {
   latestVersion: string
   allVersions: string[]
   prereleaseVersions: string[]
-  deprecated?: string | null
-  enginesNode?: string | null
+  latestTag?: string | null
+  deprecations?: VersionNote[] | null
+  engines?: VersionNote[] | null
 }
 
 /** One native registry attempt, as `fetchPackument` reports it. */
@@ -394,7 +395,8 @@ export function toParsedVersions(parsed: RawParsed): ParsedVersions {
     latestVersion: parsed.latestVersion,
     allVersions: parsed.allVersions,
     prereleaseVersions: parsed.prereleaseVersions,
-    deprecated: parsed.deprecated ?? undefined,
-    enginesNode: parsed.enginesNode ?? undefined,
+    latestTag: parsed.latestTag ?? undefined,
+    deprecations: parsed.deprecations ?? undefined,
+    engines: parsed.engines ?? undefined,
   }
 }

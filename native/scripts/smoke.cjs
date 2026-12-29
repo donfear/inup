@@ -14,7 +14,7 @@ const os = require('node:os')
 const path = require('node:path')
 const zlib = require('node:zlib')
 
-const EXPECTED_ABI = 1
+const EXPECTED_ABI = 2
 
 const file = process.argv[2]
 if (!file) {
@@ -24,6 +24,7 @@ if (!file) {
 
 const packument = {
   name: 'smoke',
+  'dist-tags': { latest: '1.2.0' },
   versions: {
     '1.0.0': {},
     '1.10.0': { deprecated: 'use 2.x', engines: { node: '>=18' } },
@@ -36,8 +37,9 @@ const expected = {
   latestVersion: '1.10.0',
   allVersions: ['1.10.0', '1.2.0', '1.0.0'],
   prereleaseVersions: ['2.0.0-rc.1', '2.0.0-beta.2'],
-  deprecated: 'use 2.x',
-  enginesNode: '>=18',
+  latestTag: '1.2.0',
+  deprecations: [{ text: 'use 2.x', runs: [[0, 1]] }],
+  engines: [{ text: '>=18', runs: [[0, 1]] }],
 }
 
 function listen(handler) {

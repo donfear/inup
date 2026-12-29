@@ -15,6 +15,7 @@ import {
   type VerifyOptions,
 } from '../features/upgrade'
 import { countHeldPackages } from '../shared/cooldown'
+import { notOfferedLines } from '../shared/offers'
 import { PackageManagerDetector } from '../shared/package-manager'
 import { ConsoleUtils } from '../shared/terminal'
 import type {
@@ -194,6 +195,7 @@ export class UpgradeRunner {
         const notices = cooldown ? this.findCooldownNotices(selection) : []
         ConsoleUtils.showProgress('Checking for known vulnerabilities…')
         const { unfixed, unaudited } = await this.findUnfixed(latestPackages, selection, notices)
+        const notOffered = notOfferedLines(latestPackages)
         ConsoleUtils.clearProgress()
         if (progress.failed > 0) {
           // A failed registry lookup says nothing about whether the package is current.
@@ -202,7 +204,7 @@ export class UpgradeRunner {
               `⚠️  No updates found, but ${progress.failed} package(s) could not be checked — the registry lookup failed.`
             )
           )
-        } else if (unfixed.length > 0) {
+        } else if (unfixed.length > 0 || notOffered.length > 0) {
           console.log(chalk.yellow('No updates found.'))
         } else if (notices.length === 0) {
           console.log(chalk.green('✅ Everything is up to date — no upgrades needed.'))
@@ -222,6 +224,7 @@ export class UpgradeRunner {
             )
           )
         }
+        if (notOffered.length > 0) console.log(chalk.yellow(notOffered.join('\n')))
         // The picker closed without showing its "Audit failed".
         if (unaudited > 0) {
           console.log(

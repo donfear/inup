@@ -14,6 +14,9 @@ const PACKAGES: Record<string, RegistryPackage> = {
   ...Object.fromEntries(NAMES.map((name) => [name, { '2.0.0': {}, '1.5.0': {}, '1.0.0': {} }])),
   shared: { '3.0.0': {}, '2.0.0': {}, '1.0.0': {} },
   entry: { '1.5.0': {}, '1.0.0': {} },
+  // The first is where the latest tag is: what inup does not offer, and why.
+  tagged: { '1.0.0': {}, '1.5.0': {}, '1.6.0': {} },
+  given: { '1.1.0': { deprecated: 'old' }, '1.0.0': {} },
 }
 
 const vulnerable = (name: string, range: string) =>
@@ -35,6 +38,8 @@ function files() {
         shared: `^${1 + (index % 2)}.0.0`,
         [NAMES[index % NAMES.length]]: '^1.0.0',
         missing: '^1.0.0',
+        tagged: index % 2 === 0 ? '^1.0.0' : '~1.0.0',
+        given: '^1.0.0',
       },
       [index % 2 === 0 ? 'peerDependencies' : 'optionalDependencies']: { entry: 'catalog:' },
     },
@@ -65,6 +70,7 @@ describe('the reports of an unchanged project', () => {
       shared: vulnerable('shared', '<3.0.0'),
       zod: vulnerable('zod', '<2.0.0'),
       typescript: vulnerable('typescript', '<2.0.0'),
+      tagged: vulnerable('tagged', '<1.5.0'),
     })
   }, SLOW)
   afterAll(() => project.close())
@@ -81,6 +87,8 @@ describe('the reports of an unchanged project', () => {
       const first = await run([flag], { answerOrder: 1 })
 
       expect(first.stdout).toContain('chalk')
+      // The versions that are not offered are in every one of them, the fix among them.
+      expect(first.stdout + first.stderr).toContain('1.5.0')
       for (let answerOrder = 2; answerOrder <= 4; answerOrder++) {
         expect(await run([flag], { answerOrder })).toEqual(first)
       }

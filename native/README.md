@@ -62,7 +62,7 @@ Windows packages don't follow the napi-rs `win32-<arch>-msvc` suffix: npm's spam
 
 | Path | What |
 |---|---|
-| `core/` | Pure Rust: decompression, packument parse (skips everything but `versions`), node-semver strict parse/compare, cache-entry JSON |
+| `core/` | Pure Rust: decompression, packument parse (skips everything but `versions` and the `latest` tag), node-semver strict parse/compare, cache-entry JSON |
 | `napi/src/lib.rs` | Node-API surface: `abiVersion()`, `decodePackument()` |
 | `napi/src/http.rs` | Native transport: `fetchPackument()`, `cancelFetch()`, `takeReceivedBytes()` |
 | `../src/shared/registry/rust-core.ts` | On/off switch, host detection, addon resolution with TypeScript fallback, pinned-hash check of the cached addon |

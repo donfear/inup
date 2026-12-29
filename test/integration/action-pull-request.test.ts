@@ -34,6 +34,9 @@ const PACKAGES: Record<string, RegistryPackage> = {
   waiting: { '1.0.1': { hoursOld: 1 }, '1.0.0': {} },
   half: { '2.0.0': {}, '1.1.0': {}, '1.0.1': {}, '1.0.0': {} },
   strange: { '1.1.0': {}, '1.0.0': {} },
+  // The first is where the latest tag is.
+  unreleased: { '1.0.0': {}, '1.1.0': {} },
+  given: { '1.1.0': { deprecated: `${MARK} @octocat` }, '1.0.0': {} },
   ...Object.fromEntries(
     MANY.map((name) => [name, { '2.0.0': {}, '1.10.0': {}, '1.9.0': {}, '1.0.0': {} }])
   ),
@@ -55,6 +58,7 @@ const HOLES: Record<string, Hole[]> = {
   half: [hole(1005, '<1.0.1'), hole(1006, '<1.1.0', 'moderate'), hole(1007, '<2.0.0', 'low')],
   strange: [hole(1008, '<1.1.0', 'high', EVIL), hole(1010, '<1.1.0', 'low', TICKS)],
   [MANY[699]]: [hole(1009, '<1.1.0')],
+  unreleased: [hole(1011, '<1.1.0')],
 }
 
 const SLOW = 60_000
@@ -194,6 +198,24 @@ describe('the pull request of the GitHub Action', () => {
           `| Package | Current | Tried |\n|---|---|---|\n| \`all\` | \`^1.0.0\` | ${version} |\n`
         )
       }
+    },
+    SLOW
+  )
+
+  it(
+    'names what inup does not offer, and the fix among it',
+    async () => {
+      const dependencies = { unreleased: '^1.0.0', given: '^1.0.0' }
+      const { body, report } = await upgrade({ 'package.json': { name: 'app', dependencies } })
+      expect(report.notOffered.map(({ name }) => name).sort()).toEqual(['given', 'unreleased'])
+      expect(body).not.toContain('Everything is up to date')
+      expect(sectionIn(body, '🚫 Newer versions that inup does not offer')).toEqual([
+        `- \`given\` \`1.1.0\` (current \`^1.0.0\`): deprecated: \`${MARK} @octocat\``,
+        "- `unreleased` `1.1.0` (current `^1.0.0`): above the registry's latest tag (`1.0.0`)",
+      ])
+      expect(body).toContain(
+        "| `1.1.0` fixes it, but inup does not offer it, because it is above the registry's latest tag (`1.0.0`) |"
+      )
     },
     SLOW
   )

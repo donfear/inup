@@ -1,4 +1,4 @@
-import type { HeldFix, IgnoredFix, VulnerabilitySeverity } from '../../shared/types'
+import type { HeldFix, IgnoredFix, NotOfferedFix, VulnerabilitySeverity } from '../../shared/types'
 
 export interface HeadlessAdvisory {
   id: number
@@ -21,5 +21,6 @@ export interface HeadlessVulnerability {
   fixUnknown?: true // The registry could not be asked about every newer version: a false above may mean unknown
   heldFix?: HeldFix // The release-age cooldown holds back a version that fixes what no upgrade on offer does
   ignoredFix?: IgnoredFix // The cooldown and ignoreMajor both hold back a version that fixes what nothing else does
+  notOfferedFix?: NotOfferedFix // The same for a version that inup does not offer: see `notOffered` in the report
   advisories: HeadlessAdvisory[]
 }

@@ -1,11 +1,12 @@
 import * as semver from 'semver'
 import { formatAge } from '../../shared/duration'
 import { checkNodeEngineCompatibility } from '../../shared/engines'
+import { describeNotOffered } from '../../shared/offers'
 import { isPackageName } from '../../shared/package-names'
 import { shellArgument } from '../../shared/shell-argument'
 import { longestBacktickRun, writeOutLongRuns } from '../../shared/untrusted-text'
 import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
-import { isAffected, type VersionAdvisory, worstFirst } from '../audit'
+import { isAffected, unofferedFixInRange, type VersionAdvisory, worstFirst } from '../audit'
 import type { ReleaseHistory } from '../changelog'
 import { quoted } from './quoted-report'
 import type {
@@ -70,9 +71,10 @@ type Entry = HeadlessReportEntry &
 /** What a vulnerable package needs, in the order of the report. */
 const OUTLOOKS = {
   compatible: 'a compatible update fixes it',
-  beyond: 'only an update outside the declared range fixes it',
-  breaking: 'only a breaking update fixes it',
+  beyond: 'an update outside the declared range fixes it',
+  breaking: 'a breaking update fixes it',
   held: 'the fix is held back',
+  notOffered: 'the fix is a version that inup does not offer',
   none: 'no update fixes everything',
   unknown: 'whether an update fixes it was not checked',
 }
@@ -118,6 +120,7 @@ export function renderAgentReport(
     section('Breaking updates', rowLines(rest.filter((row) => !row.compatible && row.breaks))),
     section('Peer ranges, which inup never writes', rowLines(rows.filter((row) => row.peer))),
     section(...cooldownLines(report)),
+    section('Newer versions that inup does not offer', notOfferedLines(report)),
     section('Not checked', uncheckedLines(report, rows)),
     ...(report.changelogs ?? []).map(renderHistory),
   ]
@@ -156,8 +159,8 @@ function toRows(entries: Entry[]): Row[] {
     const breaks = beyond !== undefined && isBreakingUpgrade(declared, beyond)
     const holes = [declaredIsVulnerable, ...advisories.map(({ id }) => id)]
     const { reason, vulnerability, heldByCooldown, installedInCooldown } = entry
-    const { heldFix, ignoredFix } = vulnerability ?? {}
-    const fixes = [heldFix?.version, ignoredFix?.version]
+    const { heldFix, ignoredFix, notOfferedFix, fixUnknown } = vulnerability ?? {}
+    const fixes = [heldFix?.version, ignoredFix?.version, notOfferedFix?.version, fixUnknown]
     const held = [reason, ...fixes, reason && heldByCooldown?.version]
     const fresh = installedInCooldown?.publishedAt
     const key = [entry.name, peer, compatible, beyond, breaks, ...holes, ...held, fresh].join()
@@ -204,22 +207,29 @@ function openAdvisories(
   }
 }
 
-/** Which version fixes everything, as far as the registries were asked about it. */
-function outlookOf({ compatible, beyond, breaks, known, installed, entry }: Row): string {
-  const { majorIgnored, latest, vulnerability } = entry
-  const targets = { compatible, [breaks ? 'breaking' : 'beyond']: beyond }
-  const isFix = (version: string | undefined) =>
+/** Whether a version fixes everything, as far as the registries were asked about it. */
+function isFix({ known, installed }: Row, version: string | undefined): boolean {
+  return (
     version !== undefined &&
     known.get(version)?.length === 0 &&
     // One that is older than the installed version is no way forward.
     ![...installed].some((one) => one !== undefined && newer(one, version))
-  const [fix] = Object.entries(targets).find(([, version]) => isFix(version)) ?? []
+  )
+}
+
+/** Which version fixes everything. */
+function outlookOf(row: Row): string {
+  const { compatible, beyond, breaks, known, entry } = row
+  const { majorIgnored, latest, vulnerability } = entry
+  const targets = { compatible, [breaks ? 'breaking' : 'beyond']: beyond }
+  const [fix] = Object.entries(targets).find(([, version]) => isFix(row, version)) ?? []
   if (fix) return fix
-  if (vulnerability?.heldFix || vulnerability?.ignoredFix || (majorIgnored && isFix(latest))) {
+  if (vulnerability?.heldFix || vulnerability?.ignoredFix || (majorIgnored && isFix(row, latest))) {
     return 'held'
   }
+  if (vulnerability?.notOfferedFix) return 'notOffered'
   const unknown = Object.values(targets).some((version) => version && !known.has(version))
-  return unknown || entry.reason === 'notChecked' ? 'unknown' : 'none'
+  return unknown || vulnerability?.fixUnknown || entry.reason === 'notChecked' ? 'unknown' : 'none'
 }
 
 /** `version` when it is newer than what `than` pins or starts at. */
@@ -243,8 +253,8 @@ function describe(row: Row, detailed: boolean): string[] {
 
   const facts = []
   const isVulnerable = advisories.length > 0
-  const { heldFix, ignoredFix } = entry.vulnerability ?? {}
-  const held = isVulnerable ? [heldFix?.version, ignoredFix?.version] : []
+  const { heldFix, ignoredFix, notOfferedFix } = entry.vulnerability ?? {}
+  const held = isVulnerable ? [heldFix, ignoredFix, notOfferedFix].map((fix) => fix?.version) : []
   if (isVulnerable) facts.push(vulnerabilityFact(advisories, detailed) + installedNote(row))
   for (const version of [compatible, beyond, ...held]) {
     const own = (version && row.known.get(version)) || []
@@ -254,7 +264,7 @@ function describe(row: Row, detailed: boolean): string[] {
     const too = isVulnerable ? ' too' : ''
     facts.push(`${version} has ${holes}${too}: ${vulnerabilityFact(more, false)}`)
   }
-  if (isVulnerable) facts.push(...noFixFacts(row))
+  if (isVulnerable) facts.push(...noFixFacts(row), ...nearerFixFacts(row))
   if (compatible && [...row.declared].some((one) => isBreakingUpgrade(one, compatible))) {
     facts.push(`the range allows ${compatible}, but every 0.0.x release may break something`)
   }
@@ -309,8 +319,9 @@ function installedNote({ installed, known, declaredIsVulnerable }: Row): string 
 }
 
 /** Why there is no update for a vulnerable package, as far as it isn't ignoreMajor, and what is left. */
-function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
-  const { reason, vulnerability, heldByCooldown, installedInCooldown } = entry
+function noFixFacts(row: Row): string[] {
+  const { declared, compatible, beyond, advisories, known, entry } = row
+  const { reason, vulnerability, heldByCooldown, installedInCooldown, notOffered } = entry
   const left = (minutes: number) => (minutes > 0 ? ` (${formatAge(minutes)} left)` : '')
   // Seen from where the package stands now, which after --apply is not what the entry counts.
   const does = (version: string) => {
@@ -319,10 +330,21 @@ function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
     return own?.length === 0 ? `${version} fixes it` : `${version} fixes ${fixed.length} of them`
   }
   const facts = []
+  // The heading says that others were not checked. These were.
+  const checked = [compatible, beyond].filter((version) => version && known.get(version)?.length)
+  if (outlookOf(row) === 'unknown' && checked.length > 0) {
+    facts.push(`${checked.join(' and ')} ${checked.length > 1 ? 'do' : 'does'} not fix everything`)
+  }
   if (vulnerability?.ignoredFix) {
     const { version, eligibleInMinutes } = vulnerability.ignoredFix
     facts.push(
       `${does(version)}, but ignoreMajor in the config and the release-age cooldown hold it back${left(eligibleInMinutes)}`
+    )
+  }
+  if (vulnerability?.notOfferedFix) {
+    const { notOfferedFix } = vulnerability
+    facts.push(
+      `${does(notOfferedFix.version)}, but inup does not offer it, because it is ${describeNotOffered(notOfferedFix)}`
     )
   }
   if (vulnerability?.heldFix) {
@@ -342,10 +364,12 @@ function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
     facts.push(
       `${version} ${verdict} and is held back by the release-age cooldown${left(eligibleInMinutes)}`
     )
-  } else if (isNewest && !heldByCooldown && reason !== 'notChecked') {
+  } else if (isNewest && !heldByCooldown && !notOffered && reason !== 'notChecked') {
     facts.push('there is no newer version')
   } else if (reason === 'noFix' && !entry.majorIgnored) {
-    facts.push('no newer version fixes it')
+    // npm says nothing about prereleases, so neither does this.
+    const isUnclear = notOffered?.some(({ version }) => semver.prerelease(version) !== null)
+    facts.push(isUnclear ? 'no version on offer fixes it' : 'no newer version fixes it')
   }
   if (installedInCooldown) {
     facts.push(
@@ -353,6 +377,18 @@ function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
     )
   }
   return facts
+}
+
+/** Where only an update outside the range is on offer: the version in it that has the fix as well. */
+function nearerFixFacts(row: Row): string[] {
+  if (isFix(row, row.compatible) || !isFix(row, row.beyond)) return []
+  const [declared] = row.declared
+  const nearer = unofferedFixInRange(declared, row.entry.notOffered, (one) => isFix(row, one))
+  return nearer
+    ? [
+        `${nearer.version} fixes it too, but inup does not offer it, because it is ${describeNotOffered(nearer)}`,
+      ]
+    : []
 }
 
 function vulnerabilityFact(advisories: VersionAdvisory[], detailed: boolean): string {
@@ -578,6 +614,11 @@ function nextSteps(
       "- Where a fix is held back, the project's own rules do that. Tell the user which version has it, and don't install it another way."
     )
   }
+  if (reported.has('notOffered')) {
+    steps.push(
+      '- Where inup does not offer the version with the fix, tell the user which one it is and why. Whether to take it is for them to decide.'
+    )
+  }
   if (reported.has('none')) {
     steps.push(
       '- Where no update fixes a vulnerability, read the advisory: it may not apply to how the package is used here. Replacing the package is for the user to decide.'
@@ -664,17 +705,28 @@ function cooldownLines({
   return [title, [...held.values()]]
 }
 
+/** One line for each version, however many manifests declare the package. */
+function notOfferedLines({ notOffered }: HeadlessReport): string[] {
+  const lines = notOffered.map((one) => {
+    const message = one.deprecated ? `: ${one.deprecated}` : ''
+    return `- ${one.name} ${one.version}: ${describeNotOffered(one)}${message}`
+  })
+  return [...new Set(lines)]
+}
+
 function uncheckedLines(
   { failed, unaudited, unreadable, ignored }: HeadlessReport,
   rows: Row[]
 ): string[] {
   const line = (what: string, all: string[]) =>
     all.length > 0 ? [`- ${what}: ${listSome(all)}`] : []
-  // Rows without the advisories of a version they name, although there was an audit.
+  // Rows without the advisories of a version they name, or of one that may be the fix, although there
+  // was an audit.
   const halfAudited = rows.filter(
     ({ installed, compatible, beyond, known, entry }) =>
       entry.advisoriesByVersion &&
-      [...installed, compatible, beyond].some((version) => version && !known.has(version))
+      (entry.vulnerability?.fixUnknown ||
+        [...installed, compatible, beyond].some((version) => version && !known.has(version)))
   )
   return [
     ...line(
