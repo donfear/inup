@@ -249,12 +249,24 @@ export const ROWS: Record<string, Row[]> = {
       }
     ),
 
-    keptBack(
-      'a private member that npm would not link',
+    lookedUp('npm takes a version that a private member does not have', 'npm@11.6.2', {
+      ...PRIVATE,
+      ...TWO,
+    }),
+    lookedUp(
+      'a private member that declares its own name, as in apps/storybook',
       'npm@11.6.2',
-      { ...PRIVATE, ...TWO },
+      {},
       {
-        unlikeTheTool: true,
+        files: {
+          'work/packages/app/package.json': {
+            ...APP,
+            name: SECRET,
+            version: '0.0.0',
+            private: true,
+          },
+          'work/packages/secret/package.json': { name: 'other', version: '1.0.0' },
+        },
       }
     ),
     keptBack('a private member that pnpm does not link', PNPM_12, PRIVATE, {

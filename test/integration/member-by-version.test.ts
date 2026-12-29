@@ -116,9 +116,45 @@ describe('a dependency on a member of the workspace, by version', () => {
   )
 
   it(
+    'looks a private member up for a version that it does not have, and says so',
+    async () => {
+      cli.write('packages/ui/package.json', { name: 'ui', version: '0.0.0', private: true })
+
+      const { stdout, stderr, exitCode } = await cli.inup(['--check'])
+
+      expect(exitCode).toBe(1)
+      expect(stdout).toContain('1.9.0')
+      expect(stderr).toContain('packages/ui is 0.0.0')
+    },
+    SLOW
+  )
+
+  it(
+    'is looked up where the package declares its own name, without a word about it',
+    async () => {
+      cli.write('packages/app/package.json', { name: 'app' })
+      cli.write('packages/ui/package.json', {
+        name: 'ui',
+        version: '0.0.0',
+        private: true,
+        devDependencies: { ui: '^1.0.0' },
+      })
+
+      const { stdout, stderr } = await cli.inup(['--json'])
+
+      const { outdated } = JSON.parse(stdout)
+      expect(outdated.map((entry: { name: string }) => entry.name)).toEqual(['ui'])
+      expect(stderr).not.toContain('`ui`')
+    },
+    SLOW
+  )
+
+  it(
     'says why a private member that is not linked was not looked up',
     async () => {
-      cli.write('packages/ui/package.json', { name: 'ui', version: '2.0.0', private: true })
+      cli.write('package.json', { name: 'root', private: true, packageManager: 'pnpm@12.31.0' })
+      cli.write('pnpm-workspace.yaml', 'packages: [packages/*]\n')
+      cli.write('packages/ui/package.json', { name: 'ui', version: '1.0.0', private: true })
 
       const { stdout, stderr, exitCode } = await cli.inup(['--check'])
 

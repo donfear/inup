@@ -93,12 +93,15 @@ const hasWorkspace = (one: UpgradeCase) => one.manifests.some(isMember) || one.c
  * npm, Yarn and Bun link a member whose version fits, so the registry has no say. pnpm has to be
  * told to, which the lab never does.
  */
-const isLocal = (one: UpgradeCase, { own }: Manifest, { name, spec }: Declaration) =>
-  !own &&
+const isLocal = (one: UpgradeCase, manifest: Manifest, { name, spec }: Declaration) =>
+  !manifest.own &&
   one.manager !== 'pnpm' &&
   one.manifests.some(
     (other) =>
-      isMember(other) && other.is?.name === name && semver.satisfies(other.is.version, spec)
+      other !== manifest &&
+      isMember(other) &&
+      other.is?.name === name &&
+      semver.satisfies(other.is.version, spec)
   )
 const pathOf = ({ dir }: Manifest) => posix.join(dir, 'package.json')
 const catalogOf = (spec: string) => (spec === 'catalog:' ? 'default' : spec.slice(8))

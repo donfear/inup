@@ -138,6 +138,12 @@ describe('changesOf a member that others depend on by version', () => {
     expect(files(version, over)).toEqual(['package.json', 'examples/demo/package.json'])
   })
 
+  it('takes the registry for what a member declares under its own name', () => {
+    const one = repository()
+    one.manifests[1].is = { name: 'pkg', version: '1.2.3' }
+    expect(changesOf(one).map(({ file }) => file)).toEqual(['packages/one/package.json'])
+  })
+
   it('gives the member its name and version', () => {
     const one = repository()
     one.manifests[1].is = { name: 'pkg', version: '1.2.3' }

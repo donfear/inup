@@ -40,11 +40,11 @@ Take `"@acme/ui": "^1.0.0"` in one package of a workspace, where `@acme/ui` is a
 | pnpm 10 and newer | when `linkWorkspacePackages` is `true` in `pnpm-workspace.yaml` (pnpm 10 also reads `.npmrc`) |
 
 - **Linked:** inup leaves it alone. It isn't looked up, checked for advisories or listed. That holds for pnpm as well, although pnpm takes a newer version from the registry when there is one and `preferWorkspacePackages` is off: inup doesn't write that version for you.
-- **Not linked**, because the range doesn't fit your version or pnpm isn't told to link: the dependency comes from the registry, so inup checks and upgrades it like any other. A warning names it, and the version your own package has.
-- **Not linked, and your package has `"private": true`:** its name is never sent to a registry. It is listed as not checked, with the reason, and `--check` exits `2`.
-- **pnpm, and nothing says which version:** without `packageManager` in package.json or a `pnpm-lock.yaml`, pnpm versions differ in what they link. inup doesn't send the name, and says so.
+- **The range doesn't fit your version:** your package manager asks the registry for that name, so inup checks and upgrades it like any other, also when your package is private. A warning names it, and the version your own package has.
+- **The range fits, but pnpm isn't told to link:** the dependency comes from the registry too, with the same warning. If your package has `"private": true`, though, its name is not sent: it is listed as not checked, with the reason, and `--check` exits `2`. The same goes for a folder of the repository that isn't a member of the workspace.
+- **pnpm, and nothing says which version:** when the range fits, and there is no `packageManager` in package.json and no `pnpm-lock.yaml`, pnpm versions differ in what they link. inup doesn't send the name, and says so.
 
-An alias (`npm:`), `workspace:`, `link:` and `file:` are left as written, whatever their name is.
+A package that depends on its own name, such as `apps/storybook` that declares `storybook`, means the one on the registry, and is checked as usual. An alias (`npm:`), `workspace:`, `link:` and `file:` are left as written, whatever their name is.
 
 ## How does inup know which package manager to use?
 
@@ -106,7 +106,7 @@ If nothing names a registry for a package, it is looked up on registry.npmjs.org
 - **Its registry is set somewhere else**: in pnpm's own global files (`config.yaml`, `auth.ini` and `rc` in pnpm's config folder), a `pnpm_config_…` variable, a `.env` file, or in the file of another package manager than the one the project uses. inup doesn't read registries from those. Add a line `@acme:registry=https://…` to the `.npmrc` of the project or your own.
 - **Its registry is set in a file that the project's `.npmrc` names with `globalconfig=`.** inup follows that for npm, but not for pnpm 9, which does it, too. Put the line into your own `.npmrc`.
 - **Its registry is set in the config of a separate project below the folder where you start inup.** Only the config of the folder you start in counts. Start inup in that project, or name it with `--dir`.
-- **It is a package of your workspace that isn't linked and doesn't have `"private": true`.** inup looks it up like any other, because your package manager does. See [dependencies between the packages of a workspace](#what-about-dependencies-between-the-packages-of-my-workspace).
+- **It is a package of your workspace that your package manager fetches from the registry**, for a version your package doesn't have, or because pnpm isn't told to link and the package doesn't have `"private": true`. inup looks it up like any other, because your package manager does. See [dependencies between the packages of a workspace](#what-about-dependencies-between-the-packages-of-my-workspace).
 - **A variable names the public registry.** `npm_config_registry` counts more than a `registry=` in any `.npmrc`, as in npm, except with pnpm 11 and newer. A registry for the scope still beats it.
 - **Your registry redirects to the public one.** A redirect is followed, and the request repeats the names.
 

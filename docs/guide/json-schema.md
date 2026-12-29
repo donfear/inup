@@ -224,7 +224,7 @@ Like `heldByCooldown`, the array carries one entry per location and `summary.fai
 
 A failed lookup for one of the repo's own packages — a name matching the `name` of any `package.json` inup scanned — is not listed: a workspace package referenced by a version range rather than `workspace:` is often private and never published, so the registry not having it is expected. Local packages the registry does have are checked like any other.
 
-A dependency that your package manager links to a package of the workspace is not looked up and appears nowhere in the report. One on a private package of the workspace that is not linked is in `failed`, because its name is never sent to a registry ([which ones are linked](faq.md#what-about-dependencies-between-the-packages-of-my-workspace)).
+A dependency that your package manager links to a package of the workspace is not looked up and appears nowhere in the report. One whose range fits a private package of the workspace but is not linked, or one where that can't be told, is in `failed`, because its name is not sent to a registry ([which ones are linked](faq.md#what-about-dependencies-between-the-packages-of-my-workspace)).
 
 ## `UnreadableManifest`
 

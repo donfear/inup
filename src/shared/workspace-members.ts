@@ -22,9 +22,11 @@ interface Workspace {
 }
 
 /**
- * What a dependency by version on a member of the workspace is to the package manager:
- * `linked` takes the member, so there is nothing to look up. `registry` means the name is like any
- * other. `withheld` is not linked as far as anybody knows, and its name is kept from the registry.
+ * What becomes of a dependency by version that has the name of a member of the workspace:
+ * `linked` takes the member, so there is nothing to look up. `registry` means the package manager
+ * asks the registry for the name, so inup does too. `withheld` means the range fits the member, so
+ * the project's own package is meant, but it is private and not linked, or nobody can tell whether it
+ * is linked: the name is kept from the registry.
  */
 export type MemberUse = 'linked' | 'registry' | 'withheld'
 
@@ -123,13 +125,13 @@ export class WorkspaceMembers {
   use(path: string, name: string, spec: string): MemberUse {
     const folder = dirname(path)
     const where = `\`${name}\` ${spec} in ${shown(this.cwd, path)}`
+    // As the package managers match it: a prerelease only where the range names one.
+    const fits = (member: Member) => semver.satisfies(member.version ?? '', spec)
     const own = this.rootsOf(folder).flatMap((root) => {
       const workspace = this.workspaces.get(root)
       const member = workspace?.members.get(name)
       if (!workspace || !member || member.folder === folder) return []
-      // As the package managers match it: a prerelease only where the range names one.
-      const fits = semver.satisfies(member.version ?? '', spec)
-      return [{ ...workspace, member, fits }]
+      return [{ ...workspace, member, fits: fits(member) }]
     })
 
     if (own.some(({ fits, links }) => fits && links === true)) {
@@ -147,12 +149,13 @@ export class WorkspaceMembers {
       )
       return 'withheld'
     }
-    // A private member's name is kept from the registry for everything in the workspace's folder.
-    const kept = [...this.workspaces]
+    // A private member that the range fits is kept from the registry for everything in the
+    // workspace's folder. For a version it does not have, the package managers ask the registry.
+    const inside = [...this.workspaces]
       .filter(([root]) => isWithin(root, folder))
       .flatMap(([, { members }]) => members.get(name) ?? [])
-      .find((member) => member.private)
-    const secret = own.find(({ member }) => member.private)?.member ?? kept
+      .find((member) => member.private && member.folder !== folder && fits(member))
+    const secret = own.find((one) => one.fits && one.member.private)?.member ?? inside
     if (secret) {
       this.withheld.add(`${where}: ${described(secret)} and private, and is not linked here`)
       return 'withheld'

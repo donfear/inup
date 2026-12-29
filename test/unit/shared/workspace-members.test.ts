@@ -140,16 +140,55 @@ describe('WorkspaceMembers', () => {
     ])
   })
 
-  it('keeps the name of a private member that does not fit', async () => {
-    manifest('packages/ui', { name: 'ui', version: '2.0.0', private: true })
+  it('looks a private member up for a version that it does not have, as the tools do', async () => {
+    manifest('packages/ui', { name: 'ui', version: '0.0.0', private: true })
 
-    const { result, withheld } = await use('packages/app', 'ui', '^1.0.0')
+    const { result, withheld, fetched } = await use('packages/app', 'ui', '^1.0.0')
+
+    expect(result).toBe('registry')
+    expect(withheld).toEqual([])
+    expect(fetched).toEqual(['`ui` ^1.0.0 in packages/app/package.json (packages/ui is 0.0.0)'])
+  })
+
+  it('looks it up for a project that is no member, too', async () => {
+    manifest('packages/ui', { name: 'ui', version: '0.0.0', private: true })
+    manifest('examples/one', {})
+
+    expect((await use('examples/one', 'ui', '^1.0.0')).result).toBe('registry')
+  })
+
+  it('keeps the name of a private member that fits and that pnpm does not link', async () => {
+    rmSync(join(root, 'package-lock.json'))
+    manifest('.', { name: 'root', private: true, packageManager: 'pnpm@12.31.0' })
+    write('pnpm-workspace.yaml', 'packages: [packages/*]')
+    manifest('packages/ui', { name: 'ui', version: '1.0.0', private: true })
+
+    const { result, withheld } = await use(
+      'packages/app',
+      'ui',
+      '^1.0.0',
+      PackageManagerDetector.getInfo('pnpm')
+    )
 
     expect(result).toBe('withheld')
     expect(withheld).toEqual([
-      '`ui` ^1.0.0 in packages/app/package.json: packages/ui is 2.0.0 and private, and is not linked here',
+      '`ui` ^1.0.0 in packages/app/package.json: packages/ui is 1.0.0 and private, and is not linked here',
     ])
   })
+
+  // `storybook` in `apps/storybook`, or an example folder called `jest`.
+  it.each(['0.0.0', '1.0.0'])(
+    'looks up what a private member at %s declares under its own name, and says nothing',
+    async (version) => {
+      manifest('packages/ui', { name: 'ui', version, private: true })
+
+      const { result, withheld, fetched } = await use('packages/ui', 'ui', '^1.0.0')
+
+      expect(result).toBe('registry')
+      expect(withheld).toEqual([])
+      expect(fetched).toEqual([])
+    }
+  )
 
   it('keeps it for all that lies in the folder of the workspace, but not for what lies outside', async () => {
     manifest('packages/ui', { name: 'ui', version: '1.0.0', private: true })
