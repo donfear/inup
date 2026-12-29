@@ -127,10 +127,10 @@ is a request without the list of packages. A package with `auditFailed` and no `
 be clean. `summary.vulnerable` counts the packages that were checked, and is `null` when none of them
 could be. inup also writes a warning to stderr naming each registry that failed.
 
-inup asks twice. The first request is about the declared version of every package. The second is
-about the installed and the newer versions of the vulnerable ones, because a registry only answers
-for the versions it is asked about: `<1.2.0` in an answer doesn't mean that `1.3.0` is safe. When the
-second request fails, the vulnerability is still reported, with `fixUnknown: true`.
+The first request is about the declared version of every package. When one of them is vulnerable,
+inup asks again, about the installed and the newer versions of those, because a registry only answers
+for the versions it is asked about: `<1.2.0` in an answer doesn't mean that `1.3.0` is safe. When a
+later request fails, the vulnerability is still reported, with `fixUnknown: true`.
 
 ## `VulnerableWithoutUpdate`
 
