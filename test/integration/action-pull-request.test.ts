@@ -399,6 +399,10 @@ describe('the pull request of the GitHub Action', () => {
       expect(report.summary).toMatchObject({ outdated: 1, vulnerable: 2, heldFixes: 1 })
       expect(body).toContain('**2** with a known vulnerability (**2** without an upgrade).')
       expect(body).toContain('> - `waiting` `^1.0.0` → **`1.0.1`** — 1 advisory(ies), ')
+      expect(body).toContain('(7d, from `--minimum-release-age`)')
+      expect(body).toContain(
+        ' To take it now: add `waiting@1.0.1` to `minimumReleaseAgeExclude` in the inup config file.\n'
+      )
       expect(body).toContain('| `stuck` | `^1.0.0` | 1 advisory(ies), ')
     },
     SLOW

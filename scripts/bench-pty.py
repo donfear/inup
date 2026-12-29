@@ -28,6 +28,8 @@ if pid == 0:
 def stop(signum, _frame):
     try:
         os.killpg(pid, signal.SIGKILL)
+        # macOS keeps a process that dies until somebody has read what it drew, and nobody does now.
+        os.close(fd)
         os.waitpid(pid, 0)  # gone, not just dying, before this process exits
     except (ProcessLookupError, ChildProcessError):
         pass

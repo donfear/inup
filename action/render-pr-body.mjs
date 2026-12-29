@@ -423,10 +423,32 @@ function advisoriesFound(entries, advisories) {
 
 // ---- Warnings, above everything else ----
 
+/** Where a setting of the cooldown is: a flag or a file is code, inup's own config is words. */
+const settingPlace = (place) =>
+  place === 'the inup config file' ? md`the inup config file` : md`${place}`
+
+// What `takeEarlyHint` in src/shared/cooldown.ts writes: one setting to change, or two.
+const SETTING = String.raw`"([^"]*)" to ([\w-]+) in (the inup config file|[^\s"]+)`
+const TAKE_EARLY = new RegExp(`^add ${SETTING}(?: and ${SETTING})?$`)
+
+/**
+ * How to take a held version now, with code only for what is typed. The words around the names are
+ * repeated here, so nothing of the report is outside of a quote. A sentence of another form, as
+ * another version of inup may write it, is quoted whole.
+ */
+function howToTake(sentence) {
+  const found = TAKE_EARLY.exec(sentence)
+  if (!found) return md`${sentence}`
+  const change = ([name, key, place]) => md`${name} to ${key} in ${settingPlace(place)}`
+  const second = found[4] === undefined ? NOTHING : md` and ${change(found.slice(4))}`
+  return md`add ${change(found.slice(1, 4))}${second}`
+}
+
 /** The cooldown in force and who set it: it may be the package manager's, not this Action's input. */
 function cooldownLabel({ cooldown }) {
   if (!cooldown) return md`release-age cooldown`
-  const source = cooldown.source === undefined ? NOTHING : md`, from ${cooldown.source}`
+  const { source: set } = cooldown
+  const source = set === undefined ? NOTHING : md`, from ${settingPlace(set)}`
   return md`release-age cooldown (${age(cooldown.minimumReleaseAge)}${source})`
 }
 
@@ -472,7 +494,7 @@ function heldFixWarning(report, limit) {
     const some = clears === count && !adds ? NOTHING : md`, ${fixDoes(heldFix, count)}`
     const left = eligibleInMinutes > 0 ? md`, ${age(eligibleInMinutes)} left` : NOTHING
     const more = versions > 1 ? md` (+${versions - 1} more held)` : NOTHING
-    return md`- ${name} ${listed(declared, limit)} → **${version}** — ${count} advisory(ies)${some}, highest ${severityBadge(highestSeverity)}, published ${age(ageMinutes)} ago${left}${more}. To take it now: ${takeEarly}.${beyondNote(vulnerability)}`
+    return md`- ${name} ${listed(declared, limit)} → **${version}** — ${count} advisory(ies)${some}, highest ${severityBadge(highestSeverity)}, published ${age(ageMinutes)} ago${left}${more}. To take it now: ${howToTake(takeEarly)}.${beyondNote(vulnerability)}`
   }
   return caution(
     md`The ${cooldownLabel(report)} holds back the fix for a known vulnerability. It is **not applied**.`,

@@ -297,6 +297,13 @@ describe.skipIf(process.platform === 'win32')('timePicker', () => {
       start('while true; do printf x; sleep 0.05; done', { limitMs: 800 })
     ).rejects.toThrow('still busy')
   })
+
+  // Without a pause there is always something left to read, and macOS keeps the picker until then.
+  it('stops a picker in the middle of drawing', async () => {
+    await expect(start('while true; do printf xxxx; done', { limitMs: 800 })).rejects.toThrow(
+      'still busy'
+    )
+  })
 })
 
 describe('inspectFixture', () => {

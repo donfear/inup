@@ -76,7 +76,8 @@ describe('vulnerable packages without an update, under a release-age cooldown', 
     // What the GitHub Action makes of it.
     const body = render(report)
     for (const name of ['fresh', 'waiting', 'stuck']) {
-      expect(body.match(new RegExp(`\`${name}\``, 'g')), name).toHaveLength(1)
+      // How to take a held version names it as well: "add `waiting` to …".
+      expect(body.match(new RegExp(`(?<!add )\`${name}\``, 'g')), name).toHaveLength(1)
     }
     expect(body.match(/\[!CAUTION\]/g)).toHaveLength(2)
     expect(body).toContain('**3** with a known vulnerability (**3** without an upgrade).')

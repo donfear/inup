@@ -146,9 +146,8 @@ describe('httpRequest', () => {
   })
 
   it('rejects with the socket error when nothing listens', async () => {
-    const { port } = await serve(() => {})
-    await new Promise((resolve) => servers.pop()?.close(resolve))
-    const error = await get(`http://127.0.0.1:${port}`).catch((e: unknown) => e)
+    // Port 1, not one that was just freed: another test's server can be given that one.
+    const error = await get('http://127.0.0.1:1').catch((e: unknown) => e)
     expect(error).toMatchObject({ code: 'ECONNREFUSED' })
   })
 

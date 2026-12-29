@@ -57,8 +57,10 @@ export function measure(
   }))
   const open = frames.findIndex((frame) => frame.picker.view === 'list')
   const lists = open === -1 ? [] : frames.slice(open)
+  // Some versions show the first packages before they say that they load more.
+  const lastLoading = lists.findLastIndex(({ picker }) => picker.loading !== null)
   const done = lists.findIndex(
-    ({ picker }) => picker.view === 'list' && !picker.loading && (picker.total ?? 0) > 0
+    ({ picker }, index) => index > lastLoading && picker.view === 'list' && (picker.total ?? 0) > 0
   )
   const loading = done === -1 ? lists : lists.slice(0, done + 1)
 

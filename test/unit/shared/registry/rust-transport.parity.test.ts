@@ -208,11 +208,8 @@ describe.skipIf(!built && !required)('native transport parity', () => {
   })
 
   it('reports a refused connection as transient', async () => {
-    const closed = createServer()
-    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve))
-    const port = (closed.address() as AddressInfo).port
-    await new Promise((resolve) => closed.close(resolve))
-    const outcome = await transport.fetch({ url: `http://127.0.0.1:${port}/x`, cacheFile: null })
+    // Port 1, not one that was just freed: another test's server can be given that one.
+    const outcome = await transport.fetch({ url: 'http://127.0.0.1:1/x', cacheFile: null })
     expect(outcome).toMatchObject({ kind: 'transient', errorClass: 'connect' })
   })
 
