@@ -10,6 +10,10 @@ import { loadYaml, PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 /** package name → the version selectors its patches are pinned to (`16.3.5`, `^2.0.0`). */
 type PatchSelectors = Map<string, string[]>
 
+interface PnpmManifest {
+  pnpm?: { patchedDependencies?: unknown } | null
+}
+
 /**
  * The version-pinned entries of pnpm's `patchedDependencies`.
  *
@@ -22,8 +26,15 @@ type PatchSelectors = Map<string, string[]>
  */
 export class PnpmPatches {
   private readonly byDir = new Map<string, PatchSelectors>()
+  /** The `patchedDependencies` in each package.json that the scan has read. */
+  private readonly inManifests = new Map<string, unknown>()
 
   constructor(private readonly places: InstallPlaces) {}
+
+  /** The scan has read the package.json in `dir`, so it isn't read again. */
+  scanned(dir: string, manifest: object): void {
+    this.inManifests.set(dir, (manifest as PnpmManifest).pnpm?.patchedDependencies)
+  }
 
   /** The version selectors `name`'s patches are pinned to, for the project in `startDir`. */
   pinsFor(startDir: string, name: string): string[] | undefined {
@@ -40,7 +51,10 @@ export class PnpmPatches {
   private selectorsIn(dir: string): PatchSelectors {
     let selectors = this.byDir.get(dir)
     if (!selectors) {
-      selectors = loadPatchSelectors(dir)
+      const inManifest = this.inManifests.has(dir)
+        ? { patched: this.inManifests.get(dir) }
+        : undefined
+      selectors = loadPatchSelectors(dir, inManifest)
       this.byDir.set(dir, selectors)
     }
     return selectors
@@ -62,24 +76,27 @@ export function findBlockingPatch(
 
 /**
  * Read `patchedDependencies` from the project rooted at `rootDir`: its pnpm-workspace.yaml, and
- * the `pnpm` field of the package.json beside it (where pnpm < 10 keeps the setting).
- * A missing or broken file means no patches — it must never break an upgrade.
+ * the `pnpm` field of the package.json beside it (where pnpm < 10 keeps the setting), unless the
+ * caller has what that says. A missing or broken file means no patches — it must never break an
+ * upgrade.
  */
-function loadPatchSelectors(rootDir: string): PatchSelectors {
+function loadPatchSelectors(rootDir: string, inManifest?: { patched: unknown }): PatchSelectors {
   const selectors: PatchSelectors = new Map()
+  const add = (patched: unknown) => {
+    if (!patched || typeof patched !== 'object' || Array.isArray(patched)) return
+    for (const key of Object.keys(patched)) {
+      // A leading `@` belongs to a scoped name; only a later one separates the selector.
+      const at = key.lastIndexOf('@')
+      if (at <= 0) continue
+      const selector = key.slice(at + 1)
+      if (semver.validRange(selector) === null) continue
+      const name = key.slice(0, at)
+      selectors.set(name, [...(selectors.get(name) ?? []), selector])
+    }
+  }
   const collect = (path: string, read: (raw: string) => unknown) => {
     try {
-      const patched = read(readFileSync(path, 'utf8'))
-      if (!patched || typeof patched !== 'object' || Array.isArray(patched)) return
-      for (const key of Object.keys(patched)) {
-        // A leading `@` belongs to a scoped name; only a later one separates the selector.
-        const at = key.lastIndexOf('@')
-        if (at <= 0) continue
-        const selector = key.slice(at + 1)
-        if (semver.validRange(selector) === null) continue
-        const name = key.slice(0, at)
-        selectors.set(name, [...(selectors.get(name) ?? []), selector])
-      }
+      add(read(readFileSync(path, 'utf8')))
     } catch (error) {
       debugLog.warn('PnpmPatches', `failed to read patchedDependencies from ${path}: ${error}`)
     }
@@ -94,12 +111,12 @@ function loadPatchSelectors(rootDir: string): PatchSelectors {
     )
   }
   const manifestPath = join(rootDir, 'package.json')
-  if (existsSync(manifestPath)) {
+  if (inManifest) {
+    add(inManifest.patched)
+  } else if (existsSync(manifestPath)) {
     collect(
       manifestPath,
-      (raw) =>
-        (JSON.parse(stripBom(raw)) as { pnpm?: { patchedDependencies?: unknown } }).pnpm
-          ?.patchedDependencies
+      (raw) => (JSON.parse(stripBom(raw)) as PnpmManifest).pnpm?.patchedDependencies
     )
   }
   return selectors

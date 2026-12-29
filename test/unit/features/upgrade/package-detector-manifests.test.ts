@@ -11,6 +11,17 @@ const mocks = vi.hoisted(() => ({
   startPackageVersionFetch: vi.fn(),
 }))
 
+// Which files the run reads in one go, on top of the scan's own reading.
+const reads = vi.hoisted(() => [] as string[])
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>()
+  const readFileSync = (...args: Parameters<typeof fs.readFileSync>) => {
+    reads.push(String(args[0]))
+    return fs.readFileSync(...args)
+  }
+  return { ...fs, readFileSync }
+})
+
 vi.mock('../../../../src/shared/registry/npm-registry', () => ({
   startPackageVersionFetch: mocks.startPackageVersionFetch,
 }))
@@ -119,6 +130,20 @@ describe('PackageDetector over unusual manifests', () => {
       rmSync(join(repo, 'package-lock.json'))
       expect(await pins()).toEqual({ '': ['1.0.0'] })
       expect(await pins('npm')).toEqual({ '': undefined })
+    })
+
+    it('are looked for without reading the package.json of each member a second time', async () => {
+      writeManifest('.', {})
+      writeFileSync(
+        join(repo, 'pnpm-workspace.yaml'),
+        'packages: [packages/*]\npatchedDependencies:\n  left@1.0.0: left.patch\n'
+      )
+      writeManifest('packages/a', { ...PATCHED, dependencies: { left: '^1.0.0' } })
+      writeManifest('packages/b', { dependencies: { left: '^1.0.0' } })
+      reads.length = 0
+
+      expect(await pins()).toEqual({ 'packages/a': ['1.0.0'], 'packages/b': ['1.0.0'] })
+      expect(reads.filter((file) => /packages.[ab].package\.json$/.test(file))).toEqual([])
     })
 
     it('count for a member that is a link', async () => {

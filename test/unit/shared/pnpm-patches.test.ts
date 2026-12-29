@@ -124,6 +124,32 @@ describe('PnpmPatches', () => {
     expect(yamlImports.count).toBe(0)
   })
 
+  it('asks where a project is installed only for a package with a patch', () => {
+    // Finding that out walks the whole repository.
+    workspace('patchedDependencies:\n  next@16.3.5: patches/next.patch\n')
+    const places = { of: vi.fn(() => []) }
+    const patches = new PnpmPatches(places as unknown as InstallPlaces)
+    expect(patches.pinsFor(root, 'react')).toBeUndefined()
+    expect(places.of).not.toHaveBeenCalled()
+    expect(patches.pinsFor(root, 'next')).toBeUndefined()
+    expect(places.of).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes what the scan found in a package.json instead of reading it again', () => {
+    manifest({})
+    const patches = new PnpmPatches(new InstallPlaces(PackageManagerDetector.getInfo('pnpm')))
+    patches.scanned(root, { pnpm: { patchedDependencies: { 'next@16.3.5': 'next.patch' } } })
+    expect(patches.pinsFor(root, 'next')).toEqual(['16.3.5'])
+
+    // And the workspace file beside it is still read.
+    workspace('patchedDependencies:\n  react@19.0.0: patches/react.patch\n')
+    const none = new PnpmPatches(new InstallPlaces(PackageManagerDetector.getInfo('pnpm')))
+    manifest({ pnpm: { patchedDependencies: { 'next@16.3.5': 'next.patch' } } })
+    none.scanned(root, {})
+    expect(none.pinsFor(root, 'next')).toBeUndefined()
+    expect(none.pinsFor(root, 'react')).toEqual(['19.0.0'])
+  })
+
   it('reads each directory once', () => {
     workspace('patchedDependencies:\n  next@16.3.5: patches/next.patch\n')
     const patches = new Patches()

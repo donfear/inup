@@ -436,8 +436,11 @@ export class PackageDetector {
     let folded = Promise.resolve()
     const unreadable: UnreadableManifest[] = []
     const onPackageJson = (packageJsonPath: string) => {
-      const read = collectDependenciesAsync(packageJsonPath, localPackageNames, (reason) =>
-        unreadable.push({ packageJsonPath, reason })
+      const read = collectDependenciesAsync(
+        packageJsonPath,
+        localPackageNames,
+        (reason) => unreadable.push({ packageJsonPath, reason }),
+        (manifest) => this.patches.scanned(dirname(packageJsonPath), manifest)
       )
       folded = folded.then(async () => {
         const deps = await read
