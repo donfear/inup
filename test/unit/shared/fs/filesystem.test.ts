@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -556,6 +557,36 @@ describe('filesystem utils', () => {
 
         expect(await scan()).toEqual(['package.json', 'packages/a/package.json'])
         expect(linksOutside).toEqual(named)
+      })
+
+      it('tells of each one in the folders it reads, with where it leads', async () => {
+        const link = (target: string, path: string) => {
+          mkdirSync(dirname(join(repo, path)), { recursive: true })
+          symlinkSync(target, join(repo, path), 'junction')
+        }
+        link(join(repo, 'packages'), 'all')
+        link(join(repo, 'packages', 'a'), 'apps/web/build')
+        link(outside, 'theirs')
+        link(join(repo, 'nowhere'), 'broken')
+        // Not of the project.
+        link(join(repo, 'packages', 'a'), 'node_modules/a')
+        link(join(repo, 'packages'), 'packages/a/node_modules')
+        symlinkSync(repo, join(testDir, 'shortcut'), 'junction')
+
+        const real = realpathSync.native(testDir)
+        const shown = (path: string) => relative(real, path).replaceAll('\\', '/')
+        for (const root of [repo, join(testDir, 'shortcut')]) {
+          const links: string[] = []
+          await findAllPackageJsonFilesAsync(root, ['^all$'], 10, undefined, {
+            onLink: ({ path, target }) => links.push(`${shown(path)} to ${shown(target)}`),
+          })
+          expect(links.sort()).toEqual([
+            'repo/all to repo/packages',
+            'repo/apps/web/build to repo/packages/a',
+            'repo/broken to repo/broken',
+            'repo/theirs to repo-2',
+          ])
+        }
       })
 
       it('needs nobody to name them to', async () => {

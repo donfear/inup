@@ -1,7 +1,14 @@
 import { existsSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { readOptionalFile } from './fs/io'
-import { findLinks, isPassedOver, type Link, memberLink, pathsThrough } from './fs/links'
+import {
+  findLinks,
+  isPassedOver,
+  type Link,
+  memberLink,
+  pathsThrough,
+  sortedLinks,
+} from './fs/links'
 import { isWithin, realFolder } from './fs/paths'
 import { type LockedFolders, readLockedFolders } from './lockfile-folders'
 import { type FolderHints, hasLockFile, PackageManagerDetector } from './package-manager'
@@ -68,6 +75,8 @@ export class InstallPlaces {
   private readonly lockfiles = new Map<string, LockedFolders | null>()
   private readonly lockedRealFolders = new Map<string, Map<string, string>>()
   private links?: Link[]
+  private linksOfScan?: Link[]
+  private readonly linksOfWorkspaces = new Map<string, Link[]>()
 
   private readonly startedIn: string
   private readonly forAll: boolean
@@ -79,6 +88,23 @@ export class InstallPlaces {
   ) {
     this.startedIn = realFolder(resolve(cwd))
     this.forAll = forAll
+  }
+
+  /**
+   * The links that the scan came across in the folder inup is started in. To be told before the first
+   * question, which reads all of that folder otherwise: in a repository with a lot of build output
+   * that takes seconds, in which the picker doesn't react.
+   *
+   * The scan leaves some folders out. Where a link in one of those makes a project a member, reading
+   * the members or the lockfile tells of it.
+   */
+  knowLinks(links: Link[]): void {
+    this.linksOfScan = links
+  }
+
+  /** In the same way, the links in the folders where the workspace in `root` looks for members. */
+  knowLinksOf(root: string, links: Link[]): void {
+    if (realFolder(root) === root) this.linksOfWorkspaces.set(root, links)
   }
 
   /**
@@ -317,15 +343,22 @@ export class InstallPlaces {
    * workspaces around it those where they look for members.
    */
   private findLinks(): Link[] {
-    this.links ??= [
-      ...findLinks(this.startedIn),
-      ...findWorkspacesAround(this.startedIn, this.read).flatMap(({ root, globs }) =>
-        findLinks(root, (folder) => {
-          const path = relative(root, folder).split(sep).join('/')
-          return folder !== this.startedIn && canHoldMembers(path, globs)
-        })
-      ),
-    ]
+    if (!this.links) {
+      const others = findWorkspacesAround(this.startedIn, this.read).filter(
+        ({ root }) => !this.linksOfWorkspaces.has(root)
+      )
+      const links = [
+        ...(this.linksOfScan ?? findLinks(this.startedIn)),
+        ...[...this.linksOfWorkspaces.values()].flat(),
+        ...others.flatMap(({ root, globs }) =>
+          findLinks(root, (folder) => {
+            const path = relative(root, folder).split(sep).join('/')
+            return folder !== this.startedIn && canHoldMembers(path, globs)
+          })
+        ),
+      ]
+      this.links = sortedLinks([...new Map(links.map((link) => [link.path, link])).values()])
+    }
     return this.links
   }
 

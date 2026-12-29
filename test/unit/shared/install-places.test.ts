@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -10,9 +11,12 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { findAllPackageJsonFilesAsync } from '../../../src/shared/fs'
+import type { Link } from '../../../src/shared/fs/links'
 import { InstallPlaces } from '../../../src/shared/install-places'
 import { PackageManagerDetector } from '../../../src/shared/package-manager'
 import type { PackageManager } from '../../../src/shared/types'
+import { WorkspaceMembers } from '../../../src/shared/workspace-members'
 
 const NPM = 'npm install'
 const PNPM = 'pnpm install --no-frozen-lockfile'
@@ -929,6 +933,21 @@ describe('InstallPlaces', () => {
   }
   const places = (run: PackageManager = 'npm', { start = '.', forAll = false } = {}) =>
     new InstallPlaces(PackageManagerDetector.getInfo(run), { cwd: join(root, start), forAll })
+  /** Tells `asked` what a run knows before it asks: from the scan, and from reading the members. */
+  const scan = async (asked: InstallPlaces, start = '.') => {
+    const links: Link[] = []
+    const files = await findAllPackageJsonFilesAsync(join(root, start), [], 10, undefined, {
+      onLink: (link) => links.push(link),
+    })
+    asked.knowLinks(links)
+    const members = new WorkspaceMembers(asked, join(root, start))
+    for (const file of files) {
+      // One that can't be read has no list either.
+      const declares = /"workspaces":/.test(readFileSync(file, 'utf8'))
+      await members.load(dirname(file), declares)
+    }
+    return asked
+  }
   const shown = (folder: string) => folder.slice(root.length + 1).replaceAll('\\', '/') || '.'
 
   beforeEach(() => {
@@ -941,7 +960,7 @@ describe('InstallPlaces', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it.each(TRIED)('installs $name', ({ files, links = {}, installs, run, forAll, start }) => {
+  it.each(TRIED)('installs $name', async ({ files, links = {}, installs, run, forAll, start }) => {
     for (const [path, content] of Object.entries(files)) write(path, content)
     for (const target of Object.values(links)) {
       if (target.endsWith('.json')) write(target)
@@ -952,16 +971,65 @@ describe('InstallPlaces', () => {
       if (!existsSync(join(root, project, 'package.json'))) write(join(project, 'package.json'))
     }
 
-    const asked = places(run, { forAll, start })
-    const found = Object.keys(installs).map((project) => {
-      const all = asked.of(join(root, project)).map(({ dir, cwd, command, skipped }) => {
-        if (skipped) return skipped
-        const start = cwd === dir ? '' : `, started in ${shown(cwd)}`
-        return `${command} in ${shown(dir)}${start}`
+    const answersOf = (asked: InstallPlaces) => {
+      const found = Object.keys(installs).map((project) => {
+        const all = asked.of(join(root, project)).map(({ dir, cwd, command, skipped }) => {
+          if (skipped) return skipped
+          const start = cwd === dir ? '' : `, started in ${shown(cwd)}`
+          return `${command} in ${shown(dir)}${start}`
+        })
+        return [project, all.join(' + ')]
       })
-      return [project, all.join(' + ')]
-    })
-    expect(Object.fromEntries(found)).toEqual(installs)
+      return Object.fromEntries(found)
+    }
+    expect(answersOf(places(run, { forAll, start }))).toEqual(installs)
+
+    // A run has scanned the folder before it asks, and doesn't search it for links again.
+    expect(answersOf(await scan(places(run, { forAll, start }), start))).toEqual(installs)
+  })
+
+  it('takes the word of the scan for which links there are', () => {
+    write('pnpm-workspace.yaml', yaml('packages/*'))
+    write('pnpm-lock.yaml')
+    write('sources/a/package.json')
+    link('sources/a', 'packages/a')
+    const project = join(root, 'sources', 'a')
+    expect(places().of(project)[0].dir).toBe(root)
+
+    // Looking for them again takes seconds in a repository with a lot of build output.
+    const toldOfNone = places()
+    toldOfNone.knowLinks([])
+    expect(toldOfNone.of(project)[0].dir).toBe(project)
+  })
+
+  it('takes the word of whoever read the members of a workspace for the links in there', async () => {
+    write('repo/package.json', members('packages/**'))
+    write('repo/package-lock.json')
+    write('repo/packages/app/package.json')
+    write('repo/packages/app/sources/a/package.json')
+    link('repo/packages/app/sources/a', 'repo/packages/linked')
+    const start = 'repo/packages/app'
+    const project = join(root, start, 'sources', 'a')
+    const linked = { path: join(root, 'repo', 'packages', 'linked'), target: project }
+    const asked = places('npm', { start })
+    const told: Link[][] = []
+    const known = asked.knowLinksOf.bind(asked)
+    asked.knowLinksOf = (folder, links) => {
+      told.push(links)
+      known(folder, links)
+    }
+
+    await scan(asked, start)
+    expect(told).toEqual([[linked]])
+    rmSync(linked.path)
+    expect(asked.of(project)[0].dir).toBe(join(root, 'repo'))
+
+    // By another path than the real one, nothing can be compared with it.
+    link('repo', 'shortcut')
+    const elsewhere = places('npm', { start })
+    elsewhere.knowLinks([])
+    elsewhere.knowLinksOf(join(root, 'shortcut'), [linked])
+    expect(elsewhere.reachOf(linked.path).directory).toBe(linked.path)
   })
 
   it('has the reason when a project is installed nowhere, not when it is only in some places', () => {

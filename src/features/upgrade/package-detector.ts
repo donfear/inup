@@ -18,6 +18,7 @@ import {
   manifestReader,
   readPackageJson,
 } from '../../shared/fs'
+import type { Link } from '../../shared/fs/links'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
 import { InstallPlaces } from '../../shared/install-places'
 import { listNames, MAX_LISTED } from '../../shared/list-names'
@@ -941,6 +942,7 @@ export class PackageDetector {
   ): Promise<string[]> {
     const skippedPackageDirs = new Set<string>()
     const linksOutside: string[] = []
+    const links: Link[] = []
     try {
       let timeoutId: NodeJS.Timeout | undefined
 
@@ -966,6 +968,7 @@ export class PackageDetector {
               configExclude: this.configExclude,
               onSkippedPackageDir: (relativePath) => skippedPackageDirs.add(relativePath),
               onLinkOutside: (relativePath) => linksOutside.push(relativePath),
+              onLink: (link) => links.push(link),
               onPackageJson,
             }
           ),
@@ -976,6 +979,7 @@ export class PackageDetector {
             timeoutId.unref?.()
           }),
         ])
+        this.installPlaces.knowLinks(links)
         this.warnSkippedPackageDirs(skippedPackageDirs, onEvent)
         this.warnLinksOutside(linksOutside, onEvent)
         return files

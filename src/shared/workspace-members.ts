@@ -142,7 +142,9 @@ export class WorkspaceMembers {
 
   private async read(root: string): Promise<void> {
     const { name: packageManager } = this.places.packageManagerOf(root)
-    const folders = await findMembers(root, packageManager, this.places.read)
+    const folders = await findMembers(root, packageManager, this.places.read, (links) =>
+      this.places.knowLinksOf(root, links)
+    )
     if (folders.length === 0) return
     const manifests = await Promise.all(
       folders.map(async (folder) => {
