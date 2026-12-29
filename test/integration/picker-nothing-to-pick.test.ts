@@ -133,6 +133,12 @@ describe('the picker with nothing to pick', () => {
     30_000
   )
 
+  it('says that it is the lookup where nothing else was left unchecked', async () => {
+    expect(await lastWords({ current: '^1.0.0', lost: '^1.0.0' })).toBe(
+      '⚠️  No updates found, but 1 package(s) could not be checked — the registry lookup failed.'
+    )
+  }, 30_000)
+
   it('is "up to date" without any, and with --no-audit', async () => {
     const clean = '✅ Everything is up to date — no upgrades needed.'
     expect(await lastWords({ current: '^1.0.0' })).toBe(clean)
