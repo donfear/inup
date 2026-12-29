@@ -250,7 +250,7 @@ describe('downloadNativeCore', () => {
   })
 
   it('leaves out of its errors what a download link is signed with', async () => {
-    const signed = `${origin.replace('//', '//user:hunter2@')}/cdn/addon.tgz?signature=hunter3`
+    const signed = `${origin.replace('//', '//user:hunter2@')}/hunter4/cdn/addon.tgz?signature=hunter3`
     publish({ tarball: signed, integrity: sri(tarball) })
     const error = await downloadNativeCore({
       cacheRoot,
@@ -258,7 +258,7 @@ describe('downloadNativeCore', () => {
       abi: ABI,
       integrity: PINNED,
     }).catch((e: unknown) => e)
-    expect((error as Error).message).toBe(`GET ${origin}/cdn/addon.tgz returned 404`)
+    expect((error as Error).message).toBe(`GET ${origin} returned 404`)
   })
 
   it('gives up after too many redirects', async () => {

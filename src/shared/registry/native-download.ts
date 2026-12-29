@@ -83,9 +83,8 @@ async function get(
   }
   if (response.statusCode !== 200) {
     await response.body.dump()
-    // Without the query and any `user:password@`: they may be what lets one download it.
-    const address = `${url.origin}${url.pathname}`
-    throw new NativeDownloadError(`GET ${address} returned ${response.statusCode}`)
+    // The origin only: the path, the query and a `user:password@` may each hold a token.
+    throw new NativeDownloadError(`GET ${url.origin} returned ${response.statusCode}`)
   }
   return response
 }

@@ -12,12 +12,13 @@ import {
   type NpmConfigSources,
   type NpmrcSource,
   once,
+  pathAsWritten,
   readEnvironment,
   readMachineFiles,
   readNpmrc,
   unreadableSource,
 } from './npmrc'
-import { pnpmSource } from './pnpm-config'
+import { PNPM_SINCE, pnpmRcFiles, pnpmSource, readConfigYaml, readPnpmGlobals } from './pnpm-config'
 import { readYarn1Config, readYarnrcYml, yarnSources } from './yarn-config'
 
 /** How a package manager looks for a registry from a version on, for a project with this root. */
@@ -25,6 +26,18 @@ interface Way {
   since: string
   groups(root: string): NpmrcSource[][]
 }
+
+/**
+ * Every version of pnpm 11 and newer from which something about registries is different, the newest
+ * first.
+ */
+const PNPM_VERSIONS = ['12.6.0', '12.0.0', '11.28.0', '11.0.0', ...Object.values(PNPM_SINCE)].sort(
+  semver.rcompare
+)
+
+/** These take every project below a pnpm-workspace.yaml for one of its members. */
+const takesEveryProject = (version: string): boolean =>
+  semver.satisfies(version, '<11.28.0 || >=12.0.0 <12.6.0')
 
 /** Tells the package manager of a project without a lockfile and without `packageManager`. */
 function managerOfFiles(root: string): PackageManager {
@@ -77,6 +90,7 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
   const npmrcIn = once(
     (place): NpmrcSource => ({ ...npmrc(join(place, '.npmrc')), owner: 'project' })
   )
+  const ofUser = (file: string): NpmrcSource => ({ ...npmrc(file), owner: 'user' })
   const bunfig = once(readBunfig)
   const bunfigIn = (place: string) => bunfig(join(place, 'bunfig.toml'))
   const own = npmrcIn(dir)
@@ -102,16 +116,33 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
     },
     pnpm: () => {
       const outer = pnpm?.root ?? dir
-      const newer = (top: string) => {
-        const workspace = pnpm?.root === top ? [pnpmSource(pnpm.file, pnpm.settings)] : []
-        return [[credentialsOf(env), ...workspace, npmrcIn(top), ...machine], [env]]
+      const yaml = once(readConfigYaml)
+      // Without a version the installed pnpm runs. What the user's own places of any version name
+      // counts where nothing else does: the public registry would learn the names otherwise.
+      const anyVersion = (): NpmrcSource[][] => {
+        if (version) return []
+        const { variables, config, authFiles, auth } = readPnpmGlobals(PNPM_VERSIONS[0], yaml)
+        const files = [...authFiles, ...pnpmRcFiles()].map(ofUser)
+        return [[...variables, ...config, ...files, ...auth]]
+      }
+      const newer = (since: string) => (top: string) => {
+        const members = takesEveryProject(since) ? outer : top
+        const workspace = pnpm?.root === members ? [pnpmSource(pnpm.file, pnpm.settings)] : []
+        const { variables, config, authFiles, auth, userFile } = readPnpmGlobals(since, yaml)
+        // Only a project that says it is that old goes without the file a variable names, which
+        // `actions/setup-node` writes the registry of a company and its token into.
+        const named = userFile && (version || !userFile.onlyByVersion) ? userFile : undefined
+        const moved =
+          named && pathAsWritten(named.path, named.fromVariable ? process.cwd() : members)
+        const [user, ...others] = moved
+          ? readMachineFiles(npmrc, env, npmrcIn(root), dir, packageManager, moved)
+          : machine
+        const files = [npmrcIn(members), ...authFiles.map(ofUser), user, ...auth, ...others]
+        const main = [...variables, credentialsOf(env), ...workspace, ...config, ...files]
+        return [main, [env], ...anyVersion()]
       }
       return [
-        { since: '12.6.0', groups: newer },
-        // These take every project below a pnpm-workspace.yaml for one of its members.
-        { since: '12.0.0', groups: () => newer(outer) },
-        { since: '11.28.0', groups: newer },
-        { since: '11.0.0', groups: () => newer(outer) },
+        ...PNPM_VERSIONS.map((since) => ({ since, groups: newer(since) })),
         {
           since: '0.0.0',
           groups: () => {
@@ -119,14 +150,14 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
             // it counts.
             const { registries } = pnpm?.settings ?? {}
             const workspace = pnpm ? [pnpmSource(pnpm.file, { registries })] : []
-            return [workspace, [env, own, npmrcIn(outer), ...machine]]
+            const main = [env, own, npmrcIn(outer), ...machine, ...pnpmRcFiles().map(ofUser)]
+            return [workspace, main, ...anyVersion()]
           },
         },
       ]
     },
     bun: () => {
       const bunEnv = readBunEnvironment()
-      const ofUser = (file: string): NpmrcSource => ({ ...npmrc(file), owner: 'user' })
       const homes = homeFolders().map((home) => ofUser(join(home, '.npmrc')))
       const groupsSince = (since: '1.4.4' | '1.4.0' | '0.0.0') => (top: string) => {
         const user = bunUserFiles(since)
