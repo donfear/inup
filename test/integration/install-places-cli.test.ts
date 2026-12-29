@@ -688,12 +688,15 @@ describe('an install that fails', { timeout: 60_000 }, () => {
     expect(installs).toHaveLength(4)
     expect(code).toBe(2)
     const folder = (name: string) => join(repo, 'examples', name)
+    // On Windows the command goes through cmd, which says itself that there is no bun, and ends with 1.
+    const noBun =
+      process.platform === 'win32' ? 'bun install exited with code 1' : 'bun is not installed'
     expect(stderr).toContain(
       [
         'Run `yarn install --no-immutable` in:',
         `  ${folder('a-yarn')} (yarn install --no-immutable exited with code 3)`,
         'Run `bun install` in:',
-        `  ${folder('c-bun')} (bun is not installed)`,
+        `  ${folder('c-bun')} (${noBun})`,
       ].join('\n')
     )
   })
