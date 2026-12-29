@@ -393,9 +393,12 @@ describe('knownFailure', () => {
   })
 
   it('takes any wrong version for the known one when the whole file is one line', () => {
-    const symlink = KNOWN.find(({ traits }) => traits.includes('symlink'))
-    expect(knownFailure('wrong-version', ['one-line', 'symlink'])).toBe(symlink)
-    expect(knownFailure('install', ['one-line', 'symlink'])).toBeUndefined()
+    const patched = KNOWN.find(({ check }) => check === 'not-upgraded')
+    const traits = patched?.traits ?? []
+    expect(patched).toBeDefined()
+    expect(knownFailure('wrong-version', ['one-line', ...traits])).toBe(patched)
+    expect(knownFailure('wrong-version', traits)).toBeUndefined()
+    expect(knownFailure('install', ['one-line', ...traits])).toBeUndefined()
   })
 
   it('has no entry that would explain too much', () => {
