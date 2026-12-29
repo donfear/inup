@@ -51,11 +51,7 @@ export type ControlTickReason =
   | 'regime-reset'
 
 export type ConcurrencyControllerState =
-  | 'validating'
-  | 'slow-start'
-  | 'climb-up'
-  | 'climb-down'
-  | 'hold'
+  'validating' | 'slow-start' | 'climb-up' | 'climb-down' | 'hold'
 
 /** One control decision, reported to the perf tracker and the performance modal. */
 export interface ControlTick {
