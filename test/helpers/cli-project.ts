@@ -150,6 +150,8 @@ export async function createCliProject(
   return {
     dir,
     root,
+    /** The folder of the fake npm, for what runs inup in this process. */
+    bin,
     registry,
     write,
     read: (path: string) => readFileSync(join(root, path), 'utf-8'),

@@ -1,0 +1,171 @@
+import { delimiter } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { UpgradeRunner } from '../../src/app/upgrade-runner'
+import { setEtagCacheEnabled } from '../../src/shared/http/etag-store'
+import { clearPackageCache } from '../../src/shared/registry/npm-registry'
+import { clearRegistryTargetCache } from '../../src/shared/registry/registry-config'
+import { createCliProject } from '../helpers/cli-project'
+import { installFakeStdin } from '../helpers/fake-stdin'
+import { isolateNpmConfig } from '../helpers/isolate-npm-config'
+import { captureStdout } from '../helpers/terminal-capture'
+
+/**
+ * A workspace of npm and Yarn 1 has no `workspace:`: its members depend on each other by version, and
+ * the package manager links them. Somebody else has published a newer `ui` on the registry. Writing
+ * that version would swap the code of the project for a stranger's.
+ */
+
+vi.mock('../../src/shared/config/user-config', () => ({
+  configManager: {
+    getTheme: vi.fn(() => null),
+    setTheme: vi.fn(),
+    getFilters: vi.fn(() => null),
+    setFilters: vi.fn(),
+    getNetworkProfile: vi.fn(() => null),
+    setNetworkProfile: vi.fn(),
+  },
+}))
+
+const SLOW = 60_000
+const APP = `{
+  "name": "app",
+  "dependencies": { "ui": "^1.0.0", "chalk": "^4.0.0" }
+}
+`
+
+let cli: Awaited<ReturnType<typeof createCliProject>>
+
+beforeAll(async () => {
+  cli = await createCliProject({
+    ui: { '1.9.0': {}, '1.0.0': {} },
+    chalk: { '4.1.0': {}, '4.0.0': {} },
+  })
+  setEtagCacheEnabled(false)
+}, SLOW)
+
+afterAll(async () => {
+  setEtagCacheEnabled(true)
+  await cli.close()
+})
+
+beforeEach(() => {
+  cli.reset({
+    'package.json': { name: 'root', private: true, workspaces: ['packages/*'] },
+    'packages/ui/package.json': { name: 'ui', version: '1.0.0' },
+    'packages/app/package.json': APP,
+  })
+})
+
+const expectOnlyChalkWritten = () =>
+  expect(cli.read('packages/app/package.json')).toBe(APP.replace('^4.0.0', '^4.1.0'))
+
+describe('a dependency on a member of the workspace, by version', () => {
+  it.each([
+    [['--apply'], '.'],
+    [['--json', '--apply'], '.'],
+    [['--apply', '--target', 'latest'], '.'],
+    [['--apply'], 'packages/app'],
+  ])(
+    'is left as it is by %s, started in %s',
+    async (args, cwd) => {
+      const { exitCode } = await cli.inup(args, { cwd })
+
+      expect(exitCode).toBe(0)
+      expectOnlyChalkWritten()
+    },
+    SLOW
+  )
+
+  it(
+    'is left as it is when the member is not scanned',
+    async () => {
+      await cli.inup(['--apply', '--exclude', 'packages/ui'])
+
+      expectOnlyChalkWritten()
+    },
+    SLOW
+  )
+
+  it(
+    'is not in the report, and nobody is asked about it',
+    async () => {
+      const { stdout, stderr, asked } = await cli.inup(['--json'])
+
+      const { outdated, failed } = JSON.parse(stdout)
+      expect(outdated.map((entry: { name: string }) => entry.name)).toEqual(['chalk'])
+      expect(failed).toEqual([])
+      expect(asked.join()).not.toContain('"ui"')
+      expect(stderr).not.toContain('ui')
+    },
+    SLOW
+  )
+
+  it(
+    'says that a version which the member does not have comes from the registry',
+    async () => {
+      cli.write('packages/ui/package.json', { name: 'ui', version: '2.0.0' })
+
+      const { stdout, stderr } = await cli.inup(['--json'])
+
+      expect(JSON.parse(stdout).outdated).toHaveLength(2)
+      expect(stderr).toContain('`ui` ^1.0.0 in packages/app')
+      expect(stderr).toContain('packages/ui is 2.0.0')
+    },
+    SLOW
+  )
+
+  it(
+    'says why a private member that is not linked was not looked up',
+    async () => {
+      cli.write('packages/ui/package.json', { name: 'ui', version: '2.0.0', private: true })
+
+      const { stdout, stderr, exitCode } = await cli.inup(['--check'])
+
+      expect(exitCode).toBe(2)
+      expect(stderr).toContain('`ui` ^1.0.0 in packages/app')
+      expect(stderr).toContain('private')
+      expect(stdout).not.toContain('1.9.0')
+    },
+    SLOW
+  )
+
+  it(
+    'is left as it is by the picker, which selects everything else',
+    async () => {
+      // The fake npm needs `node` and the shell's tools, which the isolation takes from PATH.
+      const PATH = [cli.bin, process.env.PATH].join(delimiter)
+      const restoreNpmConfig = isolateNpmConfig(cli.dir)
+      vi.stubEnv('PATH', PATH)
+      const stdin = installFakeStdin()
+      const stdout = captureStdout({ columns: 100, rows: 30, isTTY: true })
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+      const shown = () => stripVTControlCharacters(stdout.output())
+      try {
+        clearPackageCache()
+        clearRegistryTargetCache()
+        const run = new UpgradeRunner({ cwd: cli.root, audit: false }).run()
+        await vi.waitFor(() => expect(shown()).toContain('chalk'), { timeout: 20_000 })
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        await stdin.sendKeys('l')
+        await stdin.sendKeys('\r')
+        // The confirmation goes through console.log, and then waits for a key.
+        await vi.waitFor(() => expect(log.mock.calls.join()).toContain('chalk'), {
+          timeout: 20_000,
+        })
+        await stdin.sendKeys('y')
+        await run
+      } finally {
+        log.mockRestore()
+        stdout.restore()
+        stdin.restore()
+        restoreNpmConfig()
+        vi.unstubAllEnvs()
+      }
+
+      expect(cli.read('packages/app/package.json')).toBe(APP.replace('^4.0.0', '^4.1.0'))
+      expect(shown()).not.toContain('1.9.0')
+    },
+    SLOW
+  )
+})

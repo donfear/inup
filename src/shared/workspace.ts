@@ -1,7 +1,9 @@
+import { readdir } from 'node:fs/promises'
 import { dirname, join, posix, relative, sep } from 'node:path'
 import { findUp } from './fs/find-up'
 import { needTable, readOptionalFile, type UnreadableFileError } from './fs/io'
-import { isWithin } from './fs/paths'
+import { isWithin, realFolder } from './fs/paths'
+import { compareManifestPaths } from './manifest-order'
 import { yarnVersion } from './package-manager-version'
 import { PNPM_WORKSPACE_FILE, parseYaml } from './pnpm-catalogs'
 import type { PackageManager } from './types'
@@ -166,6 +168,47 @@ export function findWorkspacesAround(
 
 const strings = (globs: unknown): string[] =>
   Array.isArray(globs) ? globs.filter((glob) => typeof glob === 'string') : []
+
+/**
+ * The folders of the members that the workspace in `root` lists, sorted. pnpm counts its root as one.
+ * The list alone decides: what a scan leaves out is a member all the same.
+ */
+export async function findMembers(
+  root: string,
+  packageManager: PackageManager,
+  read = readOptionalFile
+): Promise<string[]> {
+  const list = packageManager === 'pnpm' ? pnpmList(root, read) : manifestList(root, read)
+  const globs = strings(list?.globs)
+  if (globs.length === 0) return []
+  const found = packageManager === 'pnpm' ? [root] : []
+  const followed = new Set<string>()
+  const walk = async (folder: string, link?: string): Promise<void> => {
+    const entries = await readdir(folder, { withFileTypes: true }).catch(() => [])
+    const folders = entries.filter(
+      ({ name }) => name !== 'node_modules' && (name[0] !== '.' || globs.join().includes(name))
+    )
+    await Promise.all(
+      folders.map(async (entry) => {
+        const path = join(folder, entry.name)
+        let through = link
+        if (entry.isSymbolicLink()) {
+          const real = realFolder(path)
+          if (followed.has(real) || isWithin(real, folder)) return
+          followed.add(real)
+          through = path
+        } else if (!entry.isDirectory()) {
+          return
+        }
+        if (lists(globs, root, { path, link: through }, packageManager, read)) found.push(path)
+        const below = relative(root, path).split(sep).join('/')
+        if (canHoldMembers(below, globs)) await walk(path, through)
+      })
+    )
+  }
+  await walk(root)
+  return found.sort(compareManifestPaths)
+}
 
 /**
  * Whether the globs of the workspace in `root` include `member`. An exclusion wins wherever it stands,

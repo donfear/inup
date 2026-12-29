@@ -55,6 +55,8 @@ export interface Row {
   toolStops?: boolean
   /** What inup says about the npm config, `<root>` standing for the folder of the test. */
   warns?: string[]
+  /** Members of the workspace that are linked: nobody is asked, and there is nothing to report. */
+  linked?: string[]
 }
 
 const NO_DEFAULT = 'so packages without a registry of their own scope are not looked up'
@@ -155,7 +157,128 @@ const wrongKind = (
     }
   )
 
+const SECRET = '@acme/secret'
+const PNPM_8 = 'pnpm@8.15.9'
+const PNPM_10_LATEST = 'pnpm@10.34.10'
+const LINK_ON = 'packages:\n  - packages/*\nlinkWorkspacePackages: true\n'
+
+/**
+ * A member of a workspace that declares `tools` and, by version, `@acme/secret`, which another
+ * member is. `rest.files` adds files of the project, under `work/`.
+ */
+const onMember = (
+  name: string,
+  packageManager: string,
+  secret: object,
+  asked: Row['asked'],
+  { files, ...rest }: Partial<Row> = {}
+): Row => {
+  const isPnpm = packageManager.startsWith('pnpm')
+  const version = packageManager.includes('@') && { packageManager }
+  const root = isPnpm ? { private: true, ...version } : { ...NPM_WORKSPACE, ...version }
+  return {
+    name,
+    dir: 'work/packages/app',
+    files: {
+      'work/package.json': root,
+      ...(isPnpm && { 'work/pnpm-workspace.yaml': PNPM_WORKSPACE }),
+      'work/packages/app/package.json': APP,
+      'work/packages/secret/package.json': { name: SECRET, version: '1.0.0', ...secret },
+      'home/.npmrc': `registry=${COMPANY}`,
+      ...files,
+    },
+    ...(!packageManager.includes('@') && { packageManager }),
+    asked,
+    ...rest,
+  }
+}
+const linkedMember = (name: string, manager: string, secret: object, rest: Partial<Row> = {}) =>
+  onMember(name, manager, secret, { [COMPANY]: ['tools'] }, { linked: [SECRET], ...rest })
+const lookedUp = (name: string, manager: string, secret: object, rest: Partial<Row> = {}) =>
+  onMember(name, manager, secret, { [COMPANY]: BOTH }, rest)
+const keptBack = (name: string, manager: string, secret: object, rest: Partial<Row> = {}) =>
+  onMember(name, manager, secret, { [COMPANY]: ['tools'] }, rest)
+/** A version that `^1.0.0` does not take. */
+const TWO = { version: '2.0.0' }
+const PRIVATE = { private: true }
+
 export const ROWS: Record<string, Row[]> = {
+  'a dependency on a member, by version': [
+    linkedMember('npm links it', 'npm@11.6.2', PRIVATE),
+    linkedMember('npm links one that is published, too', 'npm@11.6.2', {}),
+    linkedMember('Yarn 1 links it', 'yarn@1.22.22', PRIVATE),
+    linkedMember('Yarn 4 links it', YARN_4, {}),
+    linkedMember('Bun links it', BUN, {}),
+    linkedMember('pnpm 8 links it by default', PNPM_8, {}),
+    linkedMember('pnpm 12 with linkWorkspacePackages links it', PNPM_12, PRIVATE, {
+      files: { 'work/pnpm-workspace.yaml': LINK_ON },
+    }),
+    linkedMember(
+      'pnpm 10 with link-workspace-packages in .npmrc links it',
+      PNPM_10_LATEST,
+      {},
+      {
+        files: { 'work/.npmrc': 'link-workspace-packages=true' },
+      }
+    ),
+
+    lookedUp('npm takes a version that the member does not have', 'npm@11.6.2', TWO),
+    lookedUp('pnpm 12 links nothing by default', PNPM_12, {}),
+    lookedUp(
+      'Yarn 4 without enableTransparentWorkspaces',
+      YARN_4,
+      {},
+      {
+        files: { 'work/.yarnrc.yml': yml({ enableTransparentWorkspaces: false }) },
+      }
+    ),
+    lookedUp(
+      'Bun with linkWorkspacePackages off',
+      BUN,
+      {},
+      {
+        files: { 'work/bunfig.toml': '[install]\nlinkWorkspacePackages = false\n' },
+      }
+    ),
+    lookedUp(
+      'pnpm 11 reads no .npmrc for it',
+      'pnpm@11.29.1',
+      {},
+      {
+        files: { 'work/.npmrc': 'link-workspace-packages=true' },
+      }
+    ),
+
+    keptBack(
+      'a private member that npm would not link',
+      'npm@11.6.2',
+      { ...PRIVATE, ...TWO },
+      {
+        unlikeTheTool: true,
+      }
+    ),
+    keptBack('a private member that pnpm does not link', PNPM_12, PRIVATE, {
+      unlikeTheTool: true,
+    }),
+    keptBack('a private member, and no telling what pnpm does', 'pnpm', PRIVATE, {
+      unlikeTheTool: true,
+    }),
+    keptBack('a member, and no telling what pnpm does', 'pnpm', {}, { unlikeTheTool: true }),
+    keptBack(
+      'a private member that a project in the workspace folder does not have as a member',
+      'npm@11.6.2',
+      PRIVATE,
+      {
+        dir: 'work',
+        files: {
+          'work/packages/app/package.json': { name: 'app' },
+          'work/examples/one/package.json': APP,
+        },
+        unlikeTheTool: true,
+      }
+    ),
+  ],
+
   'one project': [
     project('no config at all', '', '', { [PUBLIC]: BOTH }),
     project('a registry for the scope', `@acme:registry=${COMPANY}`, '', {
@@ -2229,11 +2352,11 @@ export function outcome(root: string, stdout: string, stderr: string[]) {
 }
 
 /** A name that nobody was asked about is reported as that, and not as up to date. */
-export function expectedOutcome({ asked, warns = [] }: Row) {
+export function expectedOutcome({ asked, warns = [], linked = [] }: Row) {
   const known = Object.values(asked).flat()
   return {
     outdated: BOTH.filter((name) => known.includes(name)),
-    failed: BOTH.filter((name) => !known.includes(name)),
+    failed: BOTH.filter((name) => !known.includes(name) && !linked.includes(name)),
     warns,
   }
 }

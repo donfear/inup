@@ -87,7 +87,7 @@ export function readPackageJson(path: string): PackageJson {
 }
 
 /** The package.json in `text`. Throws one line, though JSON.parse may quote the file in several. */
-function parseManifest(text: string): PackageJson {
+export function parseManifest(text: string): PackageJson {
   let manifest: unknown
   try {
     manifest = JSON.parse(stripBom(text))

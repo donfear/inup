@@ -1,0 +1,173 @@
+import { readFile } from 'node:fs/promises'
+import { dirname, join, relative, sep } from 'node:path'
+import semver from 'semver'
+import { parseManifest } from './fs/io'
+import { isWithin } from './fs/paths'
+import type { InstallPlaces } from './install-places'
+import { findMembers, findWorkspaces } from './workspace'
+import { linksByVersion } from './workspace-linking'
+
+/** A package of a workspace, as its package.json describes it. */
+interface Member {
+  folder: string
+  version?: string
+  private: boolean
+}
+
+interface Workspace {
+  packageManager: string
+  members: Map<string, Member>
+  /** Whether it links a member for a version that the member has. Undefined when nobody can tell. */
+  links?: boolean
+}
+
+/**
+ * What a dependency by version on a member of the workspace is to the package manager:
+ * `linked` takes the member, so there is nothing to look up. `registry` means the name is like any
+ * other. `withheld` is not linked as far as anybody knows, and its name is kept from the registry.
+ */
+export type MemberUse = 'linked' | 'registry' | 'withheld'
+
+const compareText = (a: string, b: string) => Number(a > b) - Number(a < b)
+const shown = (from: string, path: string) => relative(from, path).split(sep).join('/') || '.'
+
+/**
+ * The members of the workspaces that a run comes upon, and what each dependency by version on one of
+ * them is to the package manager. A name that is a member's must not go to a registry before this is
+ * known: the registry's package of that name may be a stranger's.
+ */
+export class WorkspaceMembers {
+  private readonly loading = new Map<string, Promise<void>>()
+  private readonly workspaces = new Map<string, Workspace>()
+  private readonly rootsByFolder = new Map<string, string[]>()
+  /** Folders whose package.json has `workspaces`. */
+  private readonly declaring = new Set<string>()
+  /** The names that were linked in at least one place. */
+  readonly linked = new Set<string>()
+  private readonly withheld = new Set<string>()
+  private readonly fetched = new Set<string>()
+
+  /** `cwd` is the folder that messages name the files from. */
+  constructor(
+    private readonly places: InstallPlaces,
+    private readonly cwd: string
+  ) {}
+
+  /**
+   * Reads the members of every workspace of the project in `folder`. To be done before `use`, and
+   * `declaresMembers` says that the package.json there has `workspaces`.
+   */
+  async load(folder: string, declaresMembers = false): Promise<void> {
+    if (declaresMembers) {
+      this.declaring.add(folder)
+      this.rootsByFolder.delete(folder)
+    }
+    await Promise.all(
+      this.rootsOf(folder).map((root) => {
+        let loading = this.loading.get(root)
+        if (!loading) {
+          loading = this.read(root)
+          this.loading.set(root, loading)
+        }
+        return loading
+      })
+    )
+  }
+
+  /** The workspaces that the project in `folder` is in, or is the root of. */
+  private rootsOf(folder: string): string[] {
+    let roots = this.rootsByFolder.get(folder)
+    if (!roots) {
+      const found = findWorkspaces(
+        { path: folder },
+        (root) => this.places.packageManagerOf(root).name,
+        this.places.read
+      )
+      // The root of a workspace declares its members, too. findWorkspaces says so only for pnpm.
+      const own = this.declaring.has(folder) ? [folder] : []
+      roots = [...new Set([...found.map(({ root }) => root), ...own])]
+      this.rootsByFolder.set(folder, roots)
+    }
+    return roots
+  }
+
+  private async read(root: string): Promise<void> {
+    const { name: packageManager } = this.places.packageManagerOf(root)
+    const folders = await findMembers(root, packageManager, this.places.read)
+    if (folders.length === 0) return
+    const manifests = await Promise.all(
+      folders.map(async (folder) => {
+        try {
+          const text = await readFile(join(folder, 'package.json'), 'utf-8')
+          return { folder, manifest: parseManifest(text) }
+        } catch {
+          return undefined // Not a package, or one that the scan reports as unreadable.
+        }
+      })
+    )
+    const members = new Map<string, Member>()
+    for (const found of manifests) {
+      const { name, version, private: isPrivate } = found?.manifest ?? {}
+      if (!found || typeof name !== 'string' || members.has(name)) continue
+      members.set(name, {
+        folder: found.folder,
+        version: typeof version === 'string' ? version : undefined,
+        private: Boolean(isPrivate),
+      })
+    }
+    const links = linksByVersion(root, packageManager, this.places.read)
+    this.workspaces.set(root, { packageManager, members, links })
+  }
+
+  /** What the dependency on `name` at `spec`, written in the file at `path`, is. */
+  use(path: string, name: string, spec: string): MemberUse {
+    const folder = dirname(path)
+    const where = `\`${name}\` ${spec} in ${shown(this.cwd, path)}`
+    const own = this.rootsOf(folder).flatMap((root) => {
+      const workspace = this.workspaces.get(root)
+      const member = workspace?.members.get(name)
+      if (!workspace || !member || member.folder === folder) return []
+      // As the package managers match it: a prerelease only where the range names one.
+      const fits = semver.satisfies(member.version ?? '', spec)
+      return [{ ...workspace, member, fits }]
+    })
+
+    if (own.some(({ fits, links }) => fits && links === true)) {
+      this.linked.add(name)
+      return 'linked'
+    }
+
+    const described = (member: Member) =>
+      `${shown(this.cwd, member.folder)} ${member.version ? `is ${member.version}` : 'has no version'}`
+    const untold = own.find(({ fits, links }) => fits && links === undefined)
+    if (untold) {
+      this.withheld.add(
+        `${where}: ${described(untold.member)}, and only "packageManager" in package.json can say ` +
+          `whether this ${untold.packageManager} links it`
+      )
+      return 'withheld'
+    }
+    // A private member's name is kept from the registry for everything in the workspace's folder.
+    const kept = [...this.workspaces]
+      .filter(([root]) => isWithin(root, folder))
+      .flatMap(([, { members }]) => members.get(name) ?? [])
+      .find((member) => member.private)
+    const secret = own.find(({ member }) => member.private)?.member ?? kept
+    if (secret) {
+      this.withheld.add(`${where}: ${described(secret)} and private, and is not linked here`)
+      return 'withheld'
+    }
+    if (own.length > 0) this.fetched.add(`${where} (${described(own[0].member)})`)
+    return 'registry'
+  }
+
+  /** The dependencies that were not looked up, and why. */
+  get notLookedUp(): string[] {
+    return [...this.withheld].sort(compareText)
+  }
+
+  /** The dependencies on a member's name that the registry serves. */
+  get fromRegistry(): string[] {
+    return [...this.fetched].sort(compareText)
+  }
+}
