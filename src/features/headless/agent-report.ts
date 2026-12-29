@@ -150,8 +150,8 @@ function toRows(entries: Entry[]): Row[] {
     const breaks = beyond !== undefined && isBreakingUpgrade(declared, beyond)
     const holes = [declaredIsVulnerable, ...advisories.map(({ id }) => id)]
     const { reason, vulnerability, heldByCooldown, installedInCooldown } = entry
-    const { heldFix, ignoredFix, notOfferedFix } = vulnerability ?? {}
-    const fixes = [heldFix?.version, ignoredFix?.version, notOfferedFix?.version]
+    const { heldFix, ignoredFix, notOfferedFix, fixUnknown } = vulnerability ?? {}
+    const fixes = [heldFix?.version, ignoredFix?.version, notOfferedFix?.version, fixUnknown]
     const held = [reason, ...fixes, reason && heldByCooldown?.version]
     const fresh = installedInCooldown?.publishedAt
     const key = [entry.name, peer, compatible, beyond, breaks, ...holes, ...held, fresh].join()
@@ -218,7 +218,7 @@ function outlookOf(row: Row): string {
   }
   if (vulnerability?.notOfferedFix) return 'notOffered'
   const unknown = Object.values(targets).some((version) => version && !known.has(version))
-  return unknown || entry.reason === 'notChecked' ? 'unknown' : 'none'
+  return unknown || vulnerability?.fixUnknown || entry.reason === 'notChecked' ? 'unknown' : 'none'
 }
 
 /** `version` when it is newer than what `than` pins or starts at. */
@@ -308,7 +308,8 @@ function installedNote({ installed, known, declaredIsVulnerable }: Row): string 
 }
 
 /** Why there is no update for a vulnerable package, as far as it isn't ignoreMajor, and what is left. */
-function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
+function noFixFacts(row: Row): string[] {
+  const { declared, compatible, beyond, advisories, known, entry } = row
   const { reason, vulnerability, heldByCooldown, installedInCooldown, notOffered } = entry
   const left = (minutes: number) => (minutes > 0 ? ` (${formatAge(minutes)} left)` : '')
   // Seen from where the package stands now, which after --apply is not what the entry counts.
@@ -318,6 +319,11 @@ function noFixFacts({ declared, advisories, known, entry }: Row): string[] {
     return own?.length === 0 ? `${version} fixes it` : `${version} fixes ${fixed.length} of them`
   }
   const facts = []
+  // The heading says that others were not checked. These were.
+  const checked = [compatible, beyond].filter((version) => version && known.get(version)?.length)
+  if (outlookOf(row) === 'unknown' && checked.length > 0) {
+    facts.push(`${checked.join(' and ')} ${checked.length > 1 ? 'do' : 'does'} not fix everything`)
+  }
   if (vulnerability?.ignoredFix) {
     const { version, eligibleInMinutes } = vulnerability.ignoredFix
     facts.push(
@@ -650,11 +656,13 @@ function uncheckedLines(
 ): string[] {
   const line = (what: string, all: string[]) =>
     all.length > 0 ? [`- ${what}: ${listSome(all)}`] : []
-  // Rows without the advisories of a version they name, although there was an audit.
+  // Rows without the advisories of a version they name, or of one that may be the fix, although there
+  // was an audit.
   const halfAudited = rows.filter(
     ({ installed, compatible, beyond, known, entry }) =>
       entry.advisoriesByVersion &&
-      [...installed, compatible, beyond].some((version) => version && !known.has(version))
+      (entry.vulnerability?.fixUnknown ||
+        [...installed, compatible, beyond].some((version) => version && !known.has(version)))
   )
   return [
     ...line(

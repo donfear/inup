@@ -551,6 +551,42 @@ describe('the version on offer is the one the author means', () => {
     expect(agent.stdout).not.toContain('there is no newer version')
   }, 30_000)
 
+  it('does not know of a fix when only the question about the other versions fails', async () => {
+    const manifest = { dependencies: { between: '^1.0.0' } }
+    const failing = async (flags: Record<string, unknown>) => {
+      registry.auditStatus = 503
+      // The version in use, and those on offer.
+      registry.auditsAnswered = 2
+      try {
+        return await run(manifest, flags)
+      } finally {
+        registry.auditStatus = 200
+        registry.auditsAnswered = 0
+      }
+    }
+    const { stdout, stderr } = await failing({ check: true })
+    expect(stdout).toContain('[vuln: 1 high → not checked whether an upgrade fixes it]')
+    expect(stderr).toContain(
+      'Warning: the installed and the newer versions could not be checked for vulnerabilities at'
+    )
+
+    const agent = (await failing({ agent: true })).stdout
+    expect(agent).toContain('## Vulnerable: whether an update fixes it was not checked\n')
+    expect(agent).toContain(
+      '- between ^1.0.0 → 1.2.0: high, 1 advisory; 1.2.0 does not fix everything\n'
+    )
+    expect(agent).toContain(
+      '- Vulnerabilities of the installed and the newer versions unknown, the advisory request failed: between'
+    )
+    expect(agent).not.toContain('no update fixes')
+
+    const [entry] = JSON.parse((await failing({ json: true })).stdout).outdated
+    expect(entry.vulnerability).toMatchObject({ fixUnknown: true, fixedByLatest: false })
+    expect(entry.vulnerability).not.toHaveProperty('notOfferedFix')
+    expect(entry.advisoriesByVersion).toMatchObject({ '1.2.0': [{ title: 'between' }] })
+    expect(entry.advisoriesByVersion).not.toHaveProperty('1.1.0')
+  }, 30_000)
+
   it('says of a fix that ignoreMajor would hold it back too', async () => {
     const ignoring = { 'inup.config.json': '{ "ignoreMajor": ["steps"] }' }
     const manifest = { dependencies: { steps: '^1.0.0' } }

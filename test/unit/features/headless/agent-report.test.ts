@@ -640,6 +640,44 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       ])
     })
 
+    it('are said to be left when those on offer were checked, for the files it is about', () => {
+      const newer = (...versions: string[]) => ({
+        newerVersions: () => versions.map((version) => ({ version, reason: 'notNewest' as const })),
+      })
+      const on = (currentVersion: string, overrides: Partial<PackageInfo>) =>
+        pkg('zod', { currentVersion, rangeVersion: '1.2.0', latestVersion: '1.2.0', ...overrides })
+      // Nobody was asked about 1.1.0. It is no way forward for the second one.
+      const [behind, ahead] = [on('^1.0.0', newer('1.1.0', '1.2.0')), on('^1.1.5', newer('1.2.0'))]
+      const holes = new Map([behind, ahead].map((one) => [one, [advisory(1, '1.0.0 || >=1.1.5')]]))
+      for (const all of [
+        [behind, ahead],
+        [ahead, behind],
+      ]) {
+        const report = render(all, {}, { holes })
+        expect(section(report, 'Vulnerable: whether an update fixes it was not checked')?.[0]).toBe(
+          '- zod ^1.0.0 → 1.2.0: high, 1 advisory; 1.2.0 does not fix everything'
+        )
+        expect(section(report, 'Vulnerable: no update fixes everything')?.[0]).toBe(
+          '- zod ^1.1.5 → 1.2.0: high, 1 advisory'
+        )
+        expect(section(report, 'Not checked')).toEqual([
+          '- Vulnerabilities of the installed and the newer versions unknown, the advisory request failed: zod',
+        ])
+      }
+
+      const major = on('^1.0.0', {
+        ...newer('1.1.0', '3.0.0'),
+        latestVersion: '3.0.0',
+        hasMajorUpdate: true,
+      })
+      const both = render(
+        [major],
+        {},
+        { holes: new Map([[major, [advisory(1, '1.0.0 || >=1.2.0')]]]) }
+      )
+      expect(both).toContain('; 1.2.0 and 3.0.0 do not fix everything\n')
+    })
+
     it('still count what an applied upgrade can’t have fixed', () => {
       const zod = pkg('zod', { applied: '^1.1.0' })
       const holes = new Map([[zod, [advisory(1, '<1.0.5'), advisory(2, '<1.2.0')]]])

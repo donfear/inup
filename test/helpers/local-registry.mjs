@@ -23,7 +23,13 @@ export async function startRegistry(
   advisories = {},
   { tags = {}, deprecated = {} } = {}
 ) {
-  const registry = { url: '', auditStatus: 200, close: async () => {} }
+  const registry = {
+    url: '',
+    auditStatus: 200,
+    /** How many more requests to the audit are answered with 200, whatever `auditStatus` is. */
+    auditsAnswered: 0,
+    close: async () => {},
+  }
 
   // Like npm's: only about the versions that were asked about, and with the same id every time.
   // Unlike npm's, also about prereleases.
@@ -59,7 +65,7 @@ export async function startRegistry(
               return found ? [[name, [found]]] : []
             })
           ),
-          registry.auditStatus
+          registry.auditsAnswered-- > 0 ? 200 : registry.auditStatus
         )
       })
       return
