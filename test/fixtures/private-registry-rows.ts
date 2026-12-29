@@ -1882,15 +1882,55 @@ export const ROWS: Record<string, Row[]> = {
         ],
       }
     ),
+    // Without `packageManager` the installed pnpm runs. A mirror in a place of the user was set for
+    // it, and the public registry must not learn the names because another version doesn't read it.
+    ...(
+      [
+        ['auth.ini', { 'xdg/pnpm/auth.ini': `registry=${COMPANY}` }],
+        ['config.yaml', { 'xdg/pnpm/config.yaml': yml({ registry: COMPANY }) }],
+        [
+          'registries in config.yaml',
+          { 'xdg/pnpm/config.yaml': yml({ registries: { default: COMPANY } }) },
+        ],
+        ['rc', { 'xdg/pnpm/rc': `registry=${COMPANY}` }],
+      ] as const
+    ).map(([place, files]) =>
+      projectOf(
+        `a mirror only in the ${place}, in a pnpm of unknown version`,
+        'pnpm',
+        files,
+        { [COMPANY]: BOTH },
+        { env: XDG }
+      )
+    ),
     projectOf(
-      'a registry only in the auth.ini, in a pnpm of unknown version: nobody is asked',
+      'the registry of a scope only in the auth.ini, in a pnpm of unknown version',
       'pnpm',
       { 'xdg/pnpm/auth.ini': `@acme:registry=${COMPANY}` },
-      { [PUBLIC]: ['tools'] },
+      { [COMPANY]: ['@acme/secret'], [PUBLIC]: ['tools'] },
+      { env: XDG }
+    ),
+    projectOf(
+      'a mirror in config.yaml and another in the .npmrc, in a pnpm of unknown version',
+      'pnpm',
+      { 'xdg/pnpm/config.yaml': yml({ registry: ROOT }), 'app/.npmrc': `registry=${COMPANY}` },
+      {},
       {
         env: XDG,
         warns: [
-          `whether <root>/xdg/pnpm/auth.ini names the registry depends on the version of pnpm, ${NO_ACME}. ${VERSION}`,
+          `which of <root>/xdg/pnpm/config.yaml and <root>/app/.npmrc names the registry depends on the version of pnpm, ${NO_DEFAULT}. ${VERSION}`,
+        ],
+      }
+    ),
+    projectOf(
+      'config.yaml names the public registry and the .npmrc another, in a pnpm of unknown version',
+      'pnpm',
+      { 'xdg/pnpm/config.yaml': yml({ registry: PUBLIC }), 'app/.npmrc': `registry=${COMPANY}` },
+      {},
+      {
+        env: XDG,
+        warns: [
+          `which of <root>/xdg/pnpm/config.yaml and <root>/app/.npmrc names the registry depends on the version of pnpm, ${NO_DEFAULT}. ${VERSION}`,
         ],
       }
     ),
@@ -1951,6 +1991,13 @@ export const ROWS: Record<string, Row[]> = {
           'could not read pnpm_config__auth (it is not valid JSON), so packages whose registry it may name are not looked up',
         ],
       }
+    ),
+    projectOf(
+      'pnpm_config_registry, in a pnpm of unknown version',
+      'pnpm',
+      {},
+      { [COMPANY]: BOTH },
+      { env: { pnpm_config_registry: COMPANY } }
     ),
     projectOf(
       'pnpm_config_npmrc_auth_file names another user file',

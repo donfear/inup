@@ -44,7 +44,7 @@ A registry for the scope of a package beats a default one, also when that is in 
 
 With Bun, your own `.bunfig.toml` and `.npmrc` are the ones in `$XDG_CONFIG_HOME` if that is set. Bun 1.4 and newer go back to the `.npmrc` in your home directory if there is none, and 1.4.4 and newer first look for the one that `npm_config_userconfig` names.
 
-inup also uses three things that the package manager ignores: every `.npmrc` with Yarn 2 and newer, `npm_config_registry` with pnpm 11 and newer, and with Bun the global `npmrc` and an `.npmrc` in your home directory that it passes over. They count only where nothing else names a registry for the package, because its name would go to the public one otherwise.
+inup also uses three things that the package manager ignores: every `.npmrc` with Yarn 2 and newer, `npm_config_registry` with pnpm 11 and newer, and with Bun the global `npmrc` and an `.npmrc` in your home directory that it passes over. They count only where nothing else names a registry for the package, because its name would go to the public one otherwise. The same goes for pnpm's global files and `pnpm_config_` variables when `packageManager` doesn't say which pnpm you use: a mirror that you set there is asked, whichever version you have.
 
 Variables in the files are filled in where the package manager does that: `${NAME}` in `.npmrc` and `.yarnrc.yml`, `"$NAME"` in `bunfig.toml`.
 
