@@ -15,6 +15,7 @@ import {
   type DeclaredDependency,
   findAllPackageJsonFilesAsync,
   findPackageJson,
+  manifestReader,
   readPackageJson,
 } from '../../shared/fs'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
@@ -55,6 +56,7 @@ import {
   parseCurrentVersion,
   toComparableVersion,
 } from '../../shared/versions'
+import { WorkspaceMembers } from '../../shared/workspace-members'
 import { getPerformanceTracker } from '../debug'
 
 // Slow-connection heuristic: the hill-climb controller (HILL_CLIMB_TUNING:
@@ -74,6 +76,8 @@ interface PreparedDependencies {
   uniquePackages: string[]
   /** `name` of every scanned package.json: the repo's own packages. */
   localPackageNames: Set<string>
+  /** Those of `uniquePackages` that no registry is asked about. */
+  unaskedPackages: string[]
   declaredVersions: Array<{ name: string; version: string }>
 }
 
@@ -83,6 +87,9 @@ function listSome(entries: string[]): string {
   if (entries.length > MAX_LISTED) lines.push(`   … and ${entries.length - MAX_LISTED} more`)
   return lines.join('\n')
 }
+
+/** What a name that no registry was asked about has to say. */
+const NOT_LOOKED_UP: PackageVersionData = { latestVersion: 'unknown', allVersions: [] }
 
 // In the order of a package.json, which is also how much a change of each matters.
 const DEPENDENCY_TYPES = [
@@ -156,6 +163,8 @@ export class PackageDetector {
   private unreadableManifests: UnreadableManifest[] = []
   /** Names the last scan left out because of the ignore list. */
   private ignoredNames: string[] = []
+  /** Declarations of the last scan whose name was not looked up, though the registry might know it. */
+  private withheld = new Set<DependencyEntry>()
   /** Latest control decision of the current run, for the slow-network hint. */
   private lastControlTick: ControlTick | null = null
 
@@ -266,6 +275,7 @@ export class PackageDetector {
       `fetching version data via npm registry (${resultsDuringScan.length} resolved during the scan)`
     )
 
+    const unasked = new Set(prepared.unaskedPackages)
     onPackageReady = ({ packageName, data }) => {
       // First-wins in the tracker; headless runs get the phase from here,
       // the interactive runner's own mark becomes a no-op duplicate.
@@ -273,7 +283,8 @@ export class PackageDetector {
       // A workspace package referenced by range is often private and never published, so
       // the registry having nothing for it is expected, not a failed lookup.
       const lookupFailed =
-        data.latestVersion === 'unknown' && !prepared.localPackageNames.has(packageName)
+        unasked.has(packageName) ||
+        (data.latestVersion === 'unknown' && !prepared.localPackageNames.has(packageName))
       const packageInfo = this.resolvePackageGroup(
         packageName,
         prepared.dependenciesByName.get(packageName) ?? [],
@@ -303,6 +314,7 @@ export class PackageDetector {
       })
     }
     for (const result of resultsDuringScan.splice(0)) onPackageReady(result)
+    for (const packageName of unasked) onPackageReady({ packageName, data: NOT_LOOKED_UP })
     await lookups.finish()
 
     debugLog.perf(
@@ -359,6 +371,14 @@ export class PackageDetector {
     let ignoredCount = 0
     const seenWorkspaceRefs = new Set<string>()
     const seenIgnored = new Set<string>()
+    // Both the members and the scan want every member's package.json.
+    const readManifest = manifestReader()
+    const members = new WorkspaceMembers(this.installPlaces, this.cwd, readManifest)
+    // Read beside the scan: no name goes out before the members of the workspace are known.
+    const membersHere = members.load(this.cwd, Boolean(this.packageJson?.workspaces))
+    membersHere.catch(() => undefined)
+    this.withheld = new Set()
+    const askedNames = new Set<string>()
     // Packages grouped for the first time since the last batch handed to the registry.
     const newPackages: string[] = []
 
@@ -456,14 +476,21 @@ export class PackageDetector {
         return
       }
 
+      // The package manager takes a linked member from its folder: there is nothing to look up.
+      const use = members.use(dep.packageJsonPath, dep.name, dep.version, dep.type)
+      if (use === 'linked') return
+
       const group = dependenciesByName.get(dep.name)
-      if (group) {
-        group.push(dep)
-        return
+      if (group) group.push(dep)
+      else {
+        dependenciesByName.set(dep.name, [dep])
+        currentVersions.set(dep.name, dep.version)
       }
-      dependenciesByName.set(dep.name, [dep])
-      currentVersions.set(dep.name, dep.version)
-      newPackages.push(dep.name)
+      if (use === 'withheld') this.withheld.add(dep)
+      else if (!askedNames.has(dep.name)) {
+        askedNames.add(dep.name)
+        newPackages.push(dep.name)
+      }
     }
 
     // Each manifest is read the moment the scan finds it, and its packages go to the registry
@@ -472,14 +499,21 @@ export class PackageDetector {
     let folded = Promise.resolve()
     const unreadable: UnreadableManifest[] = []
     const onPackageJson = (packageJsonPath: string) => {
+      let declaresMembers = false
       const read = collectDependenciesAsync(
         packageJsonPath,
         localPackageNames,
         (reason) => unreadable.push({ packageJsonPath, reason }),
-        (manifest) => this.patches.scanned(dirname(packageJsonPath), manifest)
+        (manifest) => {
+          declaresMembers = Boolean(manifest.workspaces)
+          this.patches.scanned(dirname(packageJsonPath), manifest)
+        },
+        readManifest
       )
       folded = folded.then(async () => {
         const deps = await read
+        await membersHere
+        await members.load(dirname(packageJsonPath), declaresMembers)
         rawDependencyCount += deps.length
         for (const dep of deps) addDependency(dep)
         if (newPackages.length > 0) onNewPackages(newPackages.splice(0).sort(comparePackageNames))
@@ -526,8 +560,9 @@ export class PackageDetector {
       compareManifestPaths(a.packageJsonPath, b.packageJsonPath)
     )
     this.warnUnreadableManifests(onEvent)
+    this.warnWorkspaceMembers(members, onEvent)
     this.ignoredNames = [...seenIgnored].sort(comparePackageNames)
-    this.warnUnmatchedFilters(dependenciesByName, seenIgnored, onEvent)
+    this.warnUnmatchedFilters(dependenciesByName, seenIgnored, members.linked, onEvent)
     performanceTracker.recordCounts({ rawDependencies: rawDependencyCount })
 
     onEvent({
@@ -555,7 +590,8 @@ export class PackageDetector {
     const declaredVersions: Array<{ name: string; version: string }> = []
     for (const name of uniquePackages) {
       const group = dependenciesByName.get(name) as DependencyEntry[]
-      for (const version of new Set(group.map((dep) => dep.version))) {
+      const known = group.filter((dep) => !this.withheld.has(dep))
+      for (const version of new Set(known.map((dep) => dep.version))) {
         declaredVersions.push({ name, version })
       }
     }
@@ -565,6 +601,7 @@ export class PackageDetector {
       uniquePackages,
       localPackageNames,
       declaredVersions,
+      unaskedPackages: uniquePackages.filter((name) => !askedNames.has(name)),
     }
   }
 
@@ -579,11 +616,12 @@ export class PackageDetector {
       debugLog.warn('PackageDetector', `no data returned for ${packageName} — marking unavailable`)
       // A failed lookup is flagged so reports can tell "could not check" apart from "up to
       // date": both carry isOutdated false, and only this one means nothing is known.
-      return dependencies.map((dep) =>
-        lookupFailed
+      return dependencies.map((dep) => {
+        if (this.withheld.has(dep)) return this.createWithheldPackageInfo(dep)
+        return lookupFailed
           ? { ...this.createFailedPackageInfo(dep), lookupFailed: true }
           : { ...this.createFailedPackageInfo(dep), unpublished: true }
-      )
+      })
     }
     const { latestVersion } = packageData
 
@@ -593,6 +631,7 @@ export class PackageDetector {
     const resolvedBySpecifier = new Map<string, PackageInfo>()
 
     return dependencies.map((dep) => {
+      if (this.withheld.has(dep)) return this.createWithheldPackageInfo(dep)
       const cached = resolvedBySpecifier.get(dep.version)
       if (cached) {
         return { ...cached, ...declarationFields(dep, this.patches) }
@@ -850,6 +889,15 @@ export class PackageDetector {
     }
   }
 
+  /**
+   * A dependency whose name is kept from the registry: not checked. The name stands for the
+   * project's own package here, so what the registry says about it for another file is not about
+   * this one.
+   */
+  private createWithheldPackageInfo(dep: DependencyEntry): PackageInfo {
+    return { ...this.createFailedPackageInfo(dep), lookupFailed: true, unpublished: true }
+  }
+
   private createProgressSnapshot(
     phase: PackageLoadProgress['phase'],
     {
@@ -999,12 +1047,33 @@ export class PackageDetector {
   }
 
   /**
+   * Says where a dependency has the name of a package of the workspace and is not that package: it
+   * comes from the registry, or could not be looked up.
+   */
+  private warnWorkspaceMembers(
+    members: WorkspaceMembers,
+    onEvent: StreamOutdatedPackagesCallback
+  ): void {
+    const warn = (head: string, lines: string[]) => {
+      if (lines.length === 0) return
+      const message = `⚠️  ${lines.length} ${head}:\n${listSome(lines)}`
+      onEvent({ type: 'warning', payload: { message } })
+    }
+    warn('dependency(ies) on a package of this workspace were not looked up', members.notLookedUp)
+    warn(
+      'dependency(ies) come from the registry, not from the workspace package of that name',
+      members.fromRegistry
+    )
+  }
+
+  /**
    * Names each package filter that leaves nothing to check, so a typo (`inup recat`) or a
    * package the ignore list skips never reads as "everything is up to date".
    */
   private warnUnmatchedFilters(
     dependenciesByName: Map<string, DependencyEntry[]>,
     ignored: Set<string>,
+    linked: Set<string>,
     onEvent: StreamOutdatedPackagesCallback
   ): void {
     const matchesAny = (pattern: string, names: Iterable<string>) =>
@@ -1013,11 +1082,19 @@ export class PackageDetector {
       (pattern) => !matchesAny(pattern, dependenciesByName.keys())
     )
     const skipped = unmatched.filter((pattern) => matchesAny(pattern, ignored))
-    const missing = unmatched.filter((pattern) => !skipped.includes(pattern))
+    const local = unmatched.filter((pattern) => matchesAny(pattern, linked))
+    const missing = unmatched.filter(
+      (pattern) => !skipped.includes(pattern) && !local.includes(pattern)
+    )
 
     const warn = (message: string) => onEvent({ type: 'warning', payload: { message } })
     if (skipped.length > 0) {
       warn(`Warning: your ignore list (--ignore or the config file) skips ${skipped.join(', ')}`)
+    }
+    if (local.length > 0) {
+      warn(
+        `Warning: ${local.join(', ')} is a package of this workspace and linked, so there is nothing to look up`
+      )
     }
     if (missing.length > 0) {
       warn(`Warning: no dependency matches ${missing.join(', ')}`)

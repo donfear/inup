@@ -55,12 +55,6 @@ export const KNOWN: Known[] = [
     ...{ manager: 'yarn', packageManager: 'yarn@4.19.0' },
     packages: { pkg: { '1.0.0': 400, '1.1.0': 0 } },
   }),
-  known('should-have-stayed', 'a member that others depend on by version is looked up', {
-    manifests: [
-      { dir: '', declares: uses() },
-      { dir: 'packages/one', declares: [], is: { name: 'pkg', version: '1.0.0' } },
-    ],
-  }),
 ]
 
 // A file on one line has all of its versions there, so whatever is wrong with one of them looks alike.
