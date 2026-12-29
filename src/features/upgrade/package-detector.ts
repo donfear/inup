@@ -15,6 +15,7 @@ import {
   type DeclaredDependency,
   findAllPackageJsonFilesAsync,
   findPackageJson,
+  manifestReader,
   readPackageJson,
 } from '../../shared/fs'
 import type { ControlTick } from '../../shared/http/hill-climb-controller'
@@ -370,7 +371,9 @@ export class PackageDetector {
     let ignoredCount = 0
     const seenWorkspaceRefs = new Set<string>()
     const seenIgnored = new Set<string>()
-    const members = new WorkspaceMembers(this.installPlaces, this.cwd)
+    // Both the members and the scan want every member's package.json.
+    const readManifest = manifestReader()
+    const members = new WorkspaceMembers(this.installPlaces, this.cwd, readManifest)
     // Read beside the scan: no name goes out before the members of the workspace are known.
     const membersHere = members.load(this.cwd, Boolean(this.packageJson?.workspaces))
     membersHere.catch(() => undefined)
@@ -504,7 +507,8 @@ export class PackageDetector {
         (manifest) => {
           declaresMembers = Boolean(manifest.workspaces)
           this.patches.scanned(dirname(packageJsonPath), manifest)
-        }
+        },
+        readManifest
       )
       folded = folded.then(async () => {
         const deps = await read

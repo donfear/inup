@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InstallPlaces } from '../../../src/shared/install-places'
 import { PackageManagerDetector } from '../../../src/shared/package-manager'
 import type { PackageManager } from '../../../src/shared/types'
-import { findMembers } from '../../../src/shared/workspace'
+import { findMembers, findWorkspaces } from '../../../src/shared/workspace'
 import { WorkspaceMembers } from '../../../src/shared/workspace-members'
 import { isolateNpmConfig } from '../../helpers/isolate-npm-config'
 
@@ -21,6 +21,12 @@ import { isolateNpmConfig } from '../../helpers/isolate-npm-config'
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()
   return { ...actual, homedir: vi.fn(actual.homedir) }
+})
+
+// As it is, but counted.
+vi.mock('../../../src/shared/workspace', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/shared/workspace')>()
+  return { ...actual, findWorkspaces: vi.fn(actual.findWorkspaces) }
 })
 
 let root: string
@@ -470,6 +476,55 @@ describe('WorkspaceMembers', () => {
 
     const path = join(root, 'examples/one/package.json')
     expect(members.use(path, 'ui', '^1.0.0')).toBe('registry')
+  })
+
+  // Thousands of members can lie under one root: what lists each of them needs no second look.
+  it('asks which workspaces list a folder only where one around it is still unread', async () => {
+    for (const name of ['a', 'b', 'c']) manifest(`packages/${name}`, { name })
+    const members = new WorkspaceMembers(new InstallPlaces(NPM, { cwd: root }), root)
+    await members.load(root, true)
+    vi.mocked(findWorkspaces).mockClear()
+
+    for (const name of ['a', 'b', 'c']) await members.load(join(root, 'packages', name))
+
+    expect(findWorkspaces).not.toHaveBeenCalled()
+  })
+
+  describe('a workspace below one that is read already', () => {
+    const ui = { name: 'ui', version: '1.0.0', private: true }
+
+    async function below(folder: string, declaresMembers = false, packageManager = NPM) {
+      const members = new WorkspaceMembers(new InstallPlaces(packageManager, { cwd: root }), root)
+      await members.load(root, true)
+      await members.load(join(root, folder), declaresMembers)
+      return members.use(join(root, folder, 'package.json'), 'ui', '^1.0.0')
+    }
+
+    it('is read for a folder that it lists', async () => {
+      manifest('tools', { workspaces: ['packages/*'] })
+      manifest('tools/packages/ui', ui)
+      manifest('tools/packages/app', {})
+
+      expect(await below('tools/packages/app')).toBe('linked')
+    })
+
+    it('is read for its root, which declares the members', async () => {
+      manifest('tools', { workspaces: ['packages/*'] })
+      manifest('tools/packages/ui', ui)
+
+      expect(await below('tools', true)).toBe('linked')
+    })
+
+    it('is read for its root, where only pnpm-workspace.yaml names the members', async () => {
+      rmSync(join(root, 'package-lock.json'))
+      write('pnpm-workspace.yaml', 'packages: [packages/*]\nlinkWorkspacePackages: true\n')
+      write('tools/pnpm-workspace.yaml', 'packages: [packages/*]\nlinkWorkspacePackages: true\n')
+      manifest('tools', { packageManager: 'pnpm@12.31.0' })
+      manifest('tools/packages/ui', ui)
+
+      const pnpm = PackageManagerDetector.getInfo('pnpm')
+      expect(await below('tools', false, pnpm)).toBe('linked')
+    })
   })
 
   it('names the version of pnpm as what is missing', async () => {

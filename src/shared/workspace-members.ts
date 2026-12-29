@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import semver from 'semver'
 import { findUp } from './fs/find-up'
-import { parseManifest } from './fs/io'
+import { manifestReader } from './fs/io'
 import { isWithin } from './fs/paths'
 import type { InstallPlaces } from './install-places'
+import { PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 import type { DependencyType } from './types'
 import { findMembers, findWorkspaces, findWorkspacesAround } from './workspace'
 import { linksByVersion } from './workspace-linking'
@@ -62,6 +62,8 @@ const shown = (from: string, path: string) => relative(from, path).split(sep).jo
 export class WorkspaceMembers {
   private readonly loading = new Map<string, Promise<void>>()
   private readonly workspaces = new Map<string, Workspace>()
+  /** Of all members: almost every dependency is on none of them, and there are many. */
+  private readonly names = new Set<string>()
   private readonly rootsByFolder = new Map<string, string[]>()
   /** Folders whose package.json has `workspaces`. */
   private readonly declaring = new Set<string>()
@@ -70,10 +72,14 @@ export class WorkspaceMembers {
   private readonly withheld = new Set<string>()
   private readonly fetched = new Set<string>()
 
-  /** `cwd` is the folder that messages name the files from. */
+  /**
+   * `cwd` is the folder that messages name the files from. Whoever reads the members' package.json
+   * files too passes the same `readManifest`.
+   */
   constructor(
     private readonly places: InstallPlaces,
-    private readonly cwd: string
+    private readonly cwd: string,
+    private readonly readManifest = manifestReader()
   ) {}
 
   /**
@@ -86,13 +92,15 @@ export class WorkspaceMembers {
       this.declaring.add(folder)
       this.rootsByFolder.delete(folder)
     }
-    // A workspace that doesn't list the folder counts only as far as the project goes.
-    const top = topOfProject(folder)
-    const around = findWorkspacesAround(folder, this.places.read)
-      .map(({ root }) => root)
-      .filter((root) => isWithin(top, root))
+    const around = findWorkspacesAround(folder, this.places.read).map(({ root }) => root)
+    // Every workspace of the folder is one around it or its own. Where all of those are read, or on
+    // their way, there is nothing to find out: thousands of members can lie under one root.
+    const isKnown =
+      !declaresMembers &&
+      around.every((root) => this.loading.has(root)) &&
+      !existsSync(join(folder, PNPM_WORKSPACE_FILE))
     await Promise.all(
-      [...this.rootsOf(folder), ...around].map((root) => {
+      (isKnown ? around : this.rootsToRead(folder, around)).map((root) => {
         let loading = this.loading.get(root)
         if (!loading) {
           loading = this.read(root)
@@ -101,6 +109,18 @@ export class WorkspaceMembers {
         return loading
       })
     )
+  }
+
+  /** The workspaces of `folder`, and those around it as far as the project goes. */
+  private rootsToRead(folder: string, around: string[]): string[] {
+    const roots = this.rootsOf(folder)
+    // A workspace that doesn't list the folder counts only as far as the project goes.
+    let others = around.filter((root) => !roots.includes(root))
+    if (others.length > 0) {
+      const top = topOfProject(folder)
+      others = others.filter((root) => isWithin(top, root))
+    }
+    return [...roots, ...others]
   }
 
   /** The workspaces that the project in `folder` is in, or is the root of. */
@@ -127,8 +147,7 @@ export class WorkspaceMembers {
     const manifests = await Promise.all(
       folders.map(async (folder) => {
         try {
-          const text = await readFile(join(folder, 'package.json'), 'utf-8')
-          return { folder, manifest: parseManifest(text) }
+          return { folder, manifest: await this.readManifest(join(folder, 'package.json')) }
         } catch {
           return undefined // Not a package, or one that the scan reports as unreadable.
         }
@@ -144,6 +163,7 @@ export class WorkspaceMembers {
         private: Boolean(isPrivate),
       }
       members.set(name, [...(members.get(name) ?? []), member])
+      this.names.add(name)
     }
     const links = linksByVersion(root, packageManager, this.places.read)
     this.workspaces.set(root, { packageManager, members, links })
@@ -151,6 +171,7 @@ export class WorkspaceMembers {
 
   /** What the dependency on `name` at `spec`, written under `type` in the file at `path`, is. */
   use(path: string, name: string, spec: string, type?: DependencyType): MemberUse {
+    if (!this.names.has(name)) return 'registry'
     const folder = dirname(path)
     const where = `\`${name}\` ${spec} in ${shown(this.cwd, path)}`
     // As the package managers match it: a prerelease only where the range names one.

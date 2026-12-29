@@ -152,6 +152,25 @@ export function replaceDependencyVersions(
   }
 }
 
+/** The package.json at `path`, read and parsed. */
+export type ReadManifest = (path: string) => Promise<PackageJson>
+
+const readManifest: ReadManifest = async (path) =>
+  parseManifest(await fsPromises.readFile(path, 'utf-8'))
+
+/** Reads each package.json once, for those of one scan who all ask for the same ones. */
+export function manifestReader(): ReadManifest {
+  const known = new Map<string, Promise<PackageJson>>()
+  return (path) => {
+    let manifest = known.get(path)
+    if (!manifest) {
+      manifest = readManifest(path)
+      known.set(path, manifest)
+    }
+    return manifest
+  }
+}
+
 /** One dependency as a package.json declares it. */
 export interface DeclaredDependency {
   name: string
@@ -169,11 +188,12 @@ export async function collectDependenciesAsync(
   packageJsonPath: string,
   localNames?: Set<string>,
   onUnreadable?: (reason: string) => void,
-  onManifest?: (manifest: PackageJson) => void
+  onManifest?: (manifest: PackageJson) => void,
+  read = readManifest
 ): Promise<DeclaredDependency[]> {
   let packageJson: PackageJson
   try {
-    packageJson = parseManifest(await fsPromises.readFile(packageJsonPath, 'utf-8'))
+    packageJson = await read(packageJsonPath)
   } catch (error) {
     onUnreadable?.((error as Error).message)
     return []

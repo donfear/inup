@@ -446,6 +446,29 @@ describe('what the detector says of a member', () => {
     },
     SLOW
   )
+
+  // The members are read for their names before the scan reads them for what they depend on.
+  it('parses the package.json of each member once', async () => {
+    const texts = ['packages/ui/package.json', 'packages/app/package.json'].map(cli.read)
+    const parse = vi.spyOn(JSON, 'parse')
+    try {
+      await load()
+      expect(texts.map((text) => parse.mock.calls.filter(([one]) => one === text).length)).toEqual([
+        1, 1,
+      ])
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it('still says why a member it could not read was left out', async () => {
+    cli.write('packages/broken/package.json', '{ "name": "broken",')
+    const { warnings, packages } = await load()
+
+    expect(warnings).toContain(join('packages', 'broken', 'package.json'))
+    expect(warnings.match(/broken/g)).toHaveLength(1)
+    expect(packages.map((one) => one.name)).toEqual(['chalk'])
+  })
 })
 
 describe('a pnpm catalog entry with the name of a member', () => {
