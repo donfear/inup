@@ -176,7 +176,9 @@ describe('a dependency on a member of the workspace, by version', () => {
       const texts = specs.map((spec, index) =>
         JSON.stringify({ name: `app${index}`, dependencies: { ui: spec } })
       )
-      texts.forEach((text, index) => cli.write(`packages/app${index}/package.json`, text))
+      for (const [index, text] of texts.entries()) {
+        cli.write(`packages/app${index}/package.json`, text)
+      }
 
       const { exitCode } = await cli.inup(['--apply', '--target', 'latest'])
 
