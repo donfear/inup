@@ -425,14 +425,15 @@ async function fetchPackageFromRegistry(
 }
 
 /**
- * The deprecation message and engines range are free text from the package
+ * Deprecation messages and engines ranges are free text from the package
  * author, and both reach the terminal. Cleaned here because every source meets
  * here: either decoder, and a 304 served from an ETag entry written by either
  * (or by an older release).
  */
 function withoutControlCharacters(data: PackageVersionData): PackageVersionData {
-  if (data.deprecated) data.deprecated = stripControlCharacters(data.deprecated)
-  if (data.enginesNode) data.enginesNode = stripControlCharacters(data.enginesNode)
+  for (const note of [...(data.deprecations ?? []), ...(data.engines ?? [])]) {
+    note.text = stripControlCharacters(note.text)
+  }
   return data
 }
 

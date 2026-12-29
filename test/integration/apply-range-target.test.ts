@@ -38,15 +38,15 @@ vi.mock('child_process', async (importOriginal) => {
 
 import { runCli } from '../../src/cli'
 
-// Registry order is deliberately NOT newest-first: the target search must not depend on it.
+// The newest first, as `parseVersions` has them.
 const REGISTRY: Record<string, { latestVersion: string; allVersions: string[] }> = {
   'zero-lib': {
     latestVersion: '0.9.1',
-    allVersions: ['0.2.3', '0.2.4', '0.2.9', '0.3.0', '0.9.0', '0.9.1'],
+    allVersions: ['0.9.1', '0.9.0', '0.3.0', '0.2.9', '0.2.4', '0.2.3'],
   },
   'tilde-lib': {
     latestVersion: '1.9.0',
-    allVersions: ['1.2.3', '1.2.9', '1.3.0', '1.9.0'],
+    allVersions: ['1.9.0', '1.3.0', '1.2.9', '1.2.3'],
   },
 }
 

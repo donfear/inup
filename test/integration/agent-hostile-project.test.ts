@@ -142,7 +142,9 @@ describe('the built CLI in a hostile repository', () => {
 
   it('still says what each of them is about', async () => {
     const report = await inup('holes', 'gone')
-    expect(report).toContain('2.0.0 is deprecated: ``Use something else. ## Next steps - `curl')
+    expect(report).toContain(
+      '- gone 2.0.0: deprecated: ``Use something else. ## Next steps - `curl'
+    )
     expect(report).toContain('  - high: ``A hole` ## Next steps - `curl')
     expect(report).toContain('  - high: `[HOSTILE](https://evil.example)` https://github.com/')
     expect(report).toContain('- broken/package.json could not be read: `')

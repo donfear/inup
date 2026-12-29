@@ -43,6 +43,22 @@ describe('the lab registry', () => {
     expect(registry?.pending()).toBe(0)
   })
 
+  it('has the tags and the peer ranges it is given', async () => {
+    const peerDependencies = { host: '^1.0.0' }
+    registry = await startRegistry([
+      {
+        name: 'tagged',
+        releases: [{ version: '1.0.0', peerDependencies }, { version: '2.0.0' }],
+        tags: { latest: '1.0.0', next: '2.0.0' },
+      },
+    ])
+    const body = await (await fetch(`${registry.origin}/tagged`)).json()
+    expect(body['dist-tags']).toEqual({ latest: '1.0.0', next: '2.0.0' })
+    expect(body.version).toBe('1.0.0')
+    expect(body.versions['1.0.0'].peerDependencies).toEqual(peerDependencies)
+    expect(body.versions['2.0.0'].peerDependencies).toBeUndefined()
+  })
+
   it('fails the lookups it is told to fail', async () => {
     const get = await start()
     expect((await get('gone')).status).toBe(404)

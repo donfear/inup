@@ -70,7 +70,11 @@ describe('the picker with nothing to pick', () => {
       async (names: string[], opts: { onPackageReady?: (result: unknown) => void }) => {
         for (const packageName of names) {
           const latestVersion = packageName === 'request' ? '2.88.2' : '1.0.0'
-          const data = { latestVersion, allVersions: [latestVersion] }
+          const data = {
+            latestVersion,
+            allVersions: packageName === 'tagged' ? ['1000.0.0', latestVersion] : [latestVersion],
+            latestTag: latestVersion,
+          }
           opts.onPackageReady?.({ packageName, data })
         }
       }
@@ -88,6 +92,13 @@ describe('the picker with nothing to pick', () => {
     expect(printed).not.toContain('up to date')
     expect(printed).toContain(
       '1 package(s) have a known vulnerability that no upgrade on offer fixes:\n  request  ^2.88.2  [vuln: 1 moderate]'
+    )
+  }, 30_000)
+
+  it('names a newer version that it does not offer instead of "up to date"', async () => {
+    const printed = await lastWords({ tagged: '^1.0.0', current: '^1.0.0' })
+    expect(printed).toBe(
+      "No updates found.\nNot offered (1):\n  tagged  1000.0.0  above the registry's latest tag (1.0.0)"
     )
   }, 30_000)
 

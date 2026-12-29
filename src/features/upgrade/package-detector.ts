@@ -7,6 +7,7 @@ import {
   type CooldownDecision,
   releaseAgeExemption,
   takeEarlyHint,
+  versionsInCooldown,
 } from '../../shared/cooldown'
 import { debugLog } from '../../shared/debug-logger'
 import {
@@ -20,6 +21,7 @@ import type { ControlTick } from '../../shared/http/hill-climb-controller'
 import { InstallPlaces } from '../../shared/install-places'
 import { listNames, MAX_LISTED } from '../../shared/list-names'
 import { compareManifestPaths } from '../../shared/manifest-order'
+import { type Offers, selectOffers } from '../../shared/offers'
 import { PackageManagerDetector } from '../../shared/package-manager'
 import { comparePackageNames } from '../../shared/package-names'
 import { isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
@@ -34,6 +36,7 @@ import type {
   DependencyEntry,
   HeldUpgrade,
   NetworkProfile,
+  NotOffered,
   OnPackageReadyCallback,
   PackageInfo,
   PackageLoadProgress,
@@ -46,9 +49,9 @@ import type {
 import {
   buildRangeCandidates,
   findRangeTargetVersion,
-  highestOverallVersion,
   isBreakingUpdate,
   isSimpleVersionSpecifier,
+  noteOn,
   parseCurrentVersion,
   toComparableVersion,
 } from '../../shared/versions'
@@ -595,17 +598,21 @@ export class PackageDetector {
         return { ...cached, ...declarationFields(dep, this.patches) }
       }
       try {
-        // Only simple specifiers reach this point and every one of them parses, so the null
-        // check below is for the type checker, not a path a real scan takes.
-        const installed = parseCurrentVersion(dep.version)
-        const currentIsPrerelease = installed !== null && installed.prerelease.length > 0
+        // Only simple specifiers reach this point, and every one of them parses.
+        const installed = parseCurrentVersion(dep.version) as semver.SemVer
+        const currentIsPrerelease = installed.prerelease.length > 0
+
+        // From here on the registry has nothing else: not what is above its latest
+        // tag, deprecated, or on another prerelease channel.
+        const offers = selectOffers(packageData, installed, dep.version)
+        const notOffered = offers.notOffered.length > 0 ? offers.notOffered : undefined
 
         // A stable install never upgrades onto the prerelease channel.
         // latestVersion is a prerelease only for prerelease-only packages
-        // (zero stable publishes) — report those unavailable, exactly as
-        // before prerelease support existed.
-        if (!installed || (!currentIsPrerelease && semver.prerelease(latestVersion) !== null)) {
-          return this.createFailedPackageInfo(dep)
+        // (zero stable publishes) — report those unavailable, and which
+        // prerelease there is.
+        if (!currentIsPrerelease && semver.prerelease(latestVersion) !== null) {
+          return { ...this.createFailedPackageInfo(dep), notOffered }
         }
 
         // Versions still inside the release-age window are never offered, on
@@ -616,48 +623,41 @@ export class PackageDetector {
           heldUpgrades,
           heldMajors,
           installed: installedInCooldown,
-        } = this.applyReleaseAgePolicy(dep, packageData, installed)
+        } = this.applyReleaseAgePolicy(dep, offers.data, installed)
         const gatedStable = gated.allVersions
         const gatedPrereleases = gated.prereleaseVersions
 
-        // Stable installs see the stable pool untouched; prerelease installs
-        // also see prereleases on their own major.minor.patch tuple (npm range
-        // semantics: ^1.0.0-beta.2 satisfies 1.0.0-rc.3).
+        // Prerelease installs also see the prereleases of their own
+        // major.minor.patch tuple (npm range semantics: ^1.0.0-beta.2 satisfies
+        // 1.0.0-rc.3).
         const candidateVersions = buildRangeCandidates(installed, gatedStable, gatedPrereleases)
         const rangeTargetVersion = findRangeTargetVersion(
           dep.version,
           candidateVersions,
           this.ignoresMajor(dep.name)
         )
-        // On the prerelease channel "latest" is the newest publish on any
-        // channel — a beta user is told about the rc and about the final.
-        const effectiveLatest = currentIsPrerelease
-          ? (highestOverallVersion(gatedStable, gatedPrereleases) ?? gated.latestVersion)
-          : gated.latestVersion
+        // For a prerelease "latest" is the newest stable version, once that is
+        // newer, until then the prerelease the tag is on, and else the newest
+        // of its own channel.
+        const { latestVersion: effectiveLatest, taggedPrerelease } = gated
+        const skipped = [...(taggedPrerelease ? [taggedPrerelease] : []), ...offers.deprecated]
 
         const installedClean = installed.version
-        const rangeClean = rangeTargetVersion
-          ? toComparableVersion(rangeTargetVersion) || rangeTargetVersion
-          : null
-        const latestClean = toComparableVersion(effectiveLatest) || effectiveLatest
+        // Nothing that semver can't read is left in the pools.
+        const rangeClean = rangeTargetVersion && toComparableVersion(rangeTargetVersion)
+        const latestClean = toComparableVersion(effectiveLatest) as string
 
         const hasRangeUpdate = rangeClean !== null && rangeClean !== installedClean
         // The latest column shows anything the range bump cannot reach: a new
-        // major, a new 0.y minor past ^0.y.z, a new minor past ~x.y.z, and on
-        // the prerelease channel same-major cross-tuple prereleases
-        // (1.0.0-beta.2 → 1.1.0-alpha.1). gt() keeps the interactive UI
-        // consistent with `--target latest`.
-        const rangeCeiling = rangeClean ?? installedClean
-        const latestValid = semver.valid(latestClean) !== null
-        let hasMajorUpdate =
-          latestValid && semver.valid(rangeCeiling) !== null && semver.gt(latestClean, rangeCeiling)
+        // major, a new 0.y minor past ^0.y.z, a new minor past ~x.y.z. gt() keeps
+        // the interactive UI consistent with `--target latest`.
+        let hasMajorUpdate = semver.gt(latestClean, rangeClean ?? installedClean)
 
         // the config file ignoreMajor: breaking updates for matched packages are never
         // offered — a new major, or below 1.0.0 a new 0.y minor (0.0.z: a new
         // patch). A package whose only update is breaking counts as up to date;
         // in-range updates still surface normally, and so does a non-breaking
-        // latest the range doesn't reach (a new minor past ~x.y.z, a same-major
-        // prerelease on the prerelease channel).
+        // latest the range doesn't reach (a new minor past ~x.y.z).
         let majorIgnored = false
         if (hasMajorUpdate && this.isIgnoredMajor(dep.name, installed, latestClean)) {
           majorIgnored = true
@@ -683,12 +683,14 @@ export class PackageDetector {
           hasRangeUpdate,
           hasMajorUpdate,
           majorIgnored,
-          allVersions: candidateVersions,
-          // The cooldown drops these when it moves the latest: they describe the
-          // true latest, and misattributing them to an older version is worse
-          // than staying silent.
-          deprecated: gated.deprecated,
-          enginesNode: gated.enginesNode,
+          // With the deprecated ones: a major version can begin with one, and its
+          // release notes say what breaks.
+          allVersions: [...skipped, ...candidateVersions],
+          skippedVersions: skipped,
+          deprecated: noteOn(packageData, 'deprecations', effectiveLatest),
+          enginesNode: noteOn(packageData, 'engines', effectiveLatest),
+          notOffered,
+          newerVersions: () => this.withPolicies(dep.name, installed, offers),
           heldByCooldown: held,
           heldUpgrades,
           heldMajors,
@@ -713,16 +715,37 @@ export class PackageDetector {
     return isBreakingUpdate(installed, version) && this.ignoresMajor(name)
   }
 
+  /** The newer versions, with a mark on those that the cooldown or `ignoreMajor` would hold back. */
+  private withPolicies(
+    name: string,
+    installed: semver.SemVer,
+    { data, newerVersions }: Offers
+  ): NotOffered[] {
+    const versions = newerVersions()
+    const exemption = releaseAgeExemption(name, this.minimumReleaseAgeExclude)
+    const held =
+      exemption === 'all'
+        ? new Set()
+        : versionsInCooldown(
+            versions.map(({ version }) => version),
+            data.publishTimes,
+            { minimumReleaseAgeMinutes: this.minimumReleaseAge, exemptRanges: exemption }
+          )
+    return versions.map((one) => ({
+      ...one,
+      ...(held.has(one.version) ? { inCooldown: true } : {}),
+      ...(this.isIgnoredMajor(name, installed, one.version) ? { majorIgnored: true } : {}),
+    }))
+  }
+
   /**
    * Enforce the release-age cooldown (`minimumReleaseAge`, minutes): versions published more
    * recently than the window are treated as if they don't exist yet, so neither the TUI nor
    * --apply can pick them. Freshly published versions are the most likely to be a compromised
    * release nobody has caught yet.
    *
-   * When the true latest is gated away, the health signals tied to it (deprecation, engines)
-   * are dropped rather than misattributed to the older effective latest. If EVERY version is
-   * too young (brand-new package), the installed version becomes the effective latest — the
-   * package simply reports "nothing to upgrade to (yet)".
+   * If EVERY version is too young (brand-new package), the installed version becomes the
+   * effective latest — the package simply reports "nothing to upgrade to (yet)".
    */
   private applyReleaseAgePolicy(
     dep: DependencyEntry,

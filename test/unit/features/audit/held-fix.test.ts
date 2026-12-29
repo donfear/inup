@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  checkable,
   cooldownNotice,
   describeCooldownNotices,
   describeFix,
   fetchVulnerabilitiesPerVersion,
   findHeldFixes,
-  fixBeyondConfig,
+  fixOutOfReach,
   KnownAdvisories,
 } from '../../../../src/features/audit'
+import type { NotOffered, NotOfferedFix } from '../../../../src/shared/types'
 import { advisoryEndpoint } from '../../../helpers/advisory-endpoint'
 
 const held = (version: string) => ({
@@ -42,7 +44,8 @@ async function heldFixes(pkg: Subject, affected: string[], installed?: string) {
   const known = new KnownAdvisories(declared, await fetchVulnerabilitiesPerVersion(declared))
   const kept = [...(pkg.heldUpgrades ?? []), ...(pkg.heldMajors ?? [])].map((one) => one.version)
   const now = [pkg.applied, installed].filter((version) => version !== undefined)
-  const versions = [pkg.rangeVersion, pkg.latestVersion, ...now, ...kept]
+  const beyond = (pkg.newerVersions?.() ?? []).map((one) => one.version)
+  const versions = [pkg.rangeVersion, pkg.latestVersion, ...now, ...kept, ...beyond]
   await known.ask([{ name: 'vuln', versions }])
   const counted = ['^1.0.0', ...now].flatMap((version) => known.of('vuln', version) ?? [])
   return findHeldFixes(pkg, [...new Set(counted)], known, installed)
@@ -167,6 +170,105 @@ describe('findHeldFixes', () => {
   })
 })
 
+describe('findHeldFixes, with versions that are not offered', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const above = (version: string) => ({
+    version,
+    reason: 'aboveLatestTag' as const,
+    latestTag: '1.0.0',
+  })
+  const beyond = (pkg: Subject, ...others: NotOffered[]) => ({
+    ...pkg,
+    newerVersions: () => [...others, above('3.0.0')],
+  })
+
+  it('names the one that fixes what nothing else does', async () => {
+    expect(await heldFixes(beyond(onHold()), ['<3.0.0'])).toEqual({
+      notOfferedFix: { ...above('3.0.0'), clears: 1 },
+    })
+    expect(await heldFixes(beyond(onHold()), ['>=0'])).toEqual({})
+    // It has another one itself.
+    expect(await heldFixes(beyond(onHold()), ['<3.0.0', '<3.0.0', '3.0.0'])).toEqual({
+      notOfferedFix: { ...above('3.0.0'), clears: 2, adds: 1 },
+    })
+  })
+
+  it('leaves it out when one that is on offer, or only waits, does the same', async () => {
+    const offered = { ...onHold(), latestVersion: '2.0.0', hasMajorUpdate: true }
+    expect(await heldFixes(beyond(offered), ['<2.0.0'])).toEqual({})
+    expect(await heldFixes(beyond(onHold('1.0.1')), ['<1.0.1'])).toEqual({
+      heldFix: { ...held('1.0.1'), clears: 1 },
+    })
+    const ignored = { ...onHold(), heldMajors: [held('2.0.0')] }
+    expect(await heldFixes(beyond(ignored), ['<2.0.0'])).toEqual({
+      ignoredFix: { ...held('2.0.0'), clears: 1 },
+    })
+    expect(await heldFixes(beyond(ignored), ['<2.0.0', '<3.0.0'])).toMatchObject({
+      ignoredFix: { version: '2.0.0', clears: 1 },
+      notOfferedFix: { version: '3.0.0', clears: 2 },
+    })
+  })
+
+  it('is the lowest, in the declared range before outside it, and not deprecated', async () => {
+    const passed = (version: string, deprecated?: string): NotOffered => ({
+      version,
+      reason: 'notNewest',
+      ...(deprecated ? { deprecated } : {}),
+    })
+    const all = [passed('1.1.0'), passed('1.2.0'), passed('2.0.0')]
+    const fixOf = async (pkg: Subject, ...affected: string[]) =>
+      (await heldFixes(pkg, affected)).notOfferedFix
+    expect(await fixOf(beyond(onHold(), ...all), '<1.0.1')).toEqual({
+      ...passed('1.1.0'),
+      clears: 1,
+    })
+    expect(await fixOf(beyond(onHold(), ...all), '<1.2.0')).toMatchObject({ version: '1.2.0' })
+    expect(await fixOf(beyond(onHold(), ...all), '<=1.2.0')).toMatchObject({ version: '2.0.0' })
+    // One that fixes more is better than one that is nearer.
+    const both = await fixOf(beyond(onHold(), ...all), '<1.1.0', '<2.0.0')
+    expect(both).toMatchObject({ version: '2.0.0', clears: 2 })
+    // The deprecated one only when no other in the range has the fix.
+    const old = passed('1.1.0', 'broken')
+    const others = [passed('1.2.0'), passed('2.0.0')]
+    expect(await fixOf(beyond(onHold(), old, ...others), '<1.1.0')).toEqual({
+      ...passed('1.2.0'),
+      clears: 1,
+    })
+    expect(await fixOf(beyond(onHold(), old, passed('2.0.0')), '<1.1.0')).toEqual({
+      ...old,
+      clears: 1,
+    })
+    // The range is that of the version that was just written.
+    const written = { ...beyond(onHold(), passed('2.1.0', 'broken')), applied: '^2.0.0' }
+    expect(await fixOf(written, '<2.1.0')).toMatchObject({ version: '2.1.0' })
+  })
+
+  it('is none when a newer one on offer does the same, nor one that only waits', async () => {
+    const passed: NotOffered = { version: '1.1.0', reason: 'notNewest' }
+    const offered = { ...onHold(), latestVersion: '2.0.0', hasMajorUpdate: true }
+    expect(await heldFixes(beyond(offered, passed), ['<1.1.0'])).toEqual({})
+    // Both wait, and each has the hole that the other one fixes.
+    const waiting = onHold('1.1.0', '1.2.0')
+    const pkg = { ...waiting, newerVersions: () => [passed, { ...passed, version: '1.2.0' }] }
+    expect(await heldFixes(pkg, ['1.0.0 || 1.1.0', '1.0.0 || 1.2.0'])).toEqual({
+      heldFix: { ...held('1.1.0'), clears: 1 },
+    })
+  })
+
+  it('counts what the installed version has', async () => {
+    const pkg = beyond(onHold(), { version: '1.2.0', reason: 'notNewest' })
+    expect(await heldFixes(pkg, ['1.1.0'], '1.1.0')).toMatchObject({
+      notOfferedFix: { version: '1.2.0', clears: 1 },
+    })
+  })
+
+  it('counts out the prereleases, about which npm says nothing', () => {
+    const rc = { version: '2.0.0-rc.1', reason: 'prerelease' as const }
+    expect(checkable([rc, above('3.0.0')])).toEqual([above('3.0.0')])
+    expect(checkable()).toEqual([])
+  })
+})
+
 describe('describeFix', () => {
   it('is a fix only without any vulnerability left', () => {
     expect(describeFix({ clears: 2 }, 2)).toBe('fixes it')
@@ -175,31 +277,44 @@ describe('describeFix', () => {
   })
 })
 
-describe('fixBeyondConfig', () => {
+describe('fixOutOfReach', () => {
   const found = { count: 2, highestSeverity: 'high' as const }
   const ignoredFix = { ...held('3.0.0'), clears: 2 }
 
   it('names what keeps the version out', () => {
     const ignored = { latestVersion: '2.0.0', majorIgnored: true }
     const byConfig = 'fixed by 2.0.0, which ignoreMajor holds back'
-    expect(fixBeyondConfig(ignored, { ...found, fixedByLatest: true })).toBe(byConfig)
-    expect(fixBeyondConfig(ignored, { ...found, fixedByLatest: true, ignoredFix })).toBe(byConfig)
-    expect(fixBeyondConfig({ latestVersion: '2.0.0' }, { ...found, ignoredFix })).toBe(
+    expect(fixOutOfReach(ignored, { ...found, fixedByLatest: true })).toBe(byConfig)
+    expect(fixOutOfReach(ignored, { ...found, fixedByLatest: true, ignoredFix })).toBe(byConfig)
+    expect(fixOutOfReach({ latestVersion: '2.0.0' }, { ...found, ignoredFix })).toBe(
       'fixed by 3.0.0, which ignoreMajor and the cooldown hold back'
     )
   })
 
   it('says how far one goes that has a vulnerability itself', () => {
     const some = { ...ignoredFix, adds: 1 }
-    expect(fixBeyondConfig({ latestVersion: '2.0.0' }, { ...found, ignoredFix: some })).toBe(
+    expect(fixOutOfReach({ latestVersion: '2.0.0' }, { ...found, ignoredFix: some })).toBe(
       '3.0.0, which ignoreMajor and the cooldown hold back, fixes 2, has 1 of its own'
     )
   })
 
+  it('names one that is not offered, and why', () => {
+    const fix = (more: object) => {
+      const notOfferedFix = { version: '3.0.0', clears: 2, ...more } as NotOfferedFix
+      return fixOutOfReach({ latestVersion: '2.0.0' }, { ...found, notOfferedFix })
+    }
+    expect(fix({ reason: 'aboveLatestTag', latestTag: '2.0.0' })).toBe(
+      "fixed by 3.0.0, which is above the registry's latest tag (2.0.0)"
+    )
+    expect(fix({ reason: 'deprecated', adds: 1 })).toBe(
+      '3.0.0, which is deprecated, fixes 2, has 1 of its own'
+    )
+  })
+
   it('is nothing when the config keeps no fix out', () => {
-    expect(fixBeyondConfig({ latestVersion: '2.0.0', majorIgnored: true }, found)).toBeUndefined()
+    expect(fixOutOfReach({ latestVersion: '2.0.0', majorIgnored: true }, found)).toBeUndefined()
     const onOffer = { ...found, fixedByLatest: true }
-    expect(fixBeyondConfig({ latestVersion: '2.0.0' }, onOffer)).toBeUndefined()
+    expect(fixOutOfReach({ latestVersion: '2.0.0' }, onOffer)).toBeUndefined()
   })
 })
 
@@ -313,6 +428,16 @@ describe('cooldownNotice', () => {
     expect(describeCooldownNotices(cooldownNotice(pkg, vulnerability), cooldown)[1]).toBe(
       '  vuln  ^1.0.0 → 1.0.1  [vuln: 2 high, fixes 1; fixed by 3.0.0, which ignoreMajor and the cooldown hold back]  published 1h ago, 6d left'
     )
+  })
+
+  it('names one that is not offered next to the held fix', () => {
+    const notOfferedFix = { version: '3.0.0', reason: 'deprecated' as const, clears: 2 }
+    const vulnerability = { ...found, count: 2, heldFix: { ...held('1.0.1'), clears: 1 } }
+    const lines = describeCooldownNotices(
+      cooldownNotice(pkg, { ...vulnerability, notOfferedFix }),
+      cooldown
+    )
+    expect(lines[1]).toContain('[vuln: 2 high, fixes 1; fixed by 3.0.0, which is deprecated]')
   })
 
   it('leaves out a vulnerability that nothing can be done about', () => {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   fetchVulnerabilitiesPerVersion,
   KnownAdvisories,
+  remainingQuestions,
   summarizeVulnerabilities,
   upgradeClears,
   versionsInQuestion,
@@ -82,7 +83,9 @@ describe('summarizeVulnerabilities', () => {
     installed = new Map<PackageInfo, string | undefined>(),
     options?: AdvisoryEndpointOptions
   ) => {
-    vi.stubGlobal('fetch', advisoryEndpoint(holes, options).fetch)
+    const endpoint = advisoryEndpoint(holes, options)
+    asked = endpoint.asked
+    vi.stubGlobal('fetch', endpoint.fetch)
     const declared = packages.map(({ name, currentVersion }) => ({ name, version: currentVersion }))
     const known = new KnownAdvisories(declared, await fetchVulnerabilitiesPerVersion(declared))
     await known.ask(
@@ -91,8 +94,11 @@ describe('summarizeVulnerabilities', () => {
         versions: versionsInQuestion(pkg, installed.get(pkg)),
       }))
     )
+    await known.ask(remainingQuestions(packages, known, installed))
     return summarizeVulnerabilities(packages, known, installed)
   }
+  /** The body of each request of the last call. */
+  let asked: Array<Record<string, string[]>> = []
   const hole = (ghsa: string, severity: string, ranges: Record<number, string>): Hole => ({
     ghsa,
     severity,
@@ -282,6 +288,93 @@ describe('summarizeVulnerabilities', () => {
       fixedByRange: false,
       fixedByLatest: false,
       advisories: [{ fixedByRange: false, fixedByLatest: false }],
+    })
+  })
+
+  describe('with newer versions that are not on offer', () => {
+    const stuck = (...newer: string[]): PackageInfo => ({
+      ...axios,
+      name: 'stuck',
+      currentVersion: '^1.0.0',
+      rangeVersion: '^1.0.0',
+      latestVersion: '1.0.0',
+      isOutdated: false,
+      hasRangeUpdate: false,
+      hasMajorUpdate: false,
+      newerVersions: () => newer.map((version) => ({ version, reason: 'notNewest' })),
+    })
+
+    it('asks about all of them once more when the newest is no fix, and names the one that is', async () => {
+      const pkg = stuck('1.1.0', '1.1.1', '2.0.0', '3.0.0')
+      const ranges = { 1: '<1.1.1', 2: '>=2.0.0' }
+      const result = await summarize([pkg], { stuck: [hole('A', 'high', ranges)] })
+      // Not about 1.1.0, which is known to have the hole.
+      expect(asked.map((body) => new Set(body.stuck))).toEqual([
+        new Set(['1.0.0']),
+        new Set(['3.0.0', '1.0.0']),
+        new Set(['1.1.1', '1.0.0']),
+      ])
+      expect(result.get(pkg)).toMatchObject({ notOfferedFix: { version: '1.1.1', clears: 1 } })
+      expect(result.get(pkg)).not.toHaveProperty('fixUnknown')
+    })
+
+    it('does not ask when one on offer is a fix, all have the hole, or an older one is no way', async () => {
+      const fixed = { ...stuck('1.1.0', '1.2.0'), latestVersion: '1.2.0', hasMajorUpdate: true }
+      await summarize([fixed], { stuck: [hole('A', 'high', { 1: '<1.1.0' })] })
+      expect(asked).toHaveLength(2)
+
+      const hopeless = stuck('1.1.0', '1.2.0')
+      const none = await summarize([hopeless], { stuck: [hole('A', 'high', { 1: '>=1.0.0' })] })
+      expect(asked).toHaveLength(2)
+      expect(none.get(hopeless)).not.toHaveProperty('fixUnknown')
+
+      const age = { publishedAt: '', ageMinutes: 60, eligibleInMinutes: 60 }
+      const waiting = { version: '1.2.0', ...age, takeEarly: 'exempt it' }
+      const held = { ...stuck('1.1.0', '1.2.0', '1.3.0'), heldUpgrades: [waiting] }
+      const { heldFix } =
+        (await summarize([held], { stuck: [hole('A', 'high', { 1: '<1.1.0', 2: '1.3.0' })] })).get(
+          held
+        ) ?? {}
+      expect(heldFix?.version).toBe('1.2.0')
+      expect(asked).toHaveLength(2)
+
+      const ahead = stuck('1.1.0', '1.2.0')
+      const holes = { stuck: [hole('A', 'high', { 1: '1.0.0 || 1.2.0' })] }
+      await summarize([ahead], holes, new Map([[ahead, '1.2.0']]))
+      expect(asked).toHaveLength(2)
+    })
+
+    it('asks when all there is on offer is older than the one in use', async () => {
+      const pkg = { ...stuck('1.1.0', '1.2.0'), latestVersion: '0.9.0' }
+      const holes = { stuck: [hole('A', 'high', { 1: '1.0.0', 2: '1.2.0' })] }
+      const result = await summarize([pkg], holes)
+      expect(result.get(pkg)).toMatchObject({ notOfferedFix: { version: '1.1.0' } })
+    })
+
+    it('does not ask about what lies before the version that was written', async () => {
+      const pkg = { ...stuck('1.1.0', '1.2.0', '1.3.0'), applied: '^1.2.0' }
+      await summarize([pkg], { stuck: [hole('A', 'high', { 1: '1.0.0', 2: '>=1.2.0' })] })
+      expect(asked).toHaveLength(2)
+    })
+
+    it('has nothing left to ask about once a fix is written', async () => {
+      const pkg = { ...stuck('1.1.0', '1.2.0', '1.3.0'), applied: '^1.2.0' }
+      const result = await summarize([pkg], { stuck: [hole('A', 'high', { 1: '<1.2.0' })] })
+      expect(asked).toHaveLength(2)
+      expect(result.get(pkg)).not.toHaveProperty('fixUnknown')
+    })
+
+    it('says that a fix is unknown when either question got no answer', async () => {
+      const holes = { stuck: [hole('A', 'high', { 1: '<1.1.0', 2: '>=1.2.0' })] }
+      for (const failing of [1, 2]) {
+        const pkg = stuck('1.1.0', '1.2.0')
+        const status = (request: number) => (request === failing ? 500 : 200)
+        const result = await summarize([pkg], holes, undefined, { status })
+        // A registry that has just failed is not asked again.
+        expect(asked).toHaveLength(failing + 1)
+        expect(result.get(pkg)).toMatchObject({ fixUnknown: true })
+        expect(result.get(pkg)).not.toHaveProperty('notOfferedFix')
+      }
     })
   })
 

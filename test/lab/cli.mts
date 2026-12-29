@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { closeAll, type LaunchOptions } from './app.mts'
 import type { Finding } from './checks.mts'
+import { exampleCases } from './examples.mts'
 import { parseKeys, playSession, RESIZE, randomSession, type Session, shrink } from './fuzz.mts'
 import { Catch, checkIssues, compareBuilds, describeFailure, tryUpgrade } from './hunt.mts'
 import { type Issue, IssueStore } from './issues.mts'
@@ -14,7 +15,7 @@ import { NETWORKS, type Network } from './registry.mts'
 import { type Result, SCENARIOS, type Scenario, SPEED_RUNS, speedRun } from './scenarios.mts'
 import { ask, open, type Reply, SERVES, serve } from './session.mts'
 import { noTerminal } from './terminal.mts'
-import { runUpgrade, type UpgradeCase } from './upgrades.mts'
+import { mainFinding, runUpgrade, type UpgradeCase } from './upgrades.mts'
 import { watch } from './watch.mts'
 
 const HELP = `Runs the built CLI in a real terminal, against a made-up project and registry.
@@ -282,6 +283,13 @@ async function upgrades(): Promise<number> {
     const findings = await runUpgrade(example, cli)
     if (stopped || findings.some((finding) => finding.check === check)) return
     console.log(`gone, delete it from test/lab/known.mts: ${check}: ${why}`)
+  })
+  await inParallel(exampleCases(), count('jobs'), async ({ what, one }) => {
+    const findings = await runUpgrade(one, cli)
+    if (stopped || findings.length === 0) return
+    failed++
+    const { check, detail } = mainFinding(findings)
+    console.log(`✗ ${what}: ${check}\n    ${detail}`)
   })
   console.log(`${seeds.length} upgrades, ${failed} went wrong in a way that is not known`)
   return failed > 0 ? 1 : 0

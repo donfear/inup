@@ -25,6 +25,7 @@ The same contract as a JSON Schema: [`report-schema.json`](../../report-schema.j
   }
   outdated: PackageEntry[]
   heldByCooldown: CooldownHold[]  // every withheld package, outdated or not
+  notOffered: NotOffered[]        // newer versions inup leaves out for another reason: above the `latest` tag, deprecated or a prerelease
   vulnerableWithoutUpdate: VulnerableWithoutUpdate[] // every vulnerable package with nothing to upgrade to
   failed: FailedLookup[]          // every dependency inup could not look up
   unaudited: UnauditedRegistry[]  // every registry that did not answer the advisory request
@@ -71,7 +72,7 @@ are additions only. So were `summary.auditFailed` and the optional `auditFailed`
 `summary.applied`, `installFailed` and `changelogs`, and then `summary.heldFixes`, `heldFix` on
 `Vulnerability`, and `current`, `vulnerability` and `auditFailed` on the top-level `heldByCooldown`
 entries, and the `vulnerableWithoutUpdate`, `unaudited` and `ignored` arrays, `installed` and
-`advisoriesByVersion`, and `fixUnknown` on `Vulnerability`, and `notInstalled`. Since those, `summary.vulnerable` and
+`advisoriesByVersion`, `fixUnknown` on `Vulnerability`, `notOffered` with `notOfferedFix`, and `notInstalled`. Since those, `summary.vulnerable` and
 `summary.auditFailed` cover every scanned package, not only the outdated. To count the outdated
 ones that are vulnerable, use `[.outdated[] | select(.vulnerability)] | length`.
 
@@ -140,9 +141,9 @@ with `installedInCooldown`.
 | Field | Type | Notes |
 | --- | --- | --- |
 | `name`, `current`, `type`, `packageJsonPath`, `catalog` | | As on `PackageEntry`. |
-| `latest` | `string` | The newest version published, or with a cooldown the newest one old enough, which can be older than `current`. `"unknown"` when the lookup failed. |
-| `reason` | `string` | What keeps the fix away. `noFix`: no version has it that inup would offer, with or without the cooldown and `ignoreMajor`. `ignoreMajor`: `latest` has it, and [`ignoreMajor`](configuration.md#ignoremajor) holds that back. `heldByCooldown`: `vulnerability.heldFix` has it. `ignoreMajorAndCooldown`: `vulnerability.ignoredFix` has it, and both hold it back. `notChecked`: unknown, because the registry didn't answer. |
-| `installed`, `advisoriesByVersion`, `heldByCooldown` | | As on `PackageEntry`. |
+| `latest` | `string` | The newest version that inup offers, or with a cooldown the newest one old enough, which can be older than `current`. `"unknown"` when the lookup failed. |
+| `reason` | `string` | What keeps the fix away. `noFix`: no newer version has it, prereleases aside, because the registry says nothing about those. `ignoreMajor`: `latest` has it, and [`ignoreMajor`](configuration.md#ignoremajor) holds that back. `heldByCooldown`: `vulnerability.heldFix` has it. `ignoreMajorAndCooldown`: `vulnerability.ignoredFix` has it, and both hold it back. `notOffered`: `vulnerability.notOfferedFix` has it, and inup [doesn't offer](#notoffered) that version. `notChecked`: unknown, because the registry didn't answer. |
+| `installed`, `advisoriesByVersion`, `heldByCooldown`, `notOffered` | | As on `PackageEntry`. |
 | `installedInCooldown` | `object?` | Present when the declared version, the lowest `current` allows, is itself inside the cooldown: its `publishedAt`, `ageMinutes` and `eligibleInMinutes`, as on [`CooldownHold`](#cooldownhold). |
 | `vulnerability` | `Vulnerability` | The advisories. |
 
@@ -168,19 +169,20 @@ One entry per outdated package.
 | `name` | `string` | Package name. |
 | `current` | `string` | Raw specifier from `package.json`, including the `^`/`~` prefix. |
 | `range` | `string` | The in-range target: the newest version `current`'s operator allows (`^0.2.3` → newest `0.2.x`, `~1.2.3` → newest `1.2.x`). An exact version and `>=` go as far as `^` would ([full rule](ci.md#--apply)). Equal to `current` when nothing newer is in range. |
-| `latest` | `string` | Absolute latest published version. |
+| `latest` | `string` | The newest version that inup offers: at most the one the registry's `latest` tag is on, and not a deprecated one while another fits ([full rule](ci.md#which-versions-are-offered)). With a cooldown, the newest one old enough. |
 | `type` | `string` | One of `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`. `--apply` never writes `peerDependencies` entries; they are reported only. A pnpm catalog entry is one only when every package that uses it has it there. |
 | `packageJsonPath` | `string` | Absolute path of the file the range is declared in — `pnpm-workspace.yaml` for catalog entries. |
 | `catalog` | `string?` | Present only for pnpm catalog entries: the catalog name (`default` or a named catalog). |
 | `hasMajorUpdate` | `boolean` | `true` when `latest` is newer than `range` — an update the in-range target doesn't reach: a new major, below `1.0.0` a new `0.y` (or `0.0.z`), or, for `~x.y.z` only, a new minor, which isn't breaking. |
 | `installed` | `string?` | Only for vulnerable packages: the version that is installed for this manifest when the run ended, so after `--apply` the one it installed. It is the one in `node_modules` or, with Yarn Plug'n'Play, in `yarn.lock`. `overrides` and `resolutions` can make it another one than `applied` asks for. For a catalog entry, the version that every scanned `package.json` using it has. A copy in a directory above counts only up to where the project is installed, which is the root of its workspace or else the manifest's directory, and only when `current` (or `applied`) allows it or the package manager linked the manifest's package in the root's `node_modules`. Absent when it isn't installed, not everywhere the same, or can't be told: with pnpm's hoisted linker when an override keeps another version, with Yarn 2, and with Plug'n'Play when `resolutions` leave more than one version in `yarn.lock`. |
-| `advisoriesByVersion` | `object?` | Only for vulnerable packages: the known advisories of `installed`, `range`, `latest`, what `--apply` wrote, `heldFix`, `ignoredFix` and the newest version that `ignoreMajor` and the cooldown both hold back, by version number. An empty list means that the registry was asked and knows of none. A version that is missing was not checked. The entries are like [`Advisory`](#advisory), without `fixedByRange` and `fixedByLatest`. |
+| `advisoriesByVersion` | `object?` | Only for vulnerable packages: the known advisories of `installed`, `range`, `latest`, what `--apply` wrote, `heldFix`, `ignoredFix`, `notOfferedFix`, the stable versions in `notOffered` and the newest version there is, by version number. An empty list means that the registry was asked and knows of none. A version that is missing was not checked. The entries are like [`Advisory`](#advisory), without `fixedByRange` and `fixedByLatest`. |
 | `majorIgnored` | `true?` | Present only when [`ignoreMajor`](configuration.md#ignoremajor) suppresses a newer major. `hasMajorUpdate` is then `false`, and `--apply` stays in range even with `--target latest`. |
 | `deprecated` | `string?` | npm deprecation message for `latest`, if the package is deprecated. |
 | `enginesNode` | `string?` | Declared `engines.node` range for `latest`, if any. |
 | `vulnerability` | `Vulnerability?` | Present only when the declared version, the lowest `current` allows, has ≥1 known advisory. `installed` may be newer and not affected: look it up in `advisoriesByVersion`. Without `installed`, assume that it is affected. |
 | `auditFailed` | `true?` | Present only when the advisory request to this package's registry failed: the package was not checked, so a missing `vulnerability` means unknown, not clean. |
 | `heldByCooldown` | `CooldownHold?` | Present when `minimumReleaseAge` withheld a newer version of this package. |
+| `notOffered` | `NotOffered[]?` | Present when inup [leaves out](#notoffered) newer versions of this package for another reason than the cooldown or `ignoreMajor`. |
 | `heldByPatch` | `string?` | Present only with `--apply`: the pnpm `patchedDependencies` key (e.g. `next@16.3.5`) pinned to the installed version. The package was **not** upgraded. |
 | `applied` | `string?` | Present only with `--apply`: the specifier inup wrote. Absent when the entry was left as it was. |
 | `revertedByVerify` | `string?` | Present only with `--apply` and [`--verify`](configuration.md#verify): the command this package's upgrade fails. The upgrade was put back. |
@@ -207,6 +209,22 @@ Note the deliberate asymmetry with `summary.heldByCooldown`: the **array** carri
 | `ageMinutes` | `number` | How old it was when the scan ran. |
 | `eligibleInMinutes` | `number` | Minutes until it clears the window, as of the scan. `0` means the next run will offer it. |
 | `count` | `number` | How many versions in total were withheld for this package. |
+
+## `NotOffered`
+
+A newer version that inup leaves out, and why. Reported at the **top level** as well as inline, like a [`CooldownHold`](#cooldownhold): a package whose only newer version is left out is not in `outdated`, but it is not up to date either. `--check` doesn't exit `1` for it, because there is nothing to upgrade to.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `name`, `current`, `type`, `packageJsonPath`, `catalog` | | As on `PackageEntry`. Top-level entries only. |
+| `version` | `string` | The version: the newest one above the tag or of another channel, or the one that `range` or `latest` would have been. |
+| `reason` | `string` | `aboveLatestTag`: the registry's `latest` tag is on an older version. `deprecated`: its author deprecated it, and another version that isn't fits. `prerelease`: it is one, and the package has no other or the tag is on it. `otherChannel`: a prerelease of the `major.minor.patch` in use, but [of another channel](ci.md#which-versions-are-offered), such as `1.0.0-rc.1` for a project on `1.0.0-preview.2`. |
+| `latestTag` | `string?` | Only with `aboveLatestTag`: the version the tag is on. |
+| `deprecated` | `string?` | The author's message, when the version is deprecated. |
+
+```bash
+inup --json | jq -r '.notOffered[] | "\(.name) \(.version): \(.reason)"'
+```
 
 ## `FailedLookup`
 
@@ -271,17 +289,22 @@ Advisories affecting the **declared** version (the lowest one `current` allows, 
 | `fixUnknown` | `true?` | Present when the registry did not answer about every newer version. A `false` in the two above may then mean unknown. |
 | `heldFix` | `HeldFix?` | Present when the release-age cooldown holds back a version that fixes what no upgrade on offer does. A newer major that has the fix too doesn't count, so this can be present along with `fixedByLatest`. |
 | `ignoredFix` | `IgnoredFix?` | The same for the versions that [`ignoreMajor`](configuration.md#ignoremajor) rules out **and** the cooldown holds back. Present when one fixes what neither an upgrade on offer nor `heldFix` does. Waiting doesn't bring it, so it is not in `summary.heldFixes` and doesn't make `--check` exit `1`. |
+| `notOfferedFix` | `NotOfferedFix?` | The same for the versions that inup [doesn't offer](ci.md#which-versions-are-offered), whether they are in [`notOffered`](#notoffered) or not. inup asks about every newer version before it says that there is no fix, except prereleases, because the registry says nothing about their advisories. Not in `summary.heldFixes` either. |
 | `advisories` | `Advisory[]` | The individual advisories. |
 
-### `HeldFix` and `IgnoredFix`
+### `HeldFix`, `IgnoredFix` and `NotOfferedFix`
 
-The version with the fewest advisories, and of several such the lowest. It can have some itself: it is
-free of them when `clears` equals the `count` of the vulnerability and there is no `adds`.
+The version with the fewest advisories, and of several such the lowest. For `notOfferedFix`, those in
+the declared range come before the others, and then those that aren't deprecated. It can have some
+itself: it is free of them when `clears` equals the `count` of the vulnerability and there is no `adds`.
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `version` | `string` | The version with the fix. Not necessarily the newest one held. |
-| `publishedAt`, `ageMinutes`, `eligibleInMinutes` | | As on [`CooldownHold`](#cooldownhold), for this version. |
+| `publishedAt`, `ageMinutes`, `eligibleInMinutes` | | As on [`CooldownHold`](#cooldownhold), for this version. Not on a `NotOfferedFix`. |
+| `reason`, `latestTag` | | `NotOfferedFix` only. As on [`NotOffered`](#notoffered), and one reason more, `notNewest`: it is older than the version on offer, which doesn't have the fix. |
+| `deprecated` | `string?` | `NotOfferedFix` only. The author's message when the version is deprecated, whatever the `reason` is. |
+| `inCooldown`, `majorIgnored` | `true?` | `NotOfferedFix` only. The release-age cooldown or [`ignoreMajor`](configuration.md#ignoremajor) would hold it back as well. |
 | `clears` | `number` | How many of the `count` advisories it doesn't have. |
 | `adds` | `number?` | How many it has that are not among them. Absent when there are none. |
 | `takeEarly` | `string` | `HeldFix` only. What to do to get it now, for example `add "undici@7.10.1" to minimumReleaseAgeExclude in pnpm-workspace.yaml`. Names two lists when the package manager has a cooldown of its own that holds the version too. For people and agents: the wording may change. |
@@ -377,6 +400,17 @@ free of them when `clears` equals the `count` of the vulnerability and there is 
       "ageMinutes": 600,
       "eligibleInMinutes": 840,
       "count": 1
+    }
+  ],
+  "notOffered": [
+    {
+      "name": "react-native",
+      "current": "^0.89.1",
+      "type": "dependencies",
+      "packageJsonPath": "/home/me/project/package.json",
+      "version": "0.90.0",
+      "reason": "aboveLatestTag",
+      "latestTag": "0.89.1"
     }
   ],
   "vulnerableWithoutUpdate": [
