@@ -25,7 +25,7 @@ The same contract as a JSON Schema: [`report-schema.json`](../../report-schema.j
   }
   outdated: PackageEntry[]
   heldByCooldown: CooldownHold[]  // every withheld package, outdated or not
-  notOffered: NotOffered[]        // every newer version inup leaves out for another reason: it is above the `latest` tag, deprecated or a prerelease
+  notOffered: NotOffered[]        // newer versions inup leaves out for another reason: above the `latest` tag, deprecated or a prerelease
   vulnerableWithoutUpdate: VulnerableWithoutUpdate[] // every vulnerable package with nothing to upgrade to
   failed: FailedLookup[]          // every dependency inup could not look up
   unaudited: UnauditedRegistry[]  // every registry that did not answer the advisory request
