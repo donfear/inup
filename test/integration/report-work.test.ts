@@ -19,6 +19,7 @@ const count = vi.hoisted(() => ({
   rangeChecksOfOne: [] as string[],
   workspaceFileRead: 0,
   lookedAround: [] as string[],
+  fixesLookedFor: 0,
 }))
 
 const mocks = vi.hoisted(() => ({ fetchPackageVersions: vi.fn() }))
@@ -86,6 +87,17 @@ vi.mock('../../src/shared/workspace', async (importOriginal) => {
     findWorkspacesAround: (...args: Parameters<typeof actual.findWorkspacesAround>) => {
       count.lookedAround.push(args[0])
       return actual.findWorkspacesAround(...args)
+    },
+  }
+})
+
+vi.mock('../../src/features/audit/held-fix', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/features/audit/held-fix')>()
+  return {
+    ...actual,
+    findHeldFixes: (...args: Parameters<typeof actual.findHeldFixes>) => {
+      count.fixesLookedFor++
+      return actual.findHeldFixes(...args)
     },
   }
 })
@@ -189,6 +201,7 @@ describe('the work of a --json run', () => {
       rangeChecksOfOne: [],
       workspaceFileRead: 0,
       lookedAround: [],
+      fixesLookedFor: 0,
     })
     mocks.fetchPackageVersions.mockImplementation(async (names: string[], opts: any) => {
       for (const packageName of names) {
@@ -266,13 +279,20 @@ describe('the work of a --json run', () => {
     }
   })
 
-  // The report looks for the fixes twice, to ask and to say, in each of the three members.
+  it('looks for the fixes only to say them, not also to learn what to ask', async () => {
+    createProject()
+    await report()
+
+    expect(count.fixesLookedFor).toBe(3)
+  })
+
+  // Once in each of the three members.
   it('asks only once whether the declared range reaches a version, each time it looks', async () => {
     createProject()
     await report()
 
     expect(count.rangeChecksOfOne.length).toBeGreaterThan(0)
-    expect(perValue(count.rangeChecksOfOne)).toBeLessThanOrEqual(6)
+    expect(perValue(count.rangeChecksOfOne)).toBeLessThanOrEqual(3)
   })
 
   it('works out no version to audit with --no-audit', async () => {

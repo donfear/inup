@@ -32,13 +32,11 @@ export function remainingQuestions(
   known: KnownAdvisories,
   installed: Installed
 ): { name: string; versions: string[] }[] {
-  const vulnerable = [...summarizeVulnerabilities(packages, known, installed).keys()]
-  return vulnerable.flatMap((pkg) => {
-    const current = installed.get(pkg)
+  return withHoles(packages, known, installed).flatMap(({ pkg, current, open }) => {
     // Without an answer to the first question there is none to a second one.
     const isAnswered = versionsInQuestion(pkg, current).every((one) => known.of(pkg.name, one))
     if (!isAnswered) return []
-    const versions = possibleFixes(pkg, openAdvisories(pkg, known, current), known, current)
+    const versions = possibleFixes(pkg, open, known, current)
     return versions.length > 0 ? [{ name: pkg.name, versions }] : []
   })
 }
@@ -85,15 +83,27 @@ export function summarizeVulnerabilities(
   known: KnownAdvisories,
   installed: Installed = new Map()
 ): Map<PackageInfo, HeadlessVulnerability> {
-  const result = new Map<PackageInfo, HeadlessVulnerability>()
-  for (const pkg of packages) {
+  return new Map(
+    withHoles(packages, known, installed).map(({ pkg, current, open }) => [
+      pkg,
+      summarize(pkg, open, known, current),
+    ])
+  )
+}
+
+/** The packages with an open advisory, their advisories and the installed version. */
+function withHoles(
+  packages: PackageInfo[],
+  known: KnownAdvisories,
+  installed: Installed
+): { pkg: PackageInfo; current: string | undefined; open: VulnerabilityInfo[] }[] {
+  return packages.flatMap((pkg) => {
     // One of the repo's own packages: what the registry has under that name is another one.
-    if (pkg.unpublished) continue
+    if (pkg.unpublished) return []
     const current = installed.get(pkg)
     const open = openAdvisories(pkg, known, current)
-    if (open.length > 0) result.set(pkg, summarize(pkg, open, known, current))
-  }
-  return result
+    return open.length > 0 ? [{ pkg, current, open }] : []
+  })
 }
 
 /** The advisories of every version that may be in use, the worst first. */
