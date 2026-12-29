@@ -39,13 +39,30 @@ Take `"@acme/ui": "^1.0.0"` in one package of a workspace, where `@acme/ui` is a
 | pnpm 9 | when `link-workspace-packages` is `true` in `.npmrc` |
 | pnpm 10 and newer | when `linkWorkspacePackages` is `true` in `pnpm-workspace.yaml` (pnpm 10 also reads `.npmrc`) |
 
-- **Linked:** inup leaves it alone. It isn't looked up, checked for advisories or listed. That holds for pnpm as well, although pnpm takes a newer version from the registry when there is one and `preferWorkspacePackages` is off: inup doesn't write that version for you.
+- **Linked:** inup leaves it alone. It isn't looked up, checked for advisories or listed, so inup never writes a range that your own package no longer fits. [pnpm can still take the registry's version](#pnpm-and-a-newer-version-on-the-registry) for the range as it is.
 - **The range doesn't fit your version:** your package manager asks the registry for that name, so inup checks and upgrades it like any other, also when your package is private. A warning names it, and the version your own package has.
 - **A peer range** installs nothing. One that fits your package is left out like any linked dependency, so it isn't raised to what the registry has. One that doesn't fit is looked up, without the warning.
 - **The range fits, but pnpm isn't told to link:** the dependency comes from the registry too, with the same warning. If your package has `"private": true`, though, its name is not sent: it is listed as not checked, with the reason, and `--check` exits `2`. The same goes for a folder of the repository that isn't a member of the workspace.
 - **pnpm, and nothing says which version:** when the range fits, and there is no `packageManager` in package.json and no `pnpm-lock.yaml`, pnpm versions differ in what they link. inup doesn't send the name, and says so.
 
 A package can depend on its own name, such as `apps/storybook` that declares `storybook`. When its own version fits the range, npm, Yarn and Bun give it itself, so inup leaves it alone. Otherwise, and with pnpm, it means the one on the registry and is checked as usual. An alias (`npm:`), `workspace:`, `link:` and `file:` are left as written, whatever their name is.
+
+### pnpm and a newer version on the registry
+
+That inup leaves the range alone doesn't mean that pnpm keeps your package. With `preferWorkspacePackages` off, pnpm can take a newer version in the range from the registry, also in the install that `--apply` runs, and also if you change package.json by hand. This is what each version did with `"ui": "^1.0.0"`, linked to a `ui` 1.0.0 of the workspace, once the registry had a 1.9.0:
+
+| pnpm | No lockfile | `install`, nothing changed | `install` after another dependency was raised | `update` |
+| --- | --- | --- | --- | --- |
+| 8.15.9 | registry's 1.9.0 | your package | registry's 1.9.0 | registry's 1.9.0 |
+| 9.15.9 | registry's 1.9.0 | your package | registry's 1.9.0 | your package |
+| 10.34.10 | registry's 1.9.0 | your package | registry's 1.9.0 | your package |
+| 11.29.1 | registry's 1.9.0 | your package | your package | your package |
+| 12.31.0 | registry's 1.9.0 | your package | your package | your package |
+
+pnpm 7 and older were not tried. To have your own package in every case, do one of these:
+
+- Write `"ui": "workspace:^"`, which pnpm never takes from the registry.
+- Turn on `preferWorkspacePackages`: `prefer-workspace-packages=true` in `.npmrc` for pnpm 8 and 9, `preferWorkspacePackages: true` in `pnpm-workspace.yaml` for pnpm 10 and newer.
 
 ## How does inup know which package manager to use?
 

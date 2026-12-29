@@ -149,8 +149,9 @@ function pnpmLinks(root: string, read: Read): boolean | undefined {
  * Whether the workspace in `root` links a member for a version that the member has. Undefined where
  * its files leave that open, which only happens with pnpm.
  *
- * pnpm takes a newer version from the registry all the same, when there is one and
- * `preferWorkspacePackages` is off. It counts as linked here: the other code is not the project's.
+ * pnpm can take a newer version from the registry all the same, unless `preferWorkspacePackages` is
+ * on (docs/guide/faq.md says when). It counts as linked here: inup must not write a range that the
+ * member no longer fits, or the registry's copy takes its place where the member is linked today.
  */
 export function linksByVersion(
   root: string,
