@@ -138,7 +138,7 @@
               "string",
               "null"
             ],
-            "description": "Its address. null when the npm config names no usable registry for the packages, or when the audit broke before any was asked."
+            "description": "Its address without the path, which may hold a token: scheme, host and port. null when the npm config names no usable registry for the packages, or when the audit broke before any was asked."
           },
           "reason": {
             "type": "string",

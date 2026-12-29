@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: literal ${...} strings are what .npmrc files hold
 import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
-import type { RecordedRequest } from '../helpers/registry-recorder'
+import type { Answering, RecordedRequest } from '../helpers/registry-recorder'
 
 /**
  * Which registry may learn which package name, one configuration per row.
@@ -55,6 +55,12 @@ export interface Row {
   toolStops?: boolean
   /** What inup says about the npm config, `<root>` standing for the folder of the test. */
   warns?: string[]
+  /** Registries, by their address, that fail the audit. */
+  auditFails?: string[]
+  /** The addresses that the report and the warnings give for the registries of a failed audit. */
+  unaudited?: string[]
+  /** A part of an address that must not be printed, wherever it came from. */
+  secret?: string
 }
 
 const NO_DEFAULT = 'so packages without a registry of their own scope are not looked up'
@@ -130,6 +136,8 @@ const yarnScope = (address: string) => ({ npmScopes: { acme: { npmRegistryServer
 const bunfig = (address: string, scope?: string) =>
   `[install]\nregistry = "${address}"\n${scope ? `[install.scopes]\nacme = "${scope}"\n` : ''}`
 const XDG = { XDG_CONFIG_HOME: '<root>/xdg' }
+/** A registry that takes the token as a part of its address. */
+const PATH_TOKEN = `${COMPANY}\${INUP_TEST_TOKEN}/npm/`
 /** A registry in a `.bunfig.toml` or `bunfig.toml`, and credentials for @acme without an address. */
 const BUN_SCOPE_TOKEN = `[install]\nregistry = "${COMPANY}"\nscopes.acme = { token = "made-up" }\n`
 
@@ -1637,6 +1645,35 @@ export const ROWS: Record<string, Row[]> = {
     ),
   ],
 
+  'a token in the path of a registry is not printed': [
+    ...(
+      [
+        ['in an .npmrc, from a variable', 'npm', 'app/.npmrc', `registry=${PATH_TOKEN}`],
+        ['written out in full', 'npm', 'app/.npmrc', `registry=${COMPANY}s3cret/npm/`],
+        [
+          'in a .yarnrc.yml',
+          YARN_4,
+          'app/.yarnrc.yml',
+          yml({ npmRegistryServer: PATH_TOKEN }),
+        ],
+        ['in a bunfig.toml', BUN, 'app/bunfig.toml', bunfig(`${COMPANY}s3cret/npm/`)],
+      ] as const
+    ).map(([name, manager, file, content]) =>
+      projectOf(
+        name,
+        manager,
+        { [file]: content },
+        { [`${COMPANY}s3cret/npm/`]: BOTH },
+        {
+          env: { INUP_TEST_TOKEN: 's3cret' },
+          auditFails: [COMPANY],
+          unaudited: ['https://npm.company.example'],
+          secret: 's3cret',
+        }
+      )
+    ),
+  ],
+
   'npm_config_registry with pnpm': [
     projectOf(
       'it does not beat an .npmrc in pnpm 12',
@@ -2196,6 +2233,15 @@ export function writeRow(
   }
 }
 
+/** How the registries of a row answer. */
+export function answersOf({ auditFails = [] }: Partial<Row>): Answering {
+  return ({ method, host, url }) => {
+    const address = `https://${host}${url}`
+    const isDown = method === 'POST' && auditFails.some((base) => address.startsWith(base))
+    return isDown ? { status: 500 } : undefined
+  }
+}
+
 /** The names each registry was asked about, by a lookup or by the audit. */
 export function askedNames(requests: RecordedRequest[]): Row['asked'] {
   const asked: Record<string, Set<string>> = {}
@@ -2216,7 +2262,7 @@ export function askedNames(requests: RecordedRequest[]): Row['asked'] {
 
 /** What a run made of a row: its report on stdout, and its lines on stderr. */
 export function outcome(root: string, stdout: string, stderr: string[]) {
-  const { outdated, failed } = JSON.parse(stdout)
+  const { outdated, failed, unaudited } = JSON.parse(stdout)
   const names = (list: { name: string }[]) => list.map(({ name }) => name).sort()
   return {
     outdated: names(outdated),
@@ -2225,15 +2271,23 @@ export function outcome(root: string, stdout: string, stderr: string[]) {
       .filter((line) => line.startsWith('Warning: npm config: '))
       .map((line) => line.slice('Warning: npm config: '.length))
       .map((line) => line.replaceAll(root, '<root>').replaceAll('\\', '/')),
+    unaudited: (unaudited as { registry: string | null }[]).flatMap(({ registry }) =>
+      registry === null ? [] : [registry]
+    ),
+    warned: stderr.flatMap(
+      (line) => /could not be checked at (\S+) —/.exec(line)?.slice(1) ?? []
+    ),
   }
 }
 
 /** A name that nobody was asked about is reported as that, and not as up to date. */
-export function expectedOutcome({ asked, warns = [] }: Row) {
+export function expectedOutcome({ asked, warns = [], unaudited = [] }: Row) {
   const known = Object.values(asked).flat()
   return {
     outdated: BOTH.filter((name) => known.includes(name)),
     failed: BOTH.filter((name) => !known.includes(name)),
     warns,
+    unaudited,
+    warned: unaudited,
   }
 }

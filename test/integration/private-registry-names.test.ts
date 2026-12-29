@@ -9,6 +9,7 @@ import { clearPackageCache } from '../../src/shared/registry/npm-registry'
 import { clearRegistryTargetCache } from '../../src/shared/registry/registry-config'
 import {
   APP,
+  answersOf,
   askedNames,
   expectedOutcome,
   NODE_PREFIX,
@@ -47,6 +48,7 @@ beforeEach(() => {
   clearRegistryTargetCache()
   registries.requests.length = 0
   registries.escaped.length = 0
+  registries.answerWith()
   root = realpathSync.native(mkdtempSync(join(tmpdir(), 'inup-private-')))
 
   restoreNpmConfig = isolateNpmConfig(root)
@@ -84,10 +86,12 @@ async function run({ dir = 'app', cwd, env = {}, packageManager, ...row }: Parti
 for (const [group, rows] of Object.entries(ROWS)) {
   describe(group, () => {
     it.each(rows)('$name', async (row) => {
+      registries.answerWith(answersOf(row))
       await run(row)
 
       expect(askedNames(registries.requests)).toEqual(row.asked)
       expect(outcome(root, stdout.join(''), stderr)).toEqual(expectedOutcome(row))
+      if (row.secret) expect([...stdout, ...stderr].join('\n')).not.toContain(row.secret)
     })
   })
 }
