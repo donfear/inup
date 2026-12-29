@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -74,6 +82,23 @@ describe('findMembers', () => {
     expect(found.filter((path) => path.includes('up'))).toEqual([])
     expect(found.filter((path) => path.startsWith('packages/a'))).toHaveLength(1)
   })
+
+  // Windows has no such permissions, and root may list everything.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'passes over a folder that it may not list',
+    async () => {
+      manifest('.', { workspaces: ['packages/**'] })
+      manifest('packages/a', {})
+      manifest('packages/closed/b', {})
+      chmodSync(join(root, 'packages/closed'), 0o000)
+      try {
+        // Its own name matches, but nothing below it can be seen.
+        expect(await members()).toEqual(['packages', 'packages/a', 'packages/closed'])
+      } finally {
+        chmodSync(join(root, 'packages/closed'), 0o755)
+      }
+    }
+  )
 
   it('takes nothing out of node_modules, however deep the pattern goes', async () => {
     manifest('.', { workspaces: ['**'] })
