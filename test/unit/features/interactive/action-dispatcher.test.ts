@@ -6,7 +6,7 @@ import {
   type DispatchContext,
   dispatchAction,
 } from '../../../../src/features/interactive/session/action-dispatcher'
-import { StateManager } from '../../../../src/features/interactive/state'
+import { BulkSelection, StateManager } from '../../../../src/features/interactive/state'
 import { defaultTheme, themeNames } from '../../../../src/features/interactive/themes'
 import type { PackageSelectionState } from '../../../../src/shared/types'
 import { makeSelectionState } from '../../../fixtures/selection-state-factory'
@@ -64,6 +64,7 @@ function makeHarness(states = makeStates()) {
   const ctx: DispatchContext = {
     stateManager,
     states,
+    bulkSelection: new BulkSelection(),
     vulnerabilityDisplayOptions: {},
     packageInfoModalController: packageInfoModalController as unknown as PackageInfoModalController,
     vulnerabilityAuditController:
@@ -179,6 +180,67 @@ describe('dispatchAction navigation and selection', () => {
     dispatch({ type: 'bulk_unselect_all' })
 
     expect(states.map((s) => s.selectedOption)).toEqual(['none', 'none'])
+  })
+})
+
+describe('dispatchAction bulk selection of rows still to come', () => {
+  /** What a row gets that arrives after `actions`. */
+  const arrivesAfter = (actions: InputAction[], row = makeSelectionState({ name: 'late' })) => {
+    const { ctx, dispatch } = makeHarness()
+    for (const action of actions) dispatch(action)
+    ctx.bulkSelection.apply([row])
+    return row.selectedOption
+  }
+
+  it('remembers m and l, and forgets them with u', () => {
+    expect(arrivesAfter([])).toBe('none')
+    expect(arrivesAfter([{ type: 'bulk_select_minor' }])).toBe('range')
+    expect(arrivesAfter([{ type: 'bulk_select_latest' }])).toBe('latest')
+    expect(arrivesAfter([{ type: 'bulk_select_latest' }, { type: 'bulk_unselect_all' }])).toBe(
+      'none'
+    )
+  })
+
+  it('keeps to the filter the key was pressed with, whatever is shown later', () => {
+    const search: InputAction[] = [
+      { type: 'enter_filter_mode' },
+      { type: 'filter_input', char: 'C' },
+      { type: 'filter_input', char: 'O' },
+      { type: 'exit_filter_mode' },
+      { type: 'bulk_select_minor' },
+      { type: 'exit_filter_mode', clearQuery: true },
+    ]
+    expect(arrivesAfter(search)).toBe('none')
+    expect(arrivesAfter(search, makeSelectionState({ name: 'core' }))).toBe('range')
+
+    const noDev: InputAction[] = [
+      { type: 'toggle_dep_type_filter', depType: 'devDependencies' },
+      { type: 'bulk_select_minor' },
+      { type: 'toggle_dep_type_filter', depType: 'devDependencies' },
+    ]
+    expect(arrivesAfter(noDev)).toBe('range')
+    expect(arrivesAfter(noDev, makeSelectionState({ type: 'devDependencies' }))).toBe('none')
+  })
+
+  it.each<InputAction['type']>(['select_left', 'select_right', 'toggle_selection'])(
+    'leaves a row alone after %s',
+    (type) => {
+      const { ctx, dispatch, states } = makeHarness()
+      const vulnerable = states[0]
+      dispatch({ type } as InputAction)
+      const byHand = vulnerable.selectedOption
+      // Remembered with a filter that did not show the row yet: the audit was still running.
+      ctx.stateManager.toggleVulnerableFilter()
+      dispatch({ type: byHand === 'range' ? 'bulk_select_latest' : 'bulk_select_minor' })
+      vulnerable.vulnerability = { count: 1, highestSeverity: 'high', advisories: [] }
+      ctx.bulkSelection.apply(states)
+      expect(vulnerable.selectedOption).toBe(byHand)
+    }
+  )
+
+  it('has nothing to leave alone when the list is empty', () => {
+    const { dispatch } = makeHarness([])
+    expect(() => dispatch({ type: 'toggle_selection' })).not.toThrow()
   })
 })
 

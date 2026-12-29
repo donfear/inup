@@ -219,23 +219,37 @@ export function renderInterface(
     )
   }
 
-  if (loadingProgress?.isLoading && !(totalPackages === 0 && scanStatus)) {
-    const loadingLabel =
-      scanStatus ??
-      `Loading packages... (${loadingProgress.resolved}/${loadingProgress.total} checked)`
-    const failedLabel = loadingProgress.failed > 0 ? ` ${loadingProgress.failed} unavailable` : ''
-    const slowLabel = loadingProgress.slowNetwork ? ' — slow connection, reduced parallelism' : ''
+  const { bulkKey } = options
+  let progressLabel: string | undefined
+  if (loadingProgress?.isLoading) {
+    if (!(totalPackages === 0 && scanStatus)) {
+      progressLabel =
+        scanStatus ??
+        `Loading packages... (${loadingProgress.resolved}/${loadingProgress.total} checked)`
+    }
+  } else if (bulkKey && auditProgress) {
+    // Every package is there, but `m` or `l` still picks the rows the audit turns up.
+    progressLabel = `Auditing packages... (${auditProgress.completed}/${auditProgress.total} checked)`
+  }
+
+  if (progressLabel) {
+    // Once loading is over, the status line carries the failures and the connection is moot.
+    const loading = loadingProgress?.isLoading ? loadingProgress : undefined
+    const failedLabel = loading?.failed ? ` ${loading.failed} unavailable` : ''
+    // Rows that select themselves need an explanation, and a way to stop them.
+    const bulkHints = bulkKey
+      ? [` — ${bulkKey} also applies to new rows, u stops it`, ` — ${bulkKey} on, u stops it`]
+      : []
+    const slowHints = loading?.slowNetwork ? [' — slow connection, reduced parallelism'] : []
     let loadingLine =
       '  ' +
-      getThemeColor('textSecondary')(loadingLabel) +
+      getThemeColor('textSecondary')(progressLabel) +
       (failedLabel ? chalk.yellow(failedLabel) : '')
-    // The hint is informational only: drop it rather than overflow the row and
-    // have the line cut off at the terminal edge.
-    if (
-      slowLabel &&
-      VersionUtils.getVisualLength(loadingLine) + slowLabel.length <= terminalWidth
-    ) {
-      loadingLine += chalk.dim(slowLabel)
+    // The hints are informational only: shorten or drop one rather than overflow the row
+    // and have the line cut off at the terminal edge.
+    for (const hints of [bulkHints, slowHints]) {
+      const room = terminalWidth - VersionUtils.getVisualLength(loadingLine)
+      loadingLine += chalk.dim(hints.find((hint) => hint.length <= room) ?? '')
     }
     loadingLine = truncatePlainText(loadingLine, terminalWidth)
     const loadingPadding = Math.max(0, terminalWidth - VersionUtils.getVisualLength(loadingLine))

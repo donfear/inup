@@ -582,6 +582,18 @@ describe('failed audit reporting', () => {
     expect(report.unaudited[0].packages).toEqual(['axios'])
   })
 
+  it('names the packages that were not checked in the order of every other list', () => {
+    const packages = ['chalk', 'JSONStream', '@acme/client'].map((name) =>
+      makePackageInfo({ name })
+    )
+
+    const report = buildHeadlessReport(packages, packages, new Map(), {
+      auditFailures: [failure(...packages)],
+    })
+
+    expect(report.unaudited[0].packages).toEqual(['@acme/client', 'chalk', 'JSONStream'])
+  })
+
   it('counts nothing as vulnerable where there is nothing', () => {
     expect(buildHeadlessReport([], [], new Map()).summary).toMatchObject({
       vulnerable: 0,

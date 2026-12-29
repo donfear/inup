@@ -208,7 +208,7 @@ describe('StateManager bulk selection edge cases', () => {
     const sm = new StateManager(0, 24)
     const states = [ready(), ready({ hasRangeUpdate: false })]
 
-    sm.bulkSelectMinor(states)
+    sm.bulkSelect(states, 'range')
 
     expect(states.map((s) => s.selectedOption)).toEqual(['range', 'none'])
   })
@@ -221,7 +221,7 @@ describe('StateManager bulk selection edge cases', () => {
       ready({ hasMajorUpdate: false, hasRangeUpdate: false, selectedOption: 'none' }),
     ]
 
-    sm.bulkSelectLatest(states)
+    sm.bulkSelect(states, 'latest')
 
     expect(states.map((s) => s.selectedOption)).toEqual(['latest', 'range', 'none'])
   })
@@ -234,10 +234,10 @@ describe('StateManager bulk selection edge cases', () => {
       ready({ type: 'peerDependencies', selectedOption: 'range' }),
     ]
 
-    sm.bulkSelectMinor(states)
+    sm.bulkSelect(states, 'range')
     expect(states.map((s) => s.selectedOption)).toEqual(['range', 'none', 'range'])
 
-    sm.bulkSelectLatest(states)
+    sm.bulkSelect(states, 'latest')
     expect(states.map((s) => s.selectedOption)).toEqual(['latest', 'none', 'range'])
   })
 
@@ -252,11 +252,11 @@ describe('StateManager bulk selection edge cases', () => {
     ]
 
     const minor = make()
-    sm.bulkSelectMinor(minor)
+    sm.bulkSelect(minor, 'range')
     expect(minor.map((s) => s.selectedOption)).toEqual(['none', 'range', 'none', 'range'])
 
     const latest = make()
-    sm.bulkSelectLatest(latest)
+    sm.bulkSelect(latest, 'latest')
     expect(latest.map((s) => s.selectedOption)).toEqual(['none', 'none', 'none', 'latest'])
   })
 
@@ -272,8 +272,8 @@ describe('StateManager bulk selection edge cases', () => {
   it('bulk operations tolerate empty lists', () => {
     const sm = new StateManager(0, 24)
 
-    sm.bulkSelectMinor([])
-    sm.bulkSelectLatest([])
+    sm.bulkSelect([], 'range')
+    sm.bulkSelect([], 'latest')
     sm.bulkUnselectAll([])
   })
 })

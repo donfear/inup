@@ -9,7 +9,7 @@ import {
 import { dirname, join, posix, relative } from 'node:path'
 import semver from 'semver'
 import { LabApp } from './app.mts'
-import { checkAnnounced, checkOutside, type Finding } from './checks.mts'
+import { type Change, checkAnnounced, checkOutside, type Finding } from './checks.mts'
 import { type DependencyType, isUnordered, offeredOf, Random, targets } from './presets.mts'
 import type { LabPackage } from './registry.mts'
 import { saveScreenshot } from './screenshot.mts'
@@ -150,16 +150,6 @@ export function upgradeOf(one: UpgradeCase, name: string, spec: string): string 
   if (!to) return null
   if (patched(one, name, installed)) return null
   return one.saveExact ? to : operator + to
-}
-
-interface Change {
-  file: string
-  type: DependencyType | 'catalog'
-  /** Which one, when the type is `catalog`. */
-  catalog?: string
-  name: string
-  from: string
-  to: string
 }
 
 /** Everything the run has to write. */

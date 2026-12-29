@@ -17,6 +17,7 @@ import {
   findWorkspaceRoot,
   readPackageJson,
 } from '../../../../src/shared/fs'
+import { shuffleDisk } from '../../../helpers/shuffled-disk.cjs'
 
 describe('filesystem utils', () => {
   let testDir: string
@@ -214,7 +215,7 @@ describe('filesystem utils', () => {
       expect(progressCalls.length).toBeGreaterThan(0)
     })
 
-    it('reports each package.json as it is found, in the order of the result', async () => {
+    it('reports each package.json as it is found, before it knows the others', async () => {
       writeFileSync(join(testDir, 'package.json'), '{}')
       mkdirSync(join(testDir, 'packages', 'a'), { recursive: true })
       writeFileSync(join(testDir, 'packages', 'a', 'package.json'), '{}')
@@ -224,8 +225,23 @@ describe('filesystem utils', () => {
         onPackageJson: (path) => found.push(path),
       })
 
-      expect(found).toEqual(result)
+      expect(found.sort()).toEqual([...result].sort())
       expect(found).toHaveLength(2)
+    })
+
+    it('returns them by folder, with those inside a folder right after its own', async () => {
+      const folders = ['.', 'apps/web', 'packages/a', 'packages/a/inner', 'packages/a-b', 'z']
+      for (const folder of folders) {
+        mkdirSync(join(testDir, folder), { recursive: true })
+        writeFileSync(join(testDir, folder, 'package.json'), '{}')
+      }
+
+      for (let diskOrder = 1; diskOrder <= 5; diskOrder++) {
+        const restoreDisk = shuffleDisk(diskOrder)
+        const result = await findAllPackageJsonFilesAsync(testDir).finally(restoreDisk)
+
+        expect(result).toEqual(folders.map((folder) => join(testDir, folder, 'package.json')))
+      }
     })
 
     it('ignores a directory literally named package.json', async () => {

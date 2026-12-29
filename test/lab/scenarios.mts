@@ -1,11 +1,14 @@
 import { LabApp, type LaunchOptions } from './app.mts'
 import {
+  type Change,
   checkAnnounced,
+  checkConfirmation,
   checkExit,
   checkFrame,
   checkLoading,
   checkOutside,
   checkProtocol,
+  checkQuestionShown,
   checkRedraw,
   checkRows,
   type Finding,
@@ -15,7 +18,7 @@ import {
 } from './checks.mts'
 import { type Metrics, measure } from './metrics.mts'
 import { PickerModel } from './model.mts'
-import { standsFor } from './picker.mts'
+import { type Choice, type PickerRow, standsFor } from './picker.mts'
 import { within } from './terminal.mts'
 
 export interface Result {
@@ -164,6 +167,16 @@ async function each<T>(
     if (result.findings.some(({ check }) => check === 'stuck')) break
   }
   return { findings }
+}
+
+/** Plays a scenario in several ways side by side, where one waits for the network most of the time. */
+async function atOnce<T>(
+  ways: readonly T[],
+  name: (way: T) => string,
+  run: (way: T) => Promise<Result>
+): Promise<Result> {
+  const results = await Promise.all(ways.map((way) => each([way], name, run)))
+  return { findings: results.flatMap(({ findings }) => findings) }
 }
 
 /** Opens, loads, reads everything, quits. The backbone of the loading scenarios. */
@@ -506,24 +519,10 @@ export const SCENARIOS: Scenario[] = [
         await app.terminal.waitFor(() => app.picker().view === 'confirm', 'the confirmation')
         await app.terminal.press('y')
         await app.terminal.ended()
+        const changes = writes(app, picked)
         const expected = { ...app.project.files }
-        for (const { row, to } of picked) {
-          const match = app.project.rows.find(
-            (one) =>
-              one.name === row.name &&
-              one.spec === row.current &&
-              (one.catalog !== undefined) === row.badges.includes('C') &&
-              typeBadge(one.type) === typeBadgeOf(row.badges)
-          )
-          for (const file of match?.files ?? []) {
-            expected[file] = replaceVersion(
-              expected[file],
-              match?.type ?? '',
-              row.name,
-              row.current,
-              to
-            )
-          }
+        for (const { file, type, name, from, to } of changes) {
+          expected[file] = replaceVersion(expected[file], type, name, from, to)
         }
         for (const [file, text] of Object.entries(expected)) {
           watch.expect(
@@ -538,10 +537,115 @@ export const SCENARIOS: Scenario[] = [
           'install',
           `ran ${JSON.stringify(installs)}, expected one pnpm install`
         )
-        const changes = picked.map(({ row, to }) => ({ name: row.name, to }))
         watch.add(checkAnnounced(app.terminal.transcript(), changes, true))
         return watch.quit()
       }),
+  },
+  {
+    name: 'confirmation',
+    about: 'Enter asks about exactly the selected rows, whatever is picked and however wide it is',
+    run: (cli) =>
+      play({ preset: 'huge', columns: 160, rows: 30, cli }, async (app, watch) => {
+        await app.loaded()
+        await watch.readList()
+        for (const [how, columns] of [
+          ['m', 60],
+          ['l', 100],
+          ['by hand', 160],
+        ] as const) {
+          if (how === 'by hand') await pickApart(app, watch)
+          else await watch.press(how)
+          const changes = writes(app, watch.model?.selection() ?? [])
+          await app.terminal.resize(columns, 30)
+          watch.add(await confirmation(app, changes), `${how}, in ${columns} columns`)
+          await app.terminal.press('n')
+          await app.terminal.waitFor(() => app.picker().view === 'list', 'the list')
+          await app.terminal.resize(160, 30)
+          await app.terminal.press('home')
+          watch.model?.press('home')
+          await watch.press('u')
+        }
+        return watch.quit()
+      }),
+  },
+  {
+    name: 'confirm-while-loading',
+    about: 'Enter before the last package is there: says how many are missing, and N gets them',
+    run: (cli) =>
+      each(
+        ['at once', 'once everything has loaded'],
+        (when) => `N ${when}`,
+        (when) =>
+          play(
+            { preset: 'single', network: 'stragglers', columns: 160, cli },
+            async (app, watch) => {
+              const { rows, packages } = app.project
+              const listed = () => app.picker().total ?? 0
+              await app.terminal.waitFor(() => listed() >= rows.length - 3, 'the fast packages')
+              await app.terminal.press('m')
+              // This package.json declares everything once, so a missing row is a missing package.
+              const missing = rows.length - listed()
+              // A window that the list fits, and the list with what is said about the rest does not.
+              await app.terminal.resize(160, app.picker().selected + 5)
+              await app.terminal.press('enter')
+              await app.terminal.waitFor(() => app.picker().view === 'confirm', 'the confirmation')
+              watch.add(checkQuestionShown(app.terminal.lines()))
+              const right = `Not included: ${missing} of ${packages.length} packages`
+              const said = /Not included.*/.exec(app.terminal.transcript())?.[0]
+              watch.expect(
+                missing > 0 && said?.startsWith(right) === true,
+                'wrong-confirmation',
+                `says "${said}", expected "${right}"`
+              )
+              if (when !== 'at once') await app.settle()
+              await app.terminal.press('n')
+              await app.terminal.resize(160, 40)
+              await app.loaded()
+              await watch.readList()
+              expectChoices(watch, ofM)
+              const changes = writes(app, watch.model?.selection() ?? [])
+              watch.add(await confirmation(app, changes), 'after N')
+              const text = app.terminal.lines().join('\n')
+              watch.expect(!/Not included/.test(text), 'wrong-confirmation', 'something is missing')
+              await app.terminal.press('esc')
+              return watch.quit()
+            }
+          )
+      ),
+  },
+  {
+    name: 'select-while-loading',
+    about: 'm and l also go for the packages that are still to come, until u',
+    run: (cli) =>
+      atOnce(
+        [
+          { keys: 'm u', choice: () => null },
+          // Each goes for the rows that its filter shows.
+          {
+            keys: 'l d m d',
+            choice: (row) => (!row.badges.includes('D') && ofM(row)) || ofL(row),
+          },
+        ] satisfies { keys: string; choice: Choose }[],
+        ({ keys }) => keys,
+        ({ keys, choice }) =>
+          play({ preset: 'single', network: 'slow', columns: 160, cli }, async (app, watch) => {
+            await app.terminal.waitFor(() => app.picker().rows.length > 4, 'the first rows')
+            for (const key of keys.split(' ')) await app.terminal.press(key)
+            // What a person does to a row stays, whatever was pressed before.
+            const focused = () => app.picker().rows.find((row) => row.focused)
+            const before = focused()
+            await app.terminal.press('space')
+            const mine = before && { ...before, chosen: toggled(before) }
+            const [is, meant] = [focused()?.chosen, mine?.chosen]
+            watch.expect(is === meant, 'wrong-result', `space left ${is}, expected ${meant}`)
+            const { total, loading } = app.picker()
+            watch.expect(loading !== null, 'too-late', `all ${total} rows were there by then`)
+            await app.loaded()
+            await watch.readList()
+            expectChoices(watch, choice, mine)
+            return watch.quit()
+          })
+      ),
   },
   {
     name: 'back-from-confirm',
@@ -637,7 +741,112 @@ export const SCENARIOS: Scenario[] = [
         false
       ),
   },
+  {
+    name: 'same-report',
+    about: 'the same project gives the same report, whatever answers first, in any language',
+    run: async (cli) => {
+      const starts: Pick<LaunchOptions, 'network' | 'diskOrder' | 'env'>[] = [
+        { diskOrder: 1 },
+        { diskOrder: 2, network: 'reverse', env: { LC_ALL: 'et_EE.UTF-8' } },
+        { diskOrder: 3, network: 'home', env: { LC_ALL: 'cs_CZ.UTF-8' } },
+      ]
+      const findings: Finding[] = []
+      const reports = new Map<string, string>()
+      for (const start of starts) {
+        const app = await LabApp.prepare({ preset: 'monorepo', cli, ...start })
+        try {
+          for (const flag of ['--json', '--agent', '--check']) {
+            const { stdout, stderr } = await app.headless([flag])
+            // Every start has a folder and a registry of its own.
+            const said = `${stdout}${stderr}`
+              .replaceAll(app.directory, '<project>')
+              .replaceAll(app.registry.origin, '<registry>')
+            const first = reports.get(flag) ?? said
+            reports.set(flag, first)
+            if (said !== first) {
+              const detail = firstDifference(flag, said, first)
+              findings.push({ check: 'another-report', detail })
+            }
+          }
+        } finally {
+          await app.close()
+        }
+      }
+      return { findings }
+    },
+  },
 ]
+
+/** Every version that has to be written for what is selected. */
+function writes(app: LabApp, picked: ReturnType<PickerModel['selection']>): Change[] {
+  return picked.flatMap(({ row, column }) => {
+    const match = app.project.rows.find(
+      (one) =>
+        one.name === row.name &&
+        standsFor(row.current, one.spec) &&
+        (one.catalog !== undefined) === row.badges.includes('C') &&
+        typeBadge(one.type) === typeBadgeOf(row.badges)
+    )
+    // A row that is not in the preset is a finding of `checkRows`.
+    const { files = [], name = '', spec = '', catalog } = match ?? {}
+    const type = catalog === undefined ? (match?.type ?? 'dependencies') : 'catalog'
+    return files.map((file) => ({
+      ...{ file, type, catalog, name, from: spec, to: match?.[column] ?? '' },
+    }))
+  })
+}
+
+/** Presses Enter, and compares the question with what it has to be about. */
+async function confirmation(app: LabApp, changes: Change[]): Promise<Finding[]> {
+  await app.terminal.press('enter')
+  await app.terminal.waitFor(() => app.picker().view === 'confirm', 'the confirmation')
+  return [
+    ...checkConfirmation(app.terminal.transcript(), changes),
+    ...checkQuestionShown(app.terminal.lines()),
+  ]
+}
+
+/** Gives the rows of one package something different each, for the first packages with several. */
+async function pickApart(app: LabApp, watch: Watch): Promise<void> {
+  const rows = watch.model?.visible() ?? []
+  const byName = [...Map.groupBy(rows, ({ name }) => name)]
+  const press = async (key: string) => {
+    await app.terminal.press(key)
+    watch.model?.press(key)
+  }
+  for (const [name] of byName.sort(([, a], [, b]) => b.length - a.length).slice(0, 4)) {
+    for (const key of ['/', ...name, 'enter']) await press(key)
+    for (const [index] of (watch.model?.visible() ?? []).entries()) {
+      for (let times = 0; times <= index % 2; times++) await press('right')
+      await press('down')
+    }
+    await watch.look(`after picking ${name}`)
+    await press('esc')
+  }
+}
+
+/** What `space` makes of a row. */
+const toggled = (row: PickerRow): Choice => {
+  if (row.chosen !== 'current') return 'current'
+  return row.range ? 'range' : row.latest ? 'latest' : 'current'
+}
+
+type Choose = (row: PickerRow) => Choice | null
+const ofM: Choose = (row) => (row.range ? 'range' : null)
+const ofL: Choose = (row) => (row.latest ? 'latest' : ofM(row))
+
+/**
+ * What `m` and `l` have to leave selected at rest. They never pick a peer, nor touch `mine`, the row
+ * that was changed by hand.
+ */
+function expectChoices(watch: Watch, choice: Choose, mine?: PickerRow): void {
+  for (const row of watch.model?.visible() ?? []) {
+    const byHand = row.name === mine?.name && row.current === mine.current
+    const right = byHand ? mine.chosen : (!row.badges.includes('P') && choice(row)) || 'current'
+    const detail = `${row.name} ${row.current} is at ${row.chosen}, expected ${right}`
+    watch.expect(row.chosen === right, 'wrong-result', detail)
+  }
+}
 
 const typeBadge = (type: string) =>
   ({ devDependencies: 'D', peerDependencies: 'P', optionalDependencies: 'O' })[type] ?? ''

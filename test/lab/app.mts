@@ -19,6 +19,7 @@ import { mirror } from './watch.mts'
 
 const REPOSITORY = fileURLToPath(new URL('../..', import.meta.url))
 const PROBE = fileURLToPath(new URL('./probe.cjs', import.meta.url))
+const SHUFFLED_DISK = fileURLToPath(new URL('../helpers/shuffled-disk.cjs', import.meta.url))
 export const BUILT_CLI = join(REPOSITORY, 'dist', 'cli.js')
 
 export interface LaunchOptions {
@@ -39,6 +40,8 @@ export interface LaunchOptions {
   /** Files to add to the project, or to replace. */
   files?: Record<string, string>
   env?: Record<string, string>
+  /** The disk answers in another order for every number. */
+  diskOrder?: number
   /** How long everything done with it may take. */
   limitMs?: number
 }
@@ -148,7 +151,10 @@ export class LabApp {
       COLORTERM: 'truecolor',
       LANG: 'en_US.UTF-8',
       GIT_CONFIG_NOSYSTEM: '1',
-      NODE_OPTIONS: `--require=${JSON.stringify(PROBE)}`,
+      NODE_OPTIONS: [PROBE, ...(this.options.diskOrder ? [SHUFFLED_DISK] : [])]
+        .map((file) => `--require=${JSON.stringify(file)}`)
+        .join(' '),
+      ...(this.options.diskOrder && { TEST_DISK_ORDER: String(this.options.diskOrder) }),
       INUP_LAB_CLI: this.cli,
       INUP_LAB_ORIGIN: this.registry.origin,
       INUP_LAB_PROBE: join(this.root, 'probe.json'),

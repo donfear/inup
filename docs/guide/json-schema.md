@@ -40,6 +40,13 @@ The same contract as a JSON Schema: [`report-schema.json`](../../report-schema.j
 }
 ```
 
+### Order
+
+Two runs on an unchanged project, with the same answers from the registry, give the same bytes. The
+lists of packages go by name (scoped packages first, by the rules of English on every machine), and
+the entries of one package by declared version, lowest first; equal versions by dependency type,
+catalog and path.
+
 ### Checking that the cooldown actually ran
 
 `minimumReleaseAge` fails open: a version with no parsable publish time stays eligible, so a

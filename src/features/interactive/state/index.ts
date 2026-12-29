@@ -1,3 +1,4 @@
+export { BulkSelection, type BulkTarget } from './bulk-selection'
 export { FilterManager, type FilterState } from './filter-manager'
 export { ModalManager, type ModalState } from './modal-manager'
 export { NavigationManager, type NavigationState } from './navigation-manager'
