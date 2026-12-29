@@ -35,13 +35,28 @@ interface MemberList {
   unreadable?: UnreadableFileError
 }
 
+/*
+ * What a pnpm-workspace.yaml says, by its text. Which package manager, which registry, which members:
+ * each of those questions walks up to the file, and parsing it is what costs. A file that was
+ * written since has another text.
+ */
+const parsedWorkspaces = new Map<string, unknown>()
+
+function parseWorkspace(text: string): unknown {
+  let data = parsedWorkspaces.get(text)
+  if (data === undefined) {
+    // An empty file is one, too.
+    data = parseYaml(text, { merge: true }) ?? {}
+    parsedWorkspaces.set(text, data)
+  }
+  return data
+}
+
 /** The list of the pnpm-workspace.yaml in `root`. Undefined when there is none. */
 function pnpmList(root: string, read: typeof readOptionalFile): MemberList | undefined {
   try {
     const file = join(root, PNPM_WORKSPACE_FILE)
-    // An empty file is one, too.
-    const parse = (text: string) => parseYaml(text, { merge: true }) ?? {}
-    const data = read(file, 'YAML', parse)
+    const data = read(file, 'YAML', parseWorkspace)
     if (data === null) return undefined
     const settings = needTable(data, file, 'it')
     return { globs: settings.packages, settings }

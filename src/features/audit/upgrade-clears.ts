@@ -8,10 +8,25 @@ import { parseCurrentVersion } from '../../shared/versions'
  */
 export function isAffected(version: string, vulnerableVersions: string): boolean {
   const parsed = parseCurrentVersion(version)
-  // validRange rejects unparseable ranges and `parsed` is a concrete version, so satisfies() has
-  // valid inputs and never throws here.
-  if (!parsed || semver.validRange(vulnerableVersions) === null) return true
-  return semver.satisfies(parsed, vulnerableVersions, { includePrerelease: true })
+  const range = affectedRange(vulnerableVersions)
+  if (!parsed || !range) return true
+  return range.test(parsed)
+}
+
+/** Each range is held against every version of its package, and reading it costs the most. */
+const affectedRanges = new Map<string, semver.Range | null>()
+
+function affectedRange(vulnerableVersions: string): semver.Range | null {
+  let range = affectedRanges.get(vulnerableVersions)
+  if (range === undefined) {
+    try {
+      range = new semver.Range(vulnerableVersions, { includePrerelease: true })
+    } catch {
+      range = null
+    }
+    affectedRanges.set(vulnerableVersions, range)
+  }
+  return range
 }
 
 /**

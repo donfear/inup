@@ -124,12 +124,16 @@ export function selectOffers(
 
   const newerVersions = () => {
     const skipped = new Set(deprecated)
-    const stable = newer.filter((version) => semver.prerelease(version) === null)
+    const pastTag = new Set(above)
+    // A version without a hyphen is no prerelease, and there is nothing to read to know it.
+    const stable = newer.filter(
+      (version) => !version.includes('-') || semver.prerelease(version) === null
+    )
     return stable.reverse().map((version): NotOffered => {
       const message = messages.get(version)
       return {
         version,
-        ...(tag !== undefined && semver.gt(version, tag)
+        ...(pastTag.has(version)
           ? { reason: 'aboveLatestTag', latestTag: tag }
           : { reason: skipped.has(version) ? 'deprecated' : 'notNewest' }),
         ...(message ? { deprecated: message } : {}),

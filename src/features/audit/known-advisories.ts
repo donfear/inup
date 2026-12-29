@@ -16,6 +16,8 @@ interface KnownPackage {
   declared: Map<string, string[]>
   /** The versions the registry was asked about. */
   versions: Set<string>
+  /** Which advisories affect a version, for those that were looked at. Empty after news. */
+  affecting: Map<string, VulnerabilityInfo[]>
   /** The advisory ids it gave for the declared versions. */
   ids: Set<number>
 }
@@ -39,7 +41,13 @@ export class KnownAdvisories {
       if (!concrete) continue
       let known = this.packages.get(name)
       if (!known) {
-        known = { advisories: new Map(), declared: new Map(), versions: new Set(), ids: new Set() }
+        known = {
+          advisories: new Map(),
+          declared: new Map(),
+          versions: new Set(),
+          affecting: new Map(),
+          ids: new Set(),
+        }
         this.packages.set(name, known)
       }
       const advisories = found.get(auditKey(name, version))?.vulnerabilities ?? []
@@ -52,13 +60,20 @@ export class KnownAdvisories {
   /** The advisories that affect a version, the worst first. Undefined when nobody was asked. */
   of(name: string, version: string): VulnerabilityInfo[] | undefined {
     const known = this.packages.get(name)
-    const declared = known?.declared.get(version)
-    if (declared) return declared.map((key) => known?.advisories.get(key) as VulnerabilityInfo)
+    // Nothing was asked about, as with --no-audit: there is no version to work out.
+    if (!known) return undefined
+    const declared = known.declared.get(version)
+    if (declared) return declared.map((key) => known.advisories.get(key) as VulnerabilityInfo)
     const concrete = auditVersionFor(version)
-    if (!known || !concrete || !known.versions.has(concrete)) return undefined
-    return [...known.advisories.values()]
-      .filter((advisory) => isAffected(concrete, advisory.vulnerable_versions))
-      .sort(worstFirst)
+    if (!concrete || !known.versions.has(concrete)) return undefined
+    let affecting = known.affecting.get(concrete)
+    if (!affecting) {
+      affecting = [...known.advisories.values()]
+        .filter((advisory) => isAffected(concrete, advisory.vulnerable_versions))
+        .sort(worstFirst)
+      known.affecting.set(concrete, affecting)
+    }
+    return affecting
   }
 
   /**
@@ -125,6 +140,7 @@ export class KnownAdvisories {
 /** Adds advisories to what is known of a package, and returns their keys. */
 function learn(known: KnownPackage, advisories: VulnerabilityInfo[]): string[] {
   const keys = new Set<string>()
+  if (advisories.length > 0) known.affecting.clear()
   for (const advisory of advisories) {
     // Its id differs for each release line, and so does its range.
     const key = `${advisory.url}\n${advisory.title}`
