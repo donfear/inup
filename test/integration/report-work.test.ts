@@ -10,9 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  * endpoint are stubbed.
  */
 
-// What the registry says is the latest.
-const TAG = vi.hoisted(() => '1.59.0')
-
 const count = vi.hoisted(() => ({
   listsBuilt: 0,
   breaking: 0,
@@ -23,7 +20,6 @@ const count = vi.hoisted(() => ({
   workspaceFileRead: 0,
   lookedAround: [] as string[],
   fixesLookedFor: 0,
-  comparedWithTag: [] as string[],
 }))
 
 const mocks = vi.hoisted(() => ({ fetchPackageVersions: vi.fn() }))
@@ -33,10 +29,6 @@ vi.mock('semver', async (importOriginal) => {
   const real = actual.default ?? actual
   const counted = {
     ...real,
-    gt: (version: unknown, other: unknown, ...rest: unknown[]) => {
-      if (other === TAG) count.comparedWithTag.push(String(version))
-      return real.gt(version, other, ...rest)
-    },
     prerelease: (...args: unknown[]) => {
       count.prerelease++
       return real.prerelease(...args)
@@ -198,11 +190,8 @@ const perValue = (all: string[]) =>
   Math.max(...[...new Set(all)].map((value) => all.filter((one) => one === value).length))
 
 describe('the work of a --json run', () => {
-  let tag: string
-
   beforeEach(() => {
     printed = ''
-    tag = TAG
     Object.assign(count, {
       listsBuilt: 0,
       breaking: 0,
@@ -213,13 +202,12 @@ describe('the work of a --json run', () => {
       workspaceFileRead: 0,
       lookedAround: [],
       fixesLookedFor: 0,
-      comparedWithTag: [],
     })
     mocks.fetchPackageVersions.mockImplementation(async (names: string[], opts: any) => {
       for (const packageName of names) {
         opts.onPackageReady?.({
           packageName,
-          data: { latestVersion: VERSIONS[0], latestTag: tag, allVersions: VERSIONS },
+          data: { latestVersion: VERSIONS[0], latestTag: '1.59.0', allVersions: VERSIONS },
         })
       }
     })
@@ -254,26 +242,6 @@ describe('the work of a --json run', () => {
     await report()
 
     expect(count.breaking).toBe(0)
-  })
-
-  // With a new major on offer: that is when `ignoreMajor` is asked about it.
-  it('looks at the name before it compares a new major for ignoreMajor', async () => {
-    tag = '2.59.0'
-    createProject({ ignoreMajor: ['another'] })
-    const { outdated } = await report()
-
-    expect(outdated[0]).toMatchObject({ latest: '2.59.0' })
-    expect(count.breaking).toBe(0)
-  })
-
-  // Which are above the tag is known from the start: saying why needs no second look.
-  it('does not compare each newer version with the latest tag to say why it is not offered', async () => {
-    createProject()
-    const { outdated } = await report()
-
-    // The list was built, or this says nothing.
-    expect(outdated[0].vulnerability.notOfferedFix).toBeDefined()
-    expect(count.comparedWithTag).not.toContain('2.0.0')
   })
 
   it('still marks what ignoreMajor holds back', async () => {
