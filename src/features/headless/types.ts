@@ -85,7 +85,7 @@ export interface HeadlessVulnerableWithoutUpdate {
 
 /** A registry that did not answer the request for advisories: its packages were not audited. */
 export interface HeadlessAuditFailure {
-  registry: string | null // Origin and path; null when the npm config names no usable one
+  registry: string | null // Origin only; null when the npm config names no usable one
   reason: string
   packages: string[] // Unique names
 }

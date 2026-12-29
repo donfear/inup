@@ -9,12 +9,14 @@ import { clearPackageCache } from '../../src/shared/registry/npm-registry'
 import { clearRegistryTargetCache } from '../../src/shared/registry/registry-config'
 import {
   APP,
+  answersOf,
   askedNames,
   expectedOutcome,
   NODE_PREFIX,
   outcome,
   ROWS,
   type Row,
+  unsignedRegistries,
   writeRow,
 } from '../fixtures/private-registry-rows'
 import { isolateNpmConfig } from '../helpers/isolate-npm-config'
@@ -47,6 +49,7 @@ beforeEach(() => {
   clearRegistryTargetCache()
   registries.requests.length = 0
   registries.escaped.length = 0
+  registries.answerWith()
   root = realpathSync.native(mkdtempSync(join(tmpdir(), 'inup-private-')))
 
   restoreNpmConfig = isolateNpmConfig(root)
@@ -84,10 +87,13 @@ async function run({ dir = 'app', cwd, env = {}, packageManager, ...row }: Parti
 for (const [group, rows] of Object.entries(ROWS)) {
   describe(group, () => {
     it.each(rows)('$name', async (row) => {
+      registries.answerWith(answersOf(row))
       await run(row)
 
       expect(askedNames(registries.requests)).toEqual(row.asked)
       expect(outcome(root, stdout.join(''), stderr)).toEqual(expectedOutcome(row))
+      if (row.secret) expect([...stdout, ...stderr].join('\n')).not.toContain(row.secret)
+      if (row.unsigned) expect(unsignedRegistries(registries.requests)).toEqual(row.unsigned)
     })
   })
 }
@@ -145,6 +151,122 @@ describe('credentials', () => {
       'npm.company.example/ours': ['Bearer made-up'],
       'npm.company.example/theirs': [undefined],
     })
+  })
+
+  it.each<{ name: string; packageManager: string; file: string; env?: Row['env'] }>([
+    { name: 'auth.ini', packageManager: 'pnpm@12.31.0', file: 'xdg/pnpm/auth.ini' },
+    { name: 'the global rc', packageManager: 'pnpm@10.34.10', file: 'xdg/pnpm/rc' },
+  ])('a token in $name of pnpm goes to the registry it is written for', async (row) => {
+    await run({
+      files: {
+        'app/package.json': { packageManager: row.packageManager, ...APP },
+        [row.file]:
+          'registry=https://npm.company.example/ours/\n//npm.company.example/ours/:_authToken=made-up',
+      },
+      env: { XDG_CONFIG_HOME: '<root>/xdg' },
+    })
+
+    expect(credentials()).toEqual({ 'npm.company.example/ours': ['Bearer made-up'] })
+  })
+
+  it('a token from _auth in config.yaml of pnpm beats the one in an .npmrc', async () => {
+    await run({
+      files: {
+        'app/package.json': { packageManager: 'pnpm@12.31.0', ...APP },
+        'app/.npmrc':
+          'registry=https://npm.company.example/ours/\n//npm.company.example/ours/:_authToken=older',
+        'xdg/pnpm/config.yaml': JSON.stringify({
+          _auth: {
+            'https://npm.company.example/ours/': { '@': { authToken: '${INUP_TEST_TOKEN}' } },
+          },
+        }),
+      },
+      env: { XDG_CONFIG_HOME: '<root>/xdg', INUP_TEST_TOKEN: 'made-up' },
+    })
+
+    expect(credentials()).toEqual({ 'npm.company.example/ours': ['Bearer made-up'] })
+  })
+
+  it('a token in a pnpm_config_ variable goes to the address in its name', async () => {
+    await run({
+      files: {
+        'app/package.json': { packageManager: 'pnpm@12.31.0', ...APP },
+        'app/.npmrc': 'registry=https://npm.company.example/ours/',
+      },
+      env: { 'pnpm_config_//npm.company.example/ours/:_authToken': 'made-up' },
+    })
+
+    expect(credentials()).toEqual({ 'npm.company.example/ours': ['Bearer made-up'] })
+  })
+
+  it('the token in the userconfig of actions/setup-node goes to its registry, without packageManager', async () => {
+    await run({
+      files: {
+        'app/package.json': APP,
+        'runner/.npmrc':
+          '//npm.company.example/:_authToken=${NODE_AUTH_TOKEN}\n@acme:registry=https://npm.company.example/\nalways-auth=false',
+      },
+      env: { NPM_CONFIG_USERCONFIG: '<root>/runner/.npmrc', NODE_AUTH_TOKEN: 'made-up' },
+      packageManager: 'pnpm',
+    })
+
+    const sent = registries.requests.map(({ host, headers }) => [host, headers.authorization])
+    expect(new Set(sent.map(String))).toEqual(
+      new Set(['npm.company.example,Bearer made-up', 'registry.npmjs.org,'])
+    )
+  })
+
+  it('a token from _auth for a scope does not go along with a package outside it', async () => {
+    await run({
+      files: {
+        'app/package.json': { packageManager: 'pnpm@12.31.0', ...APP },
+        'app/.npmrc': 'registry=https://npm.company.example/',
+        'xdg/pnpm/config.yaml': JSON.stringify({
+          _auth: { 'https://npm.company.example/': { '@acme': { authToken: 'made-up' } } },
+        }),
+      },
+      env: { XDG_CONFIG_HOME: '<root>/xdg' },
+    })
+
+    const sent = registries.requests.filter(({ path }) => !path.startsWith('/-/'))
+    const byName = Object.fromEntries(
+      sent.map(({ path, headers }) => [decodeURIComponent(path.slice(1)), headers.authorization])
+    )
+    expect(byName).toEqual({ '@acme/secret': 'Bearer made-up', tools: undefined })
+  })
+
+  // A relative path in a variable is one from where the command was started, one in config.yaml
+  // from the project.
+  it.each<{ name: string; files: Row['files']; env: Row['env']; here: string; there: string }>([
+    {
+      name: 'pnpm_config_npmrc_auth_file',
+      files: {},
+      env: { pnpm_config_npmrc_auth_file: 'other.npmrc' },
+      here: 'here',
+      there: 'app',
+    },
+    {
+      name: 'npmrcAuthFile in config.yaml',
+      files: { 'xdg/pnpm/config.yaml': 'npmrcAuthFile: other.npmrc\n' },
+      env: { XDG_CONFIG_HOME: '<root>/xdg' },
+      here: 'app',
+      there: 'here',
+    },
+  ])('a relative path in $name is taken from its own folder', async (row) => {
+    await run({
+      cwd: 'here',
+      files: {
+        'app/package.json': { packageManager: 'pnpm@12.31.0', ...APP },
+        [`${row.here}/other.npmrc`]: 'registry=https://npm.company.example/',
+        [`${row.there}/other.npmrc`]: 'registry=https://root.example/',
+        ...row.files,
+      },
+      env: row.env,
+    })
+
+    expect(new Set(registries.requests.map(({ host }) => host))).toEqual(
+      new Set(['npm.company.example'])
+    )
   })
 
   const OURS = 'https://npm.company.example/ours/'

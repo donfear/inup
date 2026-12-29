@@ -18,11 +18,17 @@ const AT_ONCE = 4
 const rows = Object.entries(ROWS).flatMap(([group, all]) =>
   all.flatMap((row) => {
     const manifest = row.files['work/package.json'] ?? row.files['app/package.json']
-    const [name, version] = manifest?.packageManager?.split('@') ?? []
-    const title = `${name}@${version}: ${group}: ${row.name}`
-    // Where a row expects a warning, inup is stricter than some of them.
-    const counts = version && (row.toolStops || (!row.warns && !row.unlikeTheTool))
-    return counts && title.includes(process.argv[2] ?? '') ? [{ ...row, title, name, version }] : []
+    const named = manifest?.packageManager?.split('@')
+    // A row without one says which versions of pnpm may be the installed one.
+    const tried = named ? [named] : (row.installed ?? []).map((version) => ['pnpm', version])
+    return tried.flatMap(([name, version]) => {
+      const title = `${name}@${version}: ${group}: ${row.name}`
+      // Where a row expects a warning, inup is stricter than some of them.
+      const counts = row.toolStops || (!row.warns && !row.unlikeTheTool)
+      return counts && title.includes(process.argv[2] ?? '')
+        ? [{ ...row, title, name, version }]
+        : []
+    })
   })
 )
 
@@ -57,18 +63,20 @@ function commandOf({ name, version }) {
 const listen = (server) =>
   new Promise((done) => server.listen(0, '127.0.0.1', () => done(server.address().port)))
 
-/** Runs the package manager of a row, and has whom it asked for what, and what it printed. */
+/** Runs the package manager of a row, and has where it asked for what, and what it printed. */
 async function ask(row) {
   const asked = {}
   const note = (registry, name) => {
     asked[registry] = [...new Set([...(asked[registry] ?? []), name])].sort()
   }
   const server = createServer((request, response) => {
-    const [, host, , name] = /^\/([^/]+)\/(npm\/)?([^?]*)/.exec(decodeURIComponent(request.url))
+    const [, host, rest] = /^\/([^/]+)\/([^?]*)/.exec(decodeURIComponent(request.url))
+    // The package is at the end. What stands before it is the path of the registry.
+    const [, path, name] = /^(.*?)((?:@[^/]+\/)?[^/]*)$/.exec(rest)
     response.setHeader('content-type', 'application/json')
     // They look for a newer version of themselves as well.
-    if (BOTH.includes(name)) note(host, name)
-    const tarball = `http://${request.headers.host}/${host}/${name}/-/x-1.0.0.tgz`
+    if (BOTH.includes(name)) note(`${host}/${path}`, name)
+    const tarball = `http://${request.headers.host}/${host}/${path}${name}/-/x-1.0.0.tgz`
     const time = '2020-01-01T00:00:00.000Z'
     response.end(
       JSON.stringify({
@@ -156,9 +164,11 @@ async function ask(row) {
 /** What a row expects, in the words of `ask`. */
 const expectedOf = ({ asked }) =>
   Object.fromEntries(
-    Object.entries(asked).map(([registry, names]) =>
-      registry === PUBLIC ? ['PUBLIC', ['?']] : [new URL(registry).host, names]
-    )
+    Object.entries(asked).map(([registry, names]) => {
+      if (registry === PUBLIC) return ['PUBLIC', ['?']]
+      const { host, pathname } = new URL(registry)
+      return [`${host}${pathname}`, names]
+    })
   )
 const sorted = (asked) => JSON.stringify(Object.entries(asked).sort())
 
