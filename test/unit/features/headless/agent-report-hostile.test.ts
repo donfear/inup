@@ -125,7 +125,9 @@ const full = (): HeadlessReport =>
         fixUnknown: true,
         ...(reason === 'heldByCooldown' ? { heldFix } : {}),
         ...(reason === 'ignoreMajorAndCooldown' ? { ignoredFix } : {}),
-        ...(reason === 'notOffered' ? { notOfferedFix: { ...above, clears: 1, adds: 1 } } : {}),
+        ...(reason === 'notOffered'
+          ? { notOfferedFix: { ...above, inCooldown: true, clears: 1, adds: 1 } }
+          : {}),
       },
     })),
     unaudited: [
