@@ -245,7 +245,7 @@ export function readMachineFiles(
   const placeIn = (
     key: string,
     sources: NpmrcSource[],
-    called = (setting: string) => `the file that ${setting} names`
+    called = (setting: string) => `the file named by ${setting}`
   ): Place | undefined => {
     const source = sources.find((candidate) => candidate.settings.get(key)?.value)
     if (!source) return undefined

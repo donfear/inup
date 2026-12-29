@@ -204,7 +204,7 @@ export function readPnpmGlobals(
     const shown =
       written === undefined
         ? undefined
-        : `the file that npmrcAuthFile=${singleLine(written)} in ${naming.name} names`
+        : `the file named by npmrcAuthFile=${singleLine(written)} in ${naming.name}`
     userFile = { path: value, shown, fromVariable: false }
   }
   // Before 11.0.6 pnpm took no file from any variable, `npm_config_userconfig` included.

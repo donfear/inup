@@ -237,7 +237,7 @@ describe('registry-config', () => {
     it.each(['userconfig', 'globalconfig'])('names the file of %s as it is written', (key) => {
       writeFileSync(join(app, `${SECRET}.rc`), 'registry=\n@${INUP_TEST_UNSET}:registry=x\n')
       const written = `${key}=./\${INUP_TEST_SECRET}.rc`
-      const named = `the file that ${written} in ${file} names`
+      const named = `the file named by ${written} in ${file}`
 
       expect(issuesFor(['plain', '@a/b'], written)).toEqual([
         `a scope in ${named} uses \${INUP_TEST_UNSET}, which is not set, so scoped packages without a registry of their own are not looked up`,
@@ -284,7 +284,101 @@ describe('registry-config', () => {
       registryTargetFor('plain')
 
       expect(npmConfigIssues()).toEqual([
-        emptyIn(`the file that npmrcAuthFile=./\${INUP_TEST_SECRET}.rc in ${yaml} names`),
+        emptyIn(`the file named by npmrcAuthFile=./\${INUP_TEST_SECRET}.rc in ${yaml}`),
+      ])
+    })
+
+    /** `userconfig` of the project, in a variable, and the file it names with these lines. */
+    const namedByVariable = (...lines: string[]) => {
+      writeFileSync(join(app, `${SECRET}.rc`), `${lines.join('\n')}\n`)
+      const setting = 'userconfig=./${INUP_TEST_SECRET}.rc'
+      return { setting, named: `the file named by ${setting} in ${file}` }
+    }
+
+    it.each(['globalconfig', 'prefix'])(
+      'names a file that a variable names by the same words when %s stands in it',
+      (key) => {
+        const value = './${INUP_TEST_SECRET}.global'
+        // npm takes no prefix from a project, so the project names the file of the user.
+        const { setting, named } = namedByVariable(`${key}=${value}`)
+        const global = join(app, `${SECRET}.global`)
+        if (key === 'prefix') mkdirSync(join(global, 'etc'), { recursive: true })
+        writeFileSync(key === 'prefix' ? join(global, 'etc', 'npmrc') : global, 'registry=\n')
+        const what = key === 'prefix' ? 'the etc/npmrc of' : 'the file named by'
+
+        expect(issuesFor(['plain'], setting)).toEqual([
+          emptyIn(`${what} ${key}=${value} in ${named}`),
+        ])
+      }
+    )
+
+    it('names it the same way for the address that a variable gives in there', () => {
+      const { setting, named } = namedByVariable('registry=https://${INUP_TEST_SECRET}.example/')
+      issuesFor([], setting)
+
+      expect(registryTargetFor('plain')?.shown).toBe(
+        `the registry that registry in ${named} takes from a variable`
+      )
+    })
+
+    it('names it the same way where the versions of a package manager disagree', () => {
+      vi.stubEnv('npm_config_userconfig', join(app, '${INUP_TEST_SECRET}.rc'))
+      writeFileSync(join(app, `${SECRET}.rc`), 'registry=https://user.example/\n')
+      const yarnrc = join(app, '.yarnrc.yml')
+      writeFileSync(yarnrc, 'npmRegistryServer: "https://yarnrc.example"\n')
+      useNpmConfigFrom(app, 'yarn')
+      registryTargetFor('plain')
+
+      const userconfig = join(app, '${INUP_TEST_SECRET}.rc')
+      expect(npmConfigIssues()).toEqual([
+        `which of ${yarnrc} and the file named by userconfig=${userconfig} in the environment names the registry depends on the version of yarn, so packages without a registry of their own scope are not looked up. "packageManager" in package.json can say which version it is`,
+      ])
+    })
+
+    it('names a file by its path where no variable gave it', () => {
+      writeFileSync(join(app, 'ci.npmrc'), 'registry=\n')
+
+      expect(issuesFor(['plain'], 'userconfig=./ci.npmrc')).toEqual([
+        emptyIn(join(app, 'ci.npmrc')),
+      ])
+    })
+
+    it('does the same for npmrcAuthFile in pnpm', () => {
+      vi.stubEnv('XDG_CONFIG_HOME', join(root, 'xdg'))
+      mkdirSync(join(root, 'xdg', 'pnpm'), { recursive: true })
+      writeFileSync(join(root, 'xdg', 'pnpm', 'config.yaml'), 'npmrcAuthFile: ./ci.npmrc\n')
+      writeFileSync(join(app, 'package.json'), '{"packageManager":"pnpm@11.28.0"}')
+      writeFileSync(join(app, 'ci.npmrc'), 'registry=\n')
+      useNpmConfigFrom(app)
+      registryTargetFor('plain')
+
+      expect(npmConfigIssues()).toEqual([emptyIn(join(app, 'ci.npmrc'))])
+    })
+
+    // The part with the escape and the line break leads nowhere, so this is a path on every system.
+    const FORGING = `${String.raw`./\u001b[31m\n/../`}\${INUP_TEST_SECRET}.rc`
+    const CLEANED = './ /../${INUP_TEST_SECRET}.rc'
+
+    it('writes a path from an .npmrc on one line, without escapes', () => {
+      writeFileSync(join(app, `${SECRET}.rc`), 'registry=\n')
+
+      expect(issuesFor(['plain'], `userconfig="${FORGING}"`)).toEqual([
+        emptyIn(`the file named by userconfig=${CLEANED} in ${file}`),
+      ])
+    })
+
+    it('writes npmrcAuthFile of pnpm on one line, without escapes', () => {
+      vi.stubEnv('XDG_CONFIG_HOME', join(root, 'xdg'))
+      mkdirSync(join(root, 'xdg', 'pnpm'), { recursive: true })
+      const yaml = join(root, 'xdg', 'pnpm', 'config.yaml')
+      writeFileSync(yaml, `npmrcAuthFile: "${FORGING}"\n`)
+      writeFileSync(join(app, 'package.json'), '{"packageManager":"pnpm@11.28.0"}')
+      writeFileSync(join(app, `${SECRET}.rc`), 'registry=\n')
+      useNpmConfigFrom(app)
+      registryTargetFor('plain')
+
+      expect(npmConfigIssues()).toEqual([
+        emptyIn(`the file named by npmrcAuthFile=${CLEANED} in ${yaml}`),
       ])
     })
 

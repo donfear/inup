@@ -233,7 +233,7 @@ describe('inup --agent when something could not be checked', () => {
       const env = { MADEUP_TOKEN: 'made-up-SECRET-value-123' }
 
       const file = join(realpathSync.native(project.root), '.npmrc')
-      const reason = `could not read the file that userconfig=${written} in ${file} names (ENAMETOOLONG), so packages whose registry it may name are not looked up`
+      const reason = `could not read the file named by userconfig=${written} in ${file} (ENAMETOOLONG), so packages whose registry it may name are not looked up`
       const agentRun = await debugRun(['--agent'], env)
       expect(agentRun.stderr).toContain(`Warning: npm config: ${reason}\n`)
       expect(sectionOf(agentRun.stdout, 'Not checked')).toContain(reason)
