@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Runs take less processor time again. 1.9.2 spent much more of it than 1.9.1 on every report, most in workspaces with many packages and on dependencies with many releases: it worked out the same things again for each declaration. The reports and what inup writes are the same.
+
 ## [1.9.2] - 2026-12-29
 
 ### Security
