@@ -1,11 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * Which document of a package a run with a release-age cooldown loads. Only the full one has the
- * publish times; the abbreviated one says when the package last changed.
+ * What a run with a release-age cooldown loads of a package. Only the full document has the publish
+ * times, and it ends with them: the abbreviated one says when the package last changed, and of one
+ * that changed within the window the end of the full one is asked for.
  */
 const { target, requestSpy } = vi.hoisted(() => ({
   target: { origin: 'https://registry.npmjs.org', pathPrefix: '' },
@@ -25,11 +27,13 @@ vi.mock('../../../../src/shared/http/retry', async (importOriginal) => ({
 }))
 
 import { setEtagCacheRoot } from '../../../../src/shared/http/etag-store'
+import { sleep } from '../../../../src/shared/http/retry'
 import {
   clearPackageCache,
   fetchPackageVersions,
   type ReleaseAgePolicy,
 } from '../../../../src/shared/registry/npm-registry'
+import { parseVersions } from '../../../../src/shared/versions'
 
 const DAY = 24 * 60
 const NOW = Date.parse('2026-06-15T12:00:00.000Z')
@@ -40,46 +44,120 @@ interface Served {
   versions: Record<string, number>
   /** What the abbreviated document says of its last change. The newest version's age by default. */
   modified?: unknown
-  /** The status of one of the two documents. */
-  status?: { short?: number; full?: number }
+  /** The status of one of the three answers. */
+  status?: { short?: number; end?: number; full?: number }
   /** The ETag of one of the two documents, where a test has a cache entry that names it. */
   etag?: { short?: string; full?: string }
+  /** More fields of one version's manifest, which are the publisher's to choose. */
+  manifests?: Record<string, object>
+  /** What the full document has after the publish times. */
+  after?: object
+  /** Publish times before the versions, as some old documents of npm have them. */
+  timeFirst?: boolean
+  /** What `time` of the full document says, instead of the truth. */
+  time?: unknown
+  /** What the answer to a range request is made of, instead of what npm would send. */
+  end?: {
+    headers?: Record<string, string | undefined>
+    body?: (sent: Buffer) => Buffer
+    cutOff?: boolean
+  }
+  /** `Retry-After` of the answers. */
+  retryAfter?: string
 }
 
 let served: Record<string, Served> = {}
-/** `short <name>` or `full <name>`, with the status, in the order they were asked. */
+/** `short`, `end` or `full`, the name and the status, in the order they were asked. */
 let asked: string[] = []
+/** The headers of every range request. */
+let rangeRequests: Record<string, string>[] = []
 /** Bytes of the documents the registry sent. */
 let sent = 0
+/** Bodies that were given up on without being read, and those that were read. */
+let destroyed: string[] = []
+let read: string[] = []
+
+const timeOf = (versions: Record<string, number>) =>
+  Object.fromEntries(Object.entries(versions).map(([version, minutes]) => [version, ago(minutes)]))
+
+const modifiedOf = (name: string) =>
+  'modified' in served[name]
+    ? served[name].modified
+    : ago(Math.min(...Object.values(served[name].versions)))
+
+const listOf = (name: string) =>
+  Object.fromEntries(
+    Object.keys(served[name].versions).map((version) => [
+      version,
+      { ...served[name].manifests?.[version] },
+    ])
+  )
+
+/** The full document as the registry sends it. */
+function fullText(name: string): string {
+  const { versions, after, timeFirst, time } = served[name]
+  const list = listOf(name)
+  const times = time ?? { modified: modifiedOf(name), ...timeOf(versions) }
+  return JSON.stringify({
+    name,
+    'dist-tags': { latest: Object.keys(versions).at(-1) },
+    ...(timeFirst ? { time: times, versions: list } : { versions: list, time: times }),
+    ...after,
+  })
+}
+
+const etagOf = (name: string, kind: 'short' | 'full') =>
+  served[name].etag?.[kind] ?? `"${kind} ${name} ${JSON.stringify(served[name]).length}"`
 
 async function registry(_origin: string, { path, headers }: { path: string; headers: any }) {
   const name = decodeURIComponent(path.slice(target.pathPrefix.length + 1))
-  const kind = headers.accept === 'application/json' ? 'full' : 'short'
-  const { versions, modified, status, etag: given } = served[name]
-  const etag = given?.[kind] ?? `"${kind} ${JSON.stringify(served[name])}"`
-  const code = status?.[kind] ?? (headers['if-none-match'] === etag ? 304 : 200)
+  const suffix = /^bytes=-(\d+)$/.exec(headers.range ?? '')?.[1]
+  const kind = suffix ? 'end' : headers.accept === 'application/json' ? 'full' : 'short'
+  const { versions, status, end, retryAfter } = served[name]
+  const etag = etagOf(name, kind === 'short' ? 'short' : 'full')
+  const code =
+    status?.[kind] ?? (headers['if-none-match'] === etag ? 304 : kind === 'end' ? 206 : 200)
   asked.push(`${kind} ${name} ${code}`)
-  const document = {
-    versions: Object.fromEntries(Object.keys(versions).map((version) => [version, {}])),
-    ...(kind === 'short'
-      ? {
-          modified:
-            'modified' in served[name] ? modified : ago(Math.min(...Object.values(versions))),
-        }
-      : {
-          time: Object.fromEntries(
-            Object.entries(versions).map(([version, minutes]) => [version, ago(minutes)])
+  let body = Buffer.from(
+    kind === 'short'
+      ? JSON.stringify({
+          'dist-tags': { latest: Object.keys(versions).at(-1) },
+          // Of a manifest it keeps what an install needs.
+          versions: Object.fromEntries(
+            Object.entries(listOf(name)).map(
+              ([version, { deprecated, engines }]: [string, any]) => [
+                version,
+                { deprecated, engines },
+              ]
+            )
           ),
-        }),
+          modified: modifiedOf(name),
+        })
+      : fullText(name)
+  )
+  const answer: Record<string, string | undefined> = { etag, 'retry-after': retryAfter }
+  if (kind === 'end') {
+    rangeRequests.push({ ...headers })
+    const size = body.length
+    body = body.subarray(Math.max(0, size - Number(suffix)))
+    answer['content-range'] = `bytes ${size - body.length}-${size - 1}/${size}`
+    Object.assign(answer, end?.headers)
+    body = end?.body?.(body) ?? body
   }
-  const body = Buffer.from(code === 200 ? JSON.stringify(document) : '')
+  if (code !== 200 && code !== 206 && !(code === 416 && kind === 'end')) body = Buffer.from('')
   sent += body.length
   return {
     statusCode: code,
-    headers: { etag },
+    headers: answer,
     body: {
       dump: async () => {},
+      destroy: () => destroyed.push(`${kind} ${name}`),
       async *[Symbol.asyncIterator]() {
+        read.push(`${kind} ${name}`)
+        if (kind === 'end' && end?.cutOff) {
+          yield body.subarray(0, 10)
+          throw new Error('aborted')
+        }
         yield body
       },
     },
@@ -94,15 +172,33 @@ const policy = (minutes = DAY, exempt: string[] = []): ReleaseAgePolicy => ({
 const lookUp = async (releaseAge: ReleaseAgePolicy, names = Object.keys(served)) => {
   clearPackageCache()
   asked = []
+  rangeRequests = []
+  destroyed = []
+  read = []
   sent = 0
-  return fetchPackageVersions(names, { releaseAge })
+  // One after the other, so that what one answer taught is seen at the next.
+  return fetchPackageVersions(names, { releaseAge, concurrency: 1 })
 }
 
-/** Packages that each have an old version and one that is `minutes` old. */
-const family = (names: string[], minutes: number): Record<string, Served> =>
-  Object.fromEntries(
-    names.map((name) => [name, { versions: { '1.0.0': 90 * DAY, '1.1.0': minutes } }])
+/** A package with an old version and one that came out an hour ago. */
+const busy = (more: Partial<Served> = {}): Served => ({
+  versions: { '1.0.0': 30 * DAY, '1.1.0': 60 },
+  ...more,
+})
+const BUSY_TIMES = { '1.0.0': ago(30 * DAY), '1.1.0': ago(60) }
+/** Publish times that would clear `1.1.0`, as a publisher could write them. */
+const FORGED = { '1.0.0': ago(30 * DAY), '1.1.0': ago(30 * DAY) }
+
+const cacheEntry = (name: string, full: boolean) =>
+  join(
+    cacheRoot,
+    'v3',
+    `${createHash('sha1')
+      .update(`https://registry.npmjs.org/${name}${full ? '#full' : ''}`)
+      .digest('hex')}.json`
   )
+
+let cacheRoot: string
 
 /**
  * What inup 1.9.2 left in its cache for `is-number`, byte for byte: the abbreviated document from a
@@ -121,8 +217,6 @@ const OF_1_9_2 = {
 }
 
 describe('registry lookups under a release-age cooldown', () => {
-  let cacheRoot: string
-
   beforeAll(() => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(NOW)
@@ -136,6 +230,7 @@ describe('registry lookups under a release-age cooldown', () => {
     cacheRoot = mkdtempSync(join(tmpdir(), 'inup-release-age-'))
     setEtagCacheRoot(cacheRoot)
     requestSpy.mockReset().mockImplementation(registry)
+    vi.mocked(sleep).mockClear()
     target.origin = 'https://registry.npmjs.org'
     target.pathPrefix = ''
     served = {}
@@ -149,22 +244,51 @@ describe('registry lookups under a release-age cooldown', () => {
     expect(data?.publishTimes).toBeUndefined()
   })
 
-  it('loads the full one of a package that changed within the window', async () => {
-    served = { busy: { versions: { '1.0.0': 30 * DAY, '1.1.0': DAY - 1 } } }
+  it('asks for the end of the full one of a package that changed within the window', async () => {
+    served = { busy: busy() }
     const data = (await lookUp(policy())).get('busy')
-    expect(asked).toEqual(['short busy 200', 'full busy 200'])
-    expect(data?.publishTimes).toEqual({ '1.0.0': ago(30 * DAY), '1.1.0': ago(DAY - 1) })
+    expect(asked).toEqual(['short busy 200', 'end busy 206'])
+    expect(data?.publishTimes).toEqual(BUSY_TIMES)
     expect(data).not.toHaveProperty('publishTimesNotNeeded')
+    // Uncompressed: a range of a compressed document cannot be read from its middle.
+    expect(rangeRequests).toEqual([
+      { accept: 'application/json', 'accept-encoding': 'identity', range: 'bytes=-60150' },
+    ])
+  })
+
+  it('takes only as much of a big document as its publish times need', async () => {
+    served = { busy: busy({ manifests: { '1.0.0': { readme: 'x'.repeat(300_000) } } }) }
+    const data = (await lookUp(policy())).get('busy')
+    expect(asked).toEqual(['short busy 200', 'end busy 206'])
+    expect(data?.publishTimes).toEqual(BUSY_TIMES)
+    expect(sent).toBeLessThan(61_000)
+  })
+
+  it.each([
+    ['one day', DAY],
+    ['eight days', 8 * DAY],
+    ['a year', 365 * DAY],
+  ])('asks the abbreviated one first with a window of %s', async (_case, minutes) => {
+    served = { calm: { versions: { '1.0.0': 400 * DAY } } }
+    await lookUp(policy(minutes))
+    expect(asked).toEqual(['short calm 200'])
+  })
+
+  it('asks for no more than it needs of the packages of one scope', async () => {
+    const names = Array.from({ length: 30 }, (_, i) => `@aws-sdk/client-${i}`)
+    served = Object.fromEntries(names.map((name) => [name, { versions: { '1.0.0': 30 * DAY } }]))
+    await lookUp(policy())
+    expect(asked).toEqual(names.map((name) => `short ${name} 200`).sort())
   })
 
   it.each([
     ['is missing', undefined],
     ['is no date', 'yesterday'],
     ['is no text', 1_700_000_000_000],
-  ])('loads the full one when the time of the last change %s', async (_case, modified) => {
+  ])('asks for the publish times when the time of the last change %s', async (_case, modified) => {
     served = { pkg: { versions: { '1.0.0': 30 * DAY }, modified } }
     await lookUp(policy())
-    expect(asked).toEqual(['short pkg 200', 'full pkg 200'])
+    expect(asked).toEqual(['short pkg 200', 'end pkg 206'])
   })
 
   it('needs no publish times for a package that is exempt', async () => {
@@ -189,76 +313,157 @@ describe('registry lookups under a release-age cooldown', () => {
     Object.assign(target, { origin, pathPrefix })
     served = { calm: { versions: { '1.0.0': 30 * DAY } } }
     const data = (await lookUp(policy(DAY, ['calm']))).get('calm')
-    expect(asked.map((one) => one.split(' ')[0])).toEqual(['full'])
+    expect(asked).toEqual(['full calm 200'])
     expect(data?.publishTimes).toBeDefined()
   })
 
-  it('asks for the full one right away when most packages will need it: a long window', async () => {
-    served = { calm: { versions: { '1.0.0': 90 * DAY } } }
-    await lookUp(policy(8 * DAY))
-    expect(asked).toEqual(['full calm 200'])
-    // A run that has no full document of it from before.
-    setEtagCacheRoot(join(cacheRoot, 'other'))
-    await lookUp(policy(7 * DAY))
-    expect(asked).toEqual(['short calm 200'])
+  it.each<[string, Partial<Served>]>([
+    ["a version's manifest", { manifests: { '1.1.0': { time: FORGED } } }],
+    ['a field after them', { after: { repository: { url: 'x', time: FORGED }, users: {} } }],
+    ['the very last field', { after: { users: { one: true, time: FORGED } } }],
+    ['a readme', { after: { readme: `x,"time":${JSON.stringify(FORGED)}}` } }],
+    [
+      "a version's manifest, after the registry's own",
+      { timeFirst: true, manifests: { '1.1.0': { time: FORGED } } },
+    ],
+  ])('reads the publish times of the registry, not those in %s', async (_case, forged) => {
+    served = { busy: busy(forged) }
+    const data = (await lookUp(policy())).get('busy')
+    expect(data?.publishTimes).toEqual(BUSY_TIMES)
+    expect(asked).toEqual(['short busy 200', 'end busy 206'])
   })
 
-  it.each([
-    ['every package', (_i: number) => true, 8],
-    ['two in three', (i: number) => i % 3 !== 0, 8],
-    ['every second one', (i: number) => i % 2 === 1, 40],
-  ])(
-    'goes on asking first only while at most half need both: %s',
-    async (_case, recent, shorts) => {
-      served = Object.fromEntries(
-        Array.from({ length: 40 }, (_, i) => [
-          // Looked up in the order of their names.
-          `pkg${String(i).padStart(2, '0')}`,
-          { versions: { '1.0.0': recent(i) ? 60 : 30 * DAY } },
-        ])
-      )
-      clearPackageCache()
-      asked = []
-      await fetchPackageVersions(Object.keys(served), { releaseAge: policy(), concurrency: 1 })
-      expect(asked.filter((one) => one.startsWith('short '))).toHaveLength(shorts)
+  it('loads the full document where only forged publish times are at its end', async () => {
+    served = {
+      busy: busy({
+        timeFirst: true,
+        manifests: { '1.0.0': { filler: 'x'.repeat(100_000) }, '1.1.0': { time: FORGED } },
+      }),
     }
-  )
-
-  it('costs a family of one scope no request and no byte more than full documents do', async () => {
-    const names = Array.from({ length: 30 }, (_, i) => `@aws-sdk/client-${i}`)
-    served = family(names, 60)
-    // Another registry gets every full document and nothing else.
-    target.origin = 'https://mirror.example.com'
-    await lookUp(policy())
-    const full = { requests: asked.length, bytes: sent }
-
-    target.origin = 'https://registry.npmjs.org'
-    await lookUp(policy())
-    expect({ requests: asked.length, bytes: sent }).toEqual(full)
-    expect(full.requests).toBe(30)
+    const data = (await lookUp(policy())).get('busy')
+    expect(asked).toEqual(['short busy 200', 'end busy 206', 'full busy 200'])
+    expect(data?.publishTimes).toEqual(BUSY_TIMES)
   })
 
-  it('asks for less where the packages are no family', async () => {
-    served = family(['alpha', 'beta', '@one/a', '@two/b', '@types/a', '@types/b'], 30 * DAY)
-    await lookUp(policy())
-    expect(asked.filter((one) => one.startsWith('short '))).toHaveLength(6)
-    expect(asked).toHaveLength(6)
+  it('gives up on an end that has many things that look like publish times', async () => {
+    const nested = Array.from({ length: 20 }, () => ({ a: 1, time: FORGED }))
+    served = { busy: busy({ after: { contributors: nested } }) }
+    const data = (await lookUp(policy())).get('busy')
+    expect(asked).toEqual(['short busy 200', 'end busy 206', 'full busy 200'])
+    expect(data?.publishTimes).toEqual(BUSY_TIMES)
   })
 
-  it('asks for the full document of every package of a scope that the run has two of', async () => {
-    served = family(['@babel/core', '@babel/parser', 'lone'], 30 * DAY)
+  it.each<[string, Partial<Served>]>([
+    ['a version has no publish time', { time: { modified: ago(60), '1.0.0': ago(30 * DAY) } }],
+    ['a publish time is no text', { time: { '1.0.0': ago(30 * DAY), '1.1.0': 5 } }],
+    ['the end is no JSON', { end: { body: (bytes) => Buffer.alloc(bytes.length, 'x') } }],
+    ['the publish times are not at the end', { after: { readme: 'x'.repeat(100_000) } }],
+  ])('loads the full document when %s', async (_case, odd) => {
+    served = { busy: busy(odd), zed: busy() }
     await lookUp(policy())
-    expect(asked.sort()).toEqual([
-      'full @babel/core 200',
-      'full @babel/parser 200',
-      'short lone 200',
+    // It was a range, so the registry goes on being asked for them.
+    expect(asked).toEqual([
+      'short busy 200',
+      'end busy 206',
+      'full busy 200',
+      'short zed 200',
+      'end zed 206',
     ])
   })
 
-  it('needs no publish times for an exempt family', async () => {
-    served = family(['@own/a', '@own/b'], 1)
-    await lookUp(policy(DAY, ['@own/a', '@own/b']))
-    expect(asked.sort()).toEqual(['short @own/a 200', 'short @own/b 200'])
+  it.each<[string, Partial<Served>]>([
+    ['sends the whole document', { status: { end: 200 } }],
+    ['has no such range', { status: { end: 416 } }],
+    ['refuses the request', { status: { end: 400 } }],
+    ['sends another part', { end: { headers: { 'content-range': 'bytes 0-9/999999' } } }],
+    ['does not say which part', { end: { headers: { 'content-range': undefined } } }],
+    ['compresses the part', { end: { headers: { 'content-encoding': 'gzip' } } }],
+    ['sends less than it says', { end: { body: (bytes) => bytes.subarray(1) } }],
+  ])('asks no more for ranges where the registry %s', async (_case, odd) => {
+    served = { busy: busy(odd), zed: busy() }
+    const data = await lookUp(policy())
+    expect(asked.map((one) => one.replace(/ \d+$/, ''))).toEqual([
+      'short busy',
+      'end busy',
+      'full busy',
+      'short zed',
+      'full zed',
+    ])
+    expect(data.get('busy')?.publishTimes).toEqual(BUSY_TIMES)
+    expect(data.get('zed')?.publishTimes).toEqual(BUSY_TIMES)
+
+    // Only for that run: the next one asks again.
+    setEtagCacheRoot(join(cacheRoot, 'other'))
+    await lookUp(policy(), ['zed'])
+    expect(asked).toEqual(['short zed 200', 'end zed 206'])
+  })
+
+  it('takes an identity encoding for no encoding', async () => {
+    served = { busy: busy({ end: { headers: { 'content-encoding': 'identity' } } }) }
+    await lookUp(policy())
+    expect(asked).toEqual(['short busy 200', 'end busy 206'])
+  })
+
+  it.each([200, 416, 500])(
+    'reads nothing of a %d to a range request, which may be a whole document',
+    async (status) => {
+      served = { busy: busy({ status: { end: status } }) }
+      await lookUp(policy())
+      expect(destroyed).toEqual(['end busy'])
+      expect(read).not.toContain('end busy')
+    }
+  )
+
+  it('closes a part that it will not read', async () => {
+    served = { busy: busy({ end: { headers: { 'content-encoding': 'gzip' } } }) }
+    await lookUp(policy())
+    expect(destroyed).toEqual(['end busy'])
+    expect(read).not.toContain('end busy')
+  })
+
+  it.each<[string, Partial<Served>]>([
+    ['is cut off', { end: { cutOff: true } }],
+    ['fails on the server', { status: { end: 500 } }],
+  ])(
+    'loads the full document when a range %s, and stops asking when that keeps happening',
+    async (_case, odd) => {
+      served = Object.fromEntries(['a', 'b', 'c', 'd'].map((name) => [name, busy(odd)]))
+      served.e = busy()
+      const data = await lookUp(policy())
+      expect(asked.filter((one) => one.startsWith('end '))).toHaveLength(3)
+      expect(asked.filter((one) => one.startsWith('full '))).toHaveLength(5)
+      for (const name of Object.keys(served)) {
+        expect(data.get(name)?.publishTimes).toEqual(BUSY_TIMES)
+      }
+      expect(sleep).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['429 that names a wait', { status: { end: 429 }, retryAfter: '2' }, 2000],
+    ['429 that names none', { status: { end: 429 } }, 500],
+    ['503', { status: { end: 503 } }, 500],
+  ])('waits after a %s before it asks for the full document', async (_case, odd, wait) => {
+    served = { busy: busy(odd) }
+    const data = (await lookUp(policy())).get('busy')
+    expect(asked.map((one) => one.split(' ')[0])).toEqual(['short', 'end', 'full'])
+    expect(vi.mocked(sleep).mock.calls).toEqual([[wait]])
+    expect(data?.publishTimes).toEqual(BUSY_TIMES)
+  })
+
+  it('asks a registry that wants a long wait for nothing more of the package', async () => {
+    served = { busy: busy({ status: { end: 429 }, retryAfter: '3600' }) }
+    const data = (await lookUp(policy())).get('busy')
+    expect(asked).toEqual(['short busy 200', 'end busy 429'])
+    expect(data).toEqual({ latestVersion: 'unknown', allVersions: [] })
+  })
+
+  it('sends the token of the registry with the range', async () => {
+    Object.assign(target, { authHeader: 'Bearer made-up' })
+    served = { busy: busy() }
+    await lookUp(policy())
+    expect(rangeRequests[0].authorization).toBe('Bearer made-up')
+    delete (target as { authHeader?: string }).authHeader
   })
 
   it('does not ask again for a package the registry does not give', async () => {
@@ -268,53 +473,121 @@ describe('registry lookups under a release-age cooldown', () => {
     expect(data).toEqual({ latestVersion: 'unknown', allVersions: [] })
   })
 
-  it('reports a package as unknown when only its full document fails', async () => {
-    served = { busy: { versions: { '1.0.0': 1 }, status: { full: 404 } } }
+  it('reports a package as unknown when its full document fails', async () => {
+    served = { busy: busy({ status: { end: 404, full: 404 } }) }
     const data = (await lookUp(policy())).get('busy')
     expect(data).toEqual({ latestVersion: 'unknown', allVersions: [] })
   })
 
-  it('asks for the full document again where the last run needed it', async () => {
-    served = { busy: { versions: { '1.0.0': 30 * DAY, '1.1.0': 60 } } }
-    await lookUp(policy())
-    const data = (await lookUp(policy())).get('busy')
-    expect(asked).toEqual(['full busy 304'])
-    expect(data?.publishTimes).toHaveProperty('1.1.0')
-
-    // Also once nothing in it is recent: the registry confirms it without sending it.
-    vi.setSystemTime(NOW + DAY * 60_000)
-    await lookUp(policy())
-    expect(asked).toEqual(['full busy 304'])
+  it('costs a repeated run one request for a package, and no document', async () => {
+    served = { busy: busy(), calm: { versions: { '1.0.0': 30 * DAY } } }
+    const first = await lookUp(policy())
+    const again = await lookUp(policy())
+    expect(asked).toEqual(['short busy 304', 'short calm 304'])
     expect(sent).toBe(0)
-    vi.setSystemTime(NOW)
+    expect(again.get('busy')?.publishTimes).toEqual(first.get('busy')?.publishTimes)
+  })
+
+  it('keeps the publish times while a package changes without a new version', async () => {
+    served = { busy: busy() }
+    await lookUp(policy())
+    served.busy.etag = { short: '"deprecated since"' }
+    const data = (await lookUp(policy())).get('busy')
+    expect(asked).toEqual(['short busy 200'])
+    expect(data?.publishTimes).toEqual(BUSY_TIMES)
+  })
+
+  it('asks for the publish times again once there is a new version', async () => {
+    served = { busy: busy() }
+    await lookUp(policy())
+    served.busy.versions['1.2.0'] = 5
+    const data = (await lookUp(policy())).get('busy')
+    expect(asked).toEqual(['short busy 200', 'end busy 206'])
+    expect(data?.publishTimes).toEqual({ ...BUSY_TIMES, '1.2.0': ago(5) })
+    expect((await lookUp(policy())).get('busy')?.publishTimes).toEqual(data?.publishTimes)
+    expect(asked).toEqual(['short busy 304'])
+  })
+
+  it('keeps of the end what a run that loads the full document keeps', async () => {
+    served = {
+      busy: busy({ manifests: { '1.0.0': { deprecated: 'old', engines: { node: '>=18' } } } }),
+    }
+    await lookUp(policy())
+    const entry = JSON.parse(readFileSync(cacheEntry('busy', true), 'utf8'))
+    // The full document's ETag, so that a 304 for it brings this back.
+    expect(entry.etag).toBe(etagOf('busy', 'full'))
+    expect(JSON.stringify(entry.data)).toBe(JSON.stringify(parseVersions(fullText('busy'))))
+  })
+
+  it('keeps no entry under the ETag of a full document that the two disagree on', async () => {
+    served = { busy: busy({ time: { modified: ago(1), ...BUSY_TIMES } }) }
+    const data = (await lookUp(policy())).get('busy')
+    expect(data?.publishTimes).toEqual(BUSY_TIMES)
+    expect(existsSync(cacheEntry('busy', true))).toBe(false)
+  })
+
+  it('cancels between the two requests', async () => {
+    served = { busy: busy() }
+    const controller = new AbortController()
+    requestSpy.mockImplementation(async (...args: Parameters<typeof registry>) => {
+      const response = await registry(...args)
+      controller.abort(new Error('cancelled'))
+      return response
+    })
+    clearPackageCache()
+    asked = []
+    await expect(
+      fetchPackageVersions(['busy'], { releaseAge: policy(), signal: controller.signal })
+    ).rejects.toThrow('cancelled')
+    expect(asked).toEqual(['short busy 200'])
+  })
+
+  it('cancels while the end is asked for', async () => {
+    served = { busy: busy() }
+    const controller = new AbortController()
+    requestSpy.mockImplementation(async (...args: Parameters<typeof registry>) => {
+      if (!args[1].headers.range) return registry(...args)
+      controller.abort(new Error('cancelled'))
+      throw new Error('aborted')
+    })
+    clearPackageCache()
+    asked = []
+    await expect(
+      fetchPackageVersions(['busy'], { releaseAge: policy(), signal: controller.signal })
+    ).rejects.toThrow('cancelled')
+    expect(asked).toEqual(['short busy 200'])
   })
 
   /** Puts the entry of 1.9.2 where that version wrote it, and serves the document it is the copy of. */
-  const leftBy192 = (kind: 'short' | 'full') => {
+  const leftBy192 = (kind: 'short' | 'full', more: Partial<Served> = {}) => {
     const { file, text } = OF_1_9_2[kind]
     mkdirSync(join(cacheRoot, 'v3'), { recursive: true })
     writeFileSync(join(cacheRoot, 'v3', file), text)
+    const entry = JSON.parse(text)
     served = {
       'is-number': {
-        versions: { '7.0.0': 3000 * DAY },
-        etag: { [kind]: JSON.parse(text).etag },
+        versions: Object.fromEntries(
+          entry.data.allVersions.map((version: string) => [version, 3000 * DAY])
+        ),
+        etag: { [kind]: entry.etag },
+        ...more,
       },
     }
   }
 
-  it('asks for the full document where 1.9.2 cached one with no time of the last change', async () => {
+  it('asks for the publish times where 1.9.2 cached no time of the last change', async () => {
     leftBy192('short')
     const data = (await lookUp(policy())).get('is-number')
-    expect(asked).toEqual(['short is-number 304', 'full is-number 200'])
+    expect(asked).toEqual(['short is-number 304', 'end is-number 206'])
     expect(data?.publishTimes).toHaveProperty('7.0.0')
     await lookUp(policy())
-    expect(asked).toEqual(['full is-number 304'])
+    expect(asked).toEqual(['short is-number 304'])
   })
 
-  it('takes the full document that 1.9.2 cached', async () => {
-    leftBy192('full')
+  it('takes the publish times that 1.9.2 cached', async () => {
+    leftBy192('full', { modified: ago(60) })
     const data = (await lookUp(policy())).get('is-number')
-    expect(asked).toEqual(['full is-number 304'])
+    expect(asked).toEqual(['short is-number 200'])
     expect(data?.publishTimes?.['7.0.0']).toBe('2018-07-04T15:08:58.238Z')
   })
 
@@ -328,6 +601,18 @@ describe('registry lookups under a release-age cooldown', () => {
     expect(modified).toBe(ago(3000 * DAY))
     // The registry of these tests sends no dist-tags and no engines, which the real one did.
     expect(Object.keys(before.data)).toEqual(expect.arrayContaining(Object.keys(rest)))
+    expect(cacheEntry('is-number', false)).toBe(join(cacheRoot, 'v3', OF_1_9_2.short.file))
+    expect(cacheEntry('is-number', true)).toBe(join(cacheRoot, 'v3', OF_1_9_2.full.file))
+  })
+
+  it('asks for the publish times of a cached list that names no prereleases', async () => {
+    mkdirSync(join(cacheRoot, 'v3'), { recursive: true })
+    const data = { latestVersion: '1.1.0', allVersions: ['1.1.0', '1.0.0'], modified: ago(60) }
+    writeFileSync(cacheEntry('busy', false), JSON.stringify({ etag: '"kept"', data }))
+    served = { busy: busy({ etag: { short: '"kept"' } }) }
+    const found = (await lookUp(policy())).get('busy')
+    expect(asked).toEqual(['short busy 304', 'end busy 206'])
+    expect(found?.publishTimes).toEqual(BUSY_TIMES)
   })
 
   it('keeps the time of the last change across a 304', async () => {
@@ -336,21 +621,5 @@ describe('registry lookups under a release-age cooldown', () => {
     const data = (await lookUp(policy())).get('calm')
     expect(asked).toEqual(['short calm 304'])
     expect(data?.publishTimesNotNeeded).toBe(true)
-  })
-
-  it('cancels between the two documents', async () => {
-    served = { busy: { versions: { '1.0.0': 1 } } }
-    const controller = new AbortController()
-    requestSpy.mockImplementation(async (...args: Parameters<typeof registry>) => {
-      const response = await registry(...args)
-      controller.abort(new Error('cancelled'))
-      return response
-    })
-    clearPackageCache()
-    asked = []
-    await expect(
-      fetchPackageVersions(['busy'], { releaseAge: policy(), signal: controller.signal })
-    ).rejects.toThrow('cancelled')
-    expect(asked).toEqual(['short busy 200'])
   })
 })

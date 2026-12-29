@@ -90,6 +90,25 @@ describe('httpRequest', () => {
     expect(server.connections()).toBe(1)
   })
 
+  it('destroy() gives up on a body and its connection, without reading it to the end', async () => {
+    let closed: Promise<unknown> = Promise.resolve()
+    const server = await serve((req, res) => {
+      // A document that would never end.
+      closed = new Promise((resolve) => req.socket.once('close', resolve))
+      res.writeHead(200)
+      res.write('x'.repeat(64 * 1024))
+    })
+    const origin = `http://127.0.0.1:${server.port}`
+
+    const response = await get(origin)
+    response.body.destroy()
+    await closed
+
+    const next = await get(origin)
+    next.body.destroy()
+    expect(server.connections()).toBe(2)
+  })
+
   it('rejects with a SilenceTimeoutError when headers never arrive', async () => {
     const { port } = await serve(() => {})
     const error = await get(`http://127.0.0.1:${port}`, '/', { silenceTimeoutMs: 50 }).catch(
