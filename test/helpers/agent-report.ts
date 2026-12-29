@@ -27,7 +27,7 @@ export function outsideOfCode(report: string): string[] {
 }
 
 const HEADINGS =
-  /^(# inup report|## (Next steps|Upgraded|Vulnerable: .*|Compatible updates|Updates outside the declared range|Breaking updates|Peer ranges, which inup never writes|Too new: .*|Not checked|Release notes: .*)|### .*)$/
+  /^(# inup report|## (Next steps|Upgraded|Versions only, no install|Vulnerable: .*|Compatible updates|Updates outside the declared range|Breaking updates|Peer ranges, which inup never writes|Too new: .*|Not checked|Release notes: .*)|### .*)$/
 
 const UNSEEN = /(?!\n)[\p{Cc}\u2028\u2029\p{DI}]/u
 const LINE = /^$|^[A-Z][^#]*$|^ {0,2}- (?![-#>*+]|\d+[.)] )/

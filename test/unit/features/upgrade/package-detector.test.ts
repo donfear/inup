@@ -636,7 +636,7 @@ describe('PackageDetector edge paths', () => {
     try {
       writeFileSync(
         join(repo, 'pnpm-workspace.yaml'),
-        'patchedDependencies:\n  zod@1.0.0: patches/zod@1.0.0.patch\n'
+        'packages: [apps/*]\npatchedDependencies:\n  zod@1.0.0: patches/zod@1.0.0.patch\n'
       )
       mocks.declaredDependencies.mockResolvedValue([
         dep('zod', '^1.0.0', join(repo, 'package.json')),

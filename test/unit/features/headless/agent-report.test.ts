@@ -4,6 +4,7 @@ import type { ReleaseHistory } from '../../../../src/features/changelog'
 import {
   type AgentReportContext,
   buildHeadlessReport,
+  type HeadlessNotInstalled,
   renderAgentReport,
 } from '../../../../src/features/headless'
 import type { HeadlessRunFindings } from '../../../../src/features/headless/report'
@@ -63,6 +64,16 @@ const section = (report: string, title: string) =>
     ?.split('\n')
     .slice(1)
     .filter(Boolean)
+
+const NO_INSTALL = 'Versions only, no install'
+const inTemplate = (name: string, overrides?: Partial<PackageInfo>) =>
+  pkg(name, { packageJsonPath: '/repo/templates/a/package.json', ...overrides })
+const TEMPLATE: HeadlessNotInstalled[] = [
+  { packageJsonPath: '/repo/templates/a/package.json', reason: 'neverInstalled' },
+]
+const TEMPLATE_LINES = [
+  '- Never installed before, as is usual for templates and fixtures: templates/a/package.json. To have one installed, start inup in its folder. Yarn 2 and newer need an empty yarn.lock there first.',
+]
 
 /** Enough packages for the one-line form. */
 const many = (count: number) => Array.from({ length: count }, (_, i) => pkg(`filler-${i}`))
@@ -768,10 +779,50 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
       expect(render([pkg('zod')], { verify: 'npm test' })).not.toContain('--verify')
     })
 
+    it('say when --apply would write versions without an install', () => {
+      const first = (...packages: PackageInfo[]) =>
+        section(render(packages, {}, { notInstalled: TEMPLATE }), 'Next steps')?.[0]
+
+      expect(first(pkg('zod'))).toMatch(
+        /^- `inup --apply --agent` writes the compatible updates and installs\. Add `--verify/
+      )
+      expect(first(pkg('zod'), inTemplate('zod'))).toMatch(
+        /^- `inup --apply --agent` writes the compatible updates and installs, except where "Versions only, no install" says so\. Add `--verify/
+      )
+      // A command that checks the upgrades would run with the old versions.
+      expect(first(inTemplate('zod'), breaking('vite'))).toBe(
+        '- `inup --apply --agent` writes the compatible updates. It installs nothing: see "Versions only, no install".'
+      )
+    })
+
     it('leave out --apply when there is nothing it would write', () => {
       const report = render([pkg('patched', { heldByPatch: 'patched@1.0.0' })])
       expect(report).not.toContain('--apply')
     })
+  })
+
+  it('has the files inup writes without an install, and what to do about it', () => {
+    const refused = { packageJsonPath: '/repo/tools/x y/package.json', reason: 'refusedByYarn' }
+    const report = render(
+      [pkg('zod'), inTemplate('zod')],
+      {},
+      {
+        notInstalled: [...TEMPLATE, refused as HeadlessNotInstalled],
+      }
+    )
+    expect(section(report, NO_INSTALL)).toEqual([
+      ...TEMPLATE_LINES,
+      '- Yarn refuses to install these, because no workspace lists them and they have no yarn.lock: `tools/x y/package.json`. An empty yarn.lock next to it makes one a project of its own. Whether it should be one is for the user to decide.',
+    ])
+    expect(render([pkg('zod')], {}, { notInstalled: [] })).not.toContain(NO_INSTALL)
+  })
+
+  it('does not call a file never installed when its lockfile cannot tell', () => {
+    const untold = { ...TEMPLATE[0], reason: 'membershipUnknown' as const }
+    const report = render([inTemplate('zod')], {}, { notInstalled: [untold] })
+    expect(section(report, NO_INSTALL)).toEqual([
+      "- The workspace doesn't seem to list these, and its lockfile doesn't name its projects, as with Yarn 1 or Bun's bun.lockb: templates/a/package.json. Nothing was installed for them. If one is part of the workspace, run the install at the workspace's root.",
+    ])
   })
 
   describe('after --apply', () => {
@@ -798,7 +849,7 @@ Versions are the lowest each manifest allows; the lockfile may already have newe
 
 ## Next steps
 
-- Run the build and the tests, then commit the changed manifests together with the lockfile.
+- Run the build and the tests, then commit the changed manifests and lockfiles.
 - \`inup NAMES --agent --changelog\` shows what a breaking update changes.
 - Before a breaking update, look for code here that uses what it removes or renames.
 - \`inup NAMES --apply --target latest --agent\` writes the breaking update. Take related packages together, and the rest one at a time.
@@ -816,6 +867,28 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
   - declared in package.json, a/package.json`)
     })
 
+    it('says where nothing was installed, and what to commit then', () => {
+      const root = pkg('zod', { applied: '^1.1.0' })
+      const template = inTemplate('zod', { applied: '^1.1.0' })
+      const both = render([root, template], { apply: true }, { notInstalled: TEMPLATE })
+      expect(both).toContain(
+        'Upgraded 1 package in 2 files and installed, except where "Versions only, no install" says so.\n'
+      )
+      expect(section(both, 'Next steps')).toEqual([
+        '- Run the build and the tests, then commit the changed manifests and lockfiles.',
+      ])
+      expect(section(both, NO_INSTALL)).toEqual(TEMPLATE_LINES)
+
+      const none = render([template], { apply: true }, { notInstalled: TEMPLATE })
+      expect(none).toContain(
+        'Upgraded 1 package in 1 file. Nothing was installed: see "Versions only, no install".\n'
+      )
+      expect(section(none, 'Next steps')).toEqual([
+        '- Commit the changed manifests. No lockfile changed, because nothing was installed.',
+      ])
+      expect(section(none, NO_INSTALL)).toEqual(TEMPLATE_LINES)
+    })
+
     it('names the upgrades the verify command put back', () => {
       const report = render(
         [pkg('zod', { applied: '^1.1.0' }), pkg('bad', { revertedByVerify: 'npm test' })],
@@ -826,7 +899,7 @@ Start inup the way you started this run (\`npx inup\`, same directory and option
         'Upgraded 1 package in 1 file and installed. `npm test` passes.\nPut back because `npm test` fails with them: bad.\n'
       )
       expect(section(report, 'Next steps')).toEqual([
-        '- Commit the changed manifests together with the lockfile.',
+        '- Commit the changed manifests and lockfiles.',
       ])
       expect(section(report, 'Compatible updates')?.[0]).toBe(
         '- bad ^1.0.0 → 1.1.0: put back: `npm test` fails with it'

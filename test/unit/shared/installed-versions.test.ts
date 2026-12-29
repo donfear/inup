@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { InstallPlaces } from '../../../src/shared/install-places'
 import { InstalledVersions } from '../../../src/shared/installed-versions'
+import { PackageManagerDetector } from '../../../src/shared/package-manager'
 
 describe('InstalledVersions', () => {
   let root: string
@@ -11,12 +13,17 @@ describe('InstalledVersions', () => {
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content))
   }
+  const installedVersions = () =>
+    new InstalledVersions(new InstallPlaces(PackageManagerDetector.getInfo('npm'), { cwd: root }))
   const find = (name: string, manifest = 'packages/a/package.json', range = '>=0.0.1') =>
-    new InstalledVersions().find(name, range, [join(root, manifest)])
+    installedVersions().find(name, range, [join(root, manifest)])
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'inup-installed-'))
     writeFileSync(join(root, 'package.json'), '{"workspaces":["packages/*"]}')
+    for (const name of ['a', 'b', 'c', 'none']) {
+      mkdirSync(join(root, 'packages', name), { recursive: true })
+    }
   })
   afterEach(() => rmSync(root, { recursive: true, force: true }))
 
@@ -74,7 +81,7 @@ describe('InstalledVersions', () => {
     expect(find('zod', 'packages/c/package.json', '4.17.15')).toBeUndefined()
 
     install('node_modules/next', { version: '5.0.0' })
-    const installed = new InstalledVersions()
+    const installed = installedVersions()
     const inA = (name: string) =>
       installed.find(name, '1.0.0', [join(root, 'packages/a/package.json')])
     expect([inA('zod'), inA('next')]).toEqual(['4.18.1', '5.0.0'])
@@ -101,7 +108,7 @@ describe('InstalledVersions', () => {
       expect(left()).toBe('1.0.0')
 
       const manifest = join(root, 'packages/a/package.json')
-      const installed = new InstalledVersions()
+      const installed = installedVersions()
       const each = ['left', 'right'].map((name) => installed.find(name, '^1.2.0', [manifest]))
       expect(each).toEqual(['1.0.0', undefined])
     })
@@ -129,9 +136,56 @@ describe('InstalledVersions', () => {
     expect(find('zod', 'one/packages/a/package.json')).toBe('3.1.0')
   })
 
+  it('takes no copy from a workspace that the project is not installed in', () => {
+    install('node_modules/zod', { version: '3.0.0' })
+    // A template that was never installed, and an example with a lockfile of its own.
+    install('templates/a', { name: 'template' })
+    install('examples/a', { name: 'example' })
+    writeFileSync(join(root, 'examples/a/yarn.lock'), '')
+    for (const folder of ['templates', 'examples']) {
+      expect(find('zod', `${folder}/a/package.json`)).toBeUndefined()
+      install(`${folder}/a/node_modules/zod`, { version: '3.1.0' })
+      expect(find('zod', `${folder}/a/package.json`)).toBe('3.1.0')
+    }
+  })
+
+  it('goes up from where a linked member really is, as Node.js does', () => {
+    install('src/a', { name: 'a' })
+    symlinkSync(join(root, 'src/a'), join(root, 'packages/linked'), 'junction')
+    install('node_modules/zod', { version: '3.0.0' })
+    install('packages/node_modules/left', { version: '1.0.0' })
+
+    for (const manifest of ['src/a/package.json', 'packages/linked/package.json']) {
+      expect(find('zod', manifest)).toBe('3.0.0')
+      expect(find('left', manifest)).toBeUndefined()
+      expect(find('zod', manifest, '^4.0.0')).toBeUndefined()
+    }
+  })
+
+  it('takes no copy from above a project that a workspace beside it lists by a link', () => {
+    install('node_modules/zod', { version: '3.0.0' })
+    install('shared/a', { name: 'a' })
+    install('site', { workspaces: ['libs/*'] })
+    mkdirSync(join(root, 'site/libs'))
+    symlinkSync(join(root, 'shared/a'), join(root, 'site/libs/a'), 'junction')
+    expect(find('zod', 'shared/a/package.json')).toBeUndefined()
+  })
+
+  it('goes up to the outermost of the workspaces that have the project', () => {
+    writeFileSync(join(root, 'package.json'), '{"workspaces":["packages/**"]}')
+    writeFileSync(join(root, 'package-lock.json'), '{}')
+    install('packages/in', { workspaces: ['a'] })
+    writeFileSync(join(root, 'packages/in/package-lock.json'), '{}')
+    install('packages/in/a', { name: 'a' })
+    install('node_modules/zod', { version: '3.0.0' })
+    expect(find('zod', 'packages/in/a/package.json')).toBe('3.0.0')
+    install('packages/in/node_modules/zod', { version: '3.1.0' })
+    expect(find('zod', 'packages/in/a/package.json')).toBe('3.1.0')
+  })
+
   it('has one version for several manifests only when each of them has it', () => {
     const inEach = (...members: string[]) =>
-      new InstalledVersions().find(
+      installedVersions().find(
         'zod',
         '^3.0.0',
         members.map((member) => join(root, `packages/${member}/package.json`))
@@ -148,7 +202,7 @@ describe('InstalledVersions', () => {
 
   it('reads each copy once', () => {
     install('node_modules/zod', { version: '3.0.0' })
-    const installed = new InstalledVersions()
+    const installed = installedVersions()
     expect(installed.find('zod', '^3.0.0', [join(root, 'packages/a/package.json')])).toBe('3.0.0')
     rmSync(join(root, 'node_modules'), { recursive: true })
     expect(installed.find('zod', '^3.0.0', [join(root, 'packages/b/package.json')])).toBe('3.0.0')
