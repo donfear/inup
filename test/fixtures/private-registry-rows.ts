@@ -136,6 +136,11 @@ const yarnScope = (address: string) => ({ npmScopes: { acme: { npmRegistryServer
 const bunfig = (address: string, scope?: string) =>
   `[install]\nregistry = "${address}"\n${scope ? `[install.scopes]\nacme = "${scope}"\n` : ''}`
 const XDG = { XDG_CONFIG_HOME: '<root>/xdg' }
+/** Where pnpm looks for its global files unless a variable says otherwise. */
+const PNPM_FOLDER =
+  { darwin: 'home/Library/Preferences/pnpm', win32: 'local/pnpm/config' }[
+    process.platform as string
+  ] ?? 'home/.config/pnpm'
 /** A registry that takes the token as a part of its address. */
 const PATH_TOKEN = `${COMPANY}\${INUP_TEST_TOKEN}/npm/`
 /** A registry in a `.bunfig.toml` or `bunfig.toml`, and credentials for @acme without an address. */
@@ -1650,12 +1655,7 @@ export const ROWS: Record<string, Row[]> = {
       [
         ['in an .npmrc, from a variable', 'npm', 'app/.npmrc', `registry=${PATH_TOKEN}`],
         ['written out in full', 'npm', 'app/.npmrc', `registry=${COMPANY}s3cret/npm/`],
-        [
-          'in a .yarnrc.yml',
-          YARN_4,
-          'app/.yarnrc.yml',
-          yml({ npmRegistryServer: PATH_TOKEN }),
-        ],
+        ['in a .yarnrc.yml', YARN_4, 'app/.yarnrc.yml', yml({ npmRegistryServer: PATH_TOKEN })],
         ['in a bunfig.toml', BUN, 'app/bunfig.toml', bunfig(`${COMPANY}s3cret/npm/`)],
       ] as const
     ).map(([name, manager, file, content]) =>
@@ -1671,6 +1671,259 @@ export const ROWS: Record<string, Row[]> = {
           secret: 's3cret',
         }
       )
+    ),
+  ],
+
+  "pnpm's own global files": [
+    projectOf(
+      'config.yaml and auth.ini, where pnpm 12 keeps them',
+      PNPM_12,
+      {
+        [`${PNPM_FOLDER}/config.yaml`]: yml({ registries: { '@acme': '${INUP_TEST_URL}' } }),
+        [`${PNPM_FOLDER}/auth.ini`]: `registry=${OUTER}\n@acme:registry=${ROOT}`,
+        [`${PNPM_FOLDER}/rc`]: `registry=${ROOT}`,
+        'home/.npmrc': `registry=${ROOT}`,
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
+      { env: { INUP_TEST_URL: COMPANY } }
+    ),
+    projectOf(
+      'rc, where pnpm 10 keeps it, after every .npmrc',
+      'pnpm@10.34.10',
+      {
+        [`${PNPM_FOLDER}/rc`]: `registry=${ROOT}\n@acme:registry=${COMPANY}`,
+        [`${PNPM_FOLDER}/config.yaml`]: yml({ registry: ROOT }),
+        [`${PNPM_FOLDER}/auth.ini`]: `registry=${ROOT}`,
+        [`${NODE_PREFIX}/etc/npmrc`]: `registry=${OUTER}`,
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] }
+    ),
+    projectOf(
+      'in XDG_CONFIG_HOME',
+      PNPM_12,
+      { 'xdg/pnpm/config.yaml': yml({ registry: COMPANY }) },
+      { [COMPANY]: BOTH },
+      { env: XDG }
+    ),
+    projectOf(
+      'in PNPM_CONFIG_HOME, which takes the place of the other folder',
+      PNPM_12,
+      {
+        'pnpm/config.yaml': yml({ registry: COMPANY }),
+        'xdg/pnpm/config.yaml': yml({ registry: OUTER }),
+      },
+      { [COMPANY]: BOTH },
+      { env: { ...XDG, PNPM_CONFIG_HOME: '<root>/pnpm' } }
+    ),
+    projectOf(
+      'PNPM_CONFIG_HOME is nothing to pnpm 11',
+      'pnpm@11.29.1',
+      {
+        'pnpm/config.yaml': yml({ registry: OUTER }),
+        'xdg/pnpm/config.yaml': yml({ registry: COMPANY }),
+      },
+      { [COMPANY]: BOTH },
+      { env: { ...XDG, PNPM_CONFIG_HOME: '<root>/pnpm' } }
+    ),
+    projectOf(
+      'the project comes first: pnpm-workspace.yaml before config.yaml, .npmrc before auth.ini',
+      PNPM_12,
+      {
+        'app/pnpm-workspace.yaml': yml({ registries: { '@acme': COMPANY } }),
+        'app/.npmrc': `registry=${ROOT}`,
+        'xdg/pnpm/config.yaml': yml({ registries: { '@acme': OUTER } }),
+        'xdg/pnpm/auth.ini': `registry=${OUTER}`,
+      },
+      { [COMPANY]: ['@acme/secret'], [ROOT]: ['tools'] },
+      { env: XDG }
+    ),
+    projectOf(
+      'but config.yaml before the .npmrc of the project',
+      PNPM_12,
+      { 'app/.npmrc': `registry=${ROOT}`, 'xdg/pnpm/config.yaml': yml({ registry: COMPANY }) },
+      { [COMPANY]: BOTH },
+      { env: XDG }
+    ),
+    projectOf(
+      'pnpm 11.5.2 reads no registry from config.yaml',
+      'pnpm@11.5.2',
+      {
+        'app/.npmrc': `registry=${COMPANY}`,
+        'xdg/pnpm/config.yaml': yml({ registry: ROOT, registries: { '@acme': ROOT } }),
+      },
+      { [COMPANY]: BOTH },
+      { env: XDG }
+    ),
+    projectOf(
+      'pnpm 11.10 reads registry from config.yaml, and not yet registries',
+      'pnpm@11.10.0',
+      { 'xdg/pnpm/config.yaml': yml({ registry: COMPANY, registries: { '@acme': ROOT } }) },
+      { [COMPANY]: BOTH },
+      { env: XDG }
+    ),
+    projectOf(
+      '_auth in config.yaml, where nothing else names a registry',
+      PNPM_12,
+      {
+        'home/.npmrc': `registry=${OUTER}`,
+        [`${NODE_PREFIX}/etc/npmrc`]: `@acme:registry=${ROOT}`,
+        'xdg/pnpm/config.yaml': yml({
+          _auth: { [COMPANY]: { '@': { authToken: 't' }, '@acme': { authToken: 't' } } },
+        }),
+      },
+      { [COMPANY]: ['@acme/secret'], [OUTER]: ['tools'] },
+      { env: XDG }
+    ),
+    projectOf(
+      '_auth with a token that is not set, and a field that only a later pnpm knows',
+      PNPM_12,
+      {
+        'xdg/pnpm/config.yaml': yml({
+          _auth: {
+            [COMPANY]: { '@': { authToken: '${INUP_TEST_UNSET}' }, later: 'something' },
+          },
+        }),
+      },
+      { [COMPANY]: BOTH },
+      { env: XDG }
+    ),
+    projectOf(
+      'a config.yaml about other things',
+      PNPM_12,
+      { 'app/.npmrc': `registry=${COMPANY}`, 'xdg/pnpm/config.yaml': 'storeDir: /made/up\n' },
+      { [COMPANY]: BOTH },
+      { env: XDG }
+    ),
+    projectOf(
+      "another user file, which config.yaml names, instead of the user's .npmrc",
+      PNPM_12,
+      {
+        'xdg/pnpm/config.yaml': yml({ npmrcAuthFile: '${INUP_TEST_DIR}/company.npmrc' }),
+        'company.npmrc': `registry=${COMPANY}`,
+        'home/.npmrc': `registry=${ROOT}`,
+      },
+      { [COMPANY]: BOTH },
+      { env: { ...XDG, INUP_TEST_DIR: '<root>' } }
+    ),
+    projectOf(
+      'a config.yaml with a mistake: nobody is asked',
+      PNPM_12,
+      { 'xdg/pnpm/config.yaml': 'registry: [\n' },
+      {},
+      {
+        env: XDG,
+        warns: [
+          'could not read <root>/xdg/pnpm/config.yaml (it is not valid YAML), so packages whose registry it may name are not looked up',
+        ],
+      }
+    ),
+    projectOf(
+      'a list of registries in config.yaml: nobody is asked',
+      PNPM_12,
+      { 'xdg/pnpm/config.yaml': yml({ registries: [COMPANY] }) },
+      {},
+      {
+        env: XDG,
+        warns: [
+          'could not read <root>/xdg/pnpm/config.yaml (registries is not a table), so packages whose registry it may name are not looked up',
+        ],
+      }
+    ),
+    projectOf(
+      'an _auth in config.yaml that pnpm stops at: nobody is asked',
+      PNPM_12,
+      { 'xdg/pnpm/config.yaml': yml({ _auth: { 'npm.company.example': { '@': {} } } }) },
+      {},
+      {
+        env: XDG,
+        warns: [
+          'could not read <root>/xdg/pnpm/config.yaml (_auth has a registry that is no web address), so packages whose registry it may name are not looked up',
+        ],
+      }
+    ),
+    projectOf(
+      'a registry only in the auth.ini, in a pnpm of unknown version: nobody is asked',
+      'pnpm',
+      { 'xdg/pnpm/auth.ini': `@acme:registry=${COMPANY}` },
+      { [PUBLIC]: ['tools'] },
+      {
+        env: XDG,
+        warns: [
+          `whether <root>/xdg/pnpm/auth.ini names the registry depends on the version of pnpm, ${NO_ACME}. ${VERSION}`,
+        ],
+      }
+    ),
+  ],
+
+  'the variables of pnpm': [
+    projectOf(
+      'pnpm_config_registry beats every file, but not the registry of a scope',
+      PNPM_12,
+      {
+        'app/pnpm-workspace.yaml': yml({ registries: { default: OUTER, '@acme': COMPANY } }),
+        'app/.npmrc': `registry=${OUTER}`,
+      },
+      { [COMPANY]: ['@acme/secret'], [ROOT]: ['tools'] },
+      { env: { PNPM_CONFIG_REGISTRY: ROOT } }
+    ),
+    projectOf(
+      'pnpm 10 ignores pnpm_config_registry',
+      'pnpm@10.34.10',
+      { 'app/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { env: { pnpm_config_registry: ROOT } }
+    ),
+    // Windows doesn't tell the cases of a name apart.
+    ...(WINDOWS
+      ? []
+      : [
+          projectOf(
+            'pnpm 11.0.0 takes no name in upper case',
+            'pnpm@11.0.0',
+            { 'app/.npmrc': `registry=${COMPANY}` },
+            { [COMPANY]: BOTH },
+            { env: { PNPM_CONFIG_REGISTRY: ROOT } }
+          ),
+        ]),
+    projectOf(
+      'pnpm_config__auth beats every file, also for a scope',
+      PNPM_12,
+      { 'app/pnpm-workspace.yaml': yml({ registries: { default: OUTER, '@acme': OUTER } }) },
+      { [ROOT]: ['tools'], [COMPANY]: ['@acme/secret'] },
+      {
+        env: {
+          pnpm_config__auth: yml({
+            [ROOT]: { '@': { authToken: 't' } },
+            [COMPANY]: { '@acme': { authToken: 't' } },
+          }),
+        },
+      }
+    ),
+    projectOf(
+      'a pnpm_config__auth with a mistake: nobody is asked',
+      PNPM_12,
+      {},
+      {},
+      {
+        env: { pnpm_config__auth: '{' },
+        warns: [
+          'could not read pnpm_config__auth (it is not valid JSON), so packages whose registry it may name are not looked up',
+        ],
+      }
+    ),
+    projectOf(
+      'pnpm_config_npmrc_auth_file names another user file',
+      PNPM_12,
+      { 'company.npmrc': `registry=${COMPANY}`, 'home/.npmrc': `registry=${ROOT}` },
+      { [COMPANY]: BOTH },
+      { env: { pnpm_config_npmrc_auth_file: '<root>/company.npmrc' } }
+    ),
+    projectOf(
+      'pnpm 11.0.0 takes no user file from a variable',
+      'pnpm@11.0.0',
+      { 'other.npmrc': `registry=${ROOT}`, 'home/.npmrc': `registry=${COMPANY}` },
+      { [COMPANY]: BOTH },
+      { env: { npm_config_userconfig: '<root>/other.npmrc' } }
     ),
   ],
 
@@ -2274,9 +2527,7 @@ export function outcome(root: string, stdout: string, stderr: string[]) {
     unaudited: (unaudited as { registry: string | null }[]).flatMap(({ registry }) =>
       registry === null ? [] : [registry]
     ),
-    warned: stderr.flatMap(
-      (line) => /could not be checked at (\S+) —/.exec(line)?.slice(1) ?? []
-    ),
+    warned: stderr.flatMap((line) => /could not be checked at (\S+) —/.exec(line)?.slice(1) ?? []),
   }
 }
 

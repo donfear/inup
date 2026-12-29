@@ -20,7 +20,11 @@ export interface Answer {
 }
 
 /** `url` is the path as it was sent. */
-export type Answering = (request: { method: string; host: string; url: string }) => Answer | undefined
+export type Answering = (request: {
+  method: string
+  host: string
+  url: string
+}) => Answer | undefined
 
 /** Where a request was really headed, for the server that gets all of them. redirect-requests.cjs sets it, too. */
 const ORIGIN_HEADER = 'x-test-origin'

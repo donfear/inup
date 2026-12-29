@@ -151,6 +151,52 @@ describe('credentials', () => {
     })
   })
 
+  it.each<{ name: string; packageManager: string; file: string; env?: Row['env'] }>([
+    { name: 'auth.ini', packageManager: 'pnpm@12.31.0', file: 'xdg/pnpm/auth.ini' },
+    { name: 'the global rc', packageManager: 'pnpm@10.34.10', file: 'xdg/pnpm/rc' },
+  ])('a token in $name of pnpm goes to the registry it is written for', async (row) => {
+    await run({
+      files: {
+        'app/package.json': { packageManager: row.packageManager, ...APP },
+        [row.file]:
+          'registry=https://npm.company.example/ours/\n//npm.company.example/ours/:_authToken=made-up',
+      },
+      env: { XDG_CONFIG_HOME: '<root>/xdg' },
+    })
+
+    expect(credentials()).toEqual({ 'npm.company.example/ours': ['Bearer made-up'] })
+  })
+
+  it('a token from _auth in config.yaml of pnpm beats the one in an .npmrc', async () => {
+    await run({
+      files: {
+        'app/package.json': { packageManager: 'pnpm@12.31.0', ...APP },
+        'app/.npmrc':
+          'registry=https://npm.company.example/ours/\n//npm.company.example/ours/:_authToken=older',
+        'xdg/pnpm/config.yaml': JSON.stringify({
+          _auth: {
+            'https://npm.company.example/ours/': { '@': { authToken: '${INUP_TEST_TOKEN}' } },
+          },
+        }),
+      },
+      env: { XDG_CONFIG_HOME: '<root>/xdg', INUP_TEST_TOKEN: 'made-up' },
+    })
+
+    expect(credentials()).toEqual({ 'npm.company.example/ours': ['Bearer made-up'] })
+  })
+
+  it('a token in a pnpm_config_ variable goes to the address in its name', async () => {
+    await run({
+      files: {
+        'app/package.json': { packageManager: 'pnpm@12.31.0', ...APP },
+        'app/.npmrc': 'registry=https://npm.company.example/ours/',
+      },
+      env: { 'pnpm_config_//npm.company.example/ours/:_authToken': 'made-up' },
+    })
+
+    expect(credentials()).toEqual({ 'npm.company.example/ours': ['Bearer made-up'] })
+  })
+
   const OURS = 'https://npm.company.example/ours/'
   const THEIRS = 'https://npm.company.example/theirs/'
   /** No output may ever hold one of these, whatever becomes of them. */

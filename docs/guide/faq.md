@@ -31,11 +31,14 @@ Yes. inup asks the registry that your package manager would ask, for each scope 
 | Package manager | Files, the first one that names a registry counts | Variables |
 | --- | --- | --- |
 | npm | `.npmrc` | `npm_config_registry` |
-| pnpm | `registries` and `registry` in `pnpm-workspace.yaml`, then `.npmrc` | `npm_config_registry` |
+| pnpm 11 and newer | `registries` and `registry` in `pnpm-workspace.yaml`, then those in pnpm's global `config.yaml`, then `.npmrc`, pnpm's `auth.ini`, your own `.npmrc`, and `_auth` in `config.yaml` | `pnpm_config_registry`, `pnpm_config__auth`, `npm_config_registry` |
+| pnpm 10 and older | `registries` in `pnpm-workspace.yaml`, then `.npmrc`, then pnpm's global `rc` | `npm_config_registry` |
 | Yarn 2 and newer | `.yarnrc.yml` in the project, in all folders above it and in your home directory | `YARN_NPM_REGISTRY_SERVER` |
 | Yarn 1 | `.npmrc`, then `.yarnrc` | `npm_config_registry`, `YARN_REGISTRY` |
 | Bun 1.4 and newer | `bunfig.toml`, then `.bunfig.toml`, then `.npmrc` | `BUN_CONFIG_REGISTRY`, `npm_config_registry` |
 | Bun before 1.4 | `.npmrc`, then `bunfig.toml` and `.bunfig.toml` | the same |
+
+pnpm's global files are in `$XDG_CONFIG_HOME/pnpm` if that is set, else in `~/Library/Preferences/pnpm` on macOS, `%LOCALAPPDATA%\pnpm\config` on Windows and `~/.config/pnpm` elsewhere. pnpm 12.23 and newer look in `PNPM_CONFIG_HOME` instead, if that is set. With pnpm 11 and newer, `npmrcAuthFile` in `config.yaml`, `pnpm_config_npmrc_auth_file` or `pnpm_config_userconfig` can name another file to read in place of your own `.npmrc`, and inup reads that one. Not every version of pnpm 11 knows all of these places. inup goes by what your version reads.
 
 A registry for the scope of a package beats a default one, also when that is in a file that comes first. There is one exception: with `registries` in `pnpm-workspace.yaml`, pnpm 10 forgets all registries in `.npmrc` files. A variable beats the default registry of the files.
 
@@ -69,7 +72,8 @@ A package is looked up, and checked for security advisories, only on the registr
 
 If nothing names a registry for a package, it is looked up on registry.npmjs.org. So the name of a private package can still get there in these cases:
 
-- **Its registry is set somewhere else**: in pnpm's own global files (`config.yaml`, `auth.ini` and `rc` in pnpm's config folder), a `pnpm_config_…` variable, a `.env` file, or in the file of another package manager than the one the project uses. inup doesn't read registries from those. Add a line `@acme:registry=https://…` to the `.npmrc` of the project or your own.
+- **Its registry is set somewhere else**: in a `.env` file, or in the file of another package manager than the one the project uses, such as pnpm's global files for an npm project. inup doesn't read registries from those. Add a line `@acme:registry=https://…` to the `.npmrc` of the project or your own.
+- **Its registry is set in a place that your version of pnpm doesn't read**, such as `config.yaml` with pnpm 10. pnpm would ask the public registry, and so does inup.
 - **Its registry is set in a file that the project's `.npmrc` names with `globalconfig=`.** inup follows that for npm, but not for pnpm 9, which does it, too. Put the line into your own `.npmrc`.
 - **Its registry is set in the config of a separate project below the folder where you start inup.** Only the config of the folder you start in counts. Start inup in that project, or name it with `--dir`.
 - **It is a package of the workspace itself that others depend on by version**, such as `"@acme/ui": "^1.0.0"`. inup looks that up like any other. Write `workspace:^1.0.0` where your package manager knows it, or set a registry for the scope.
