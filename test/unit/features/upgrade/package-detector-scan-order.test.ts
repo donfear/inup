@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../../src/shared/fs', () => ({
   findPackageJson: () => '/repo/package.json',
   readPackageJson: () => ({ name: 'root' }),
+  manifestReader: () => () => Promise.reject(new Error('no manifest')),
   findAllPackageJsonFilesAsync: mocks.findAllPackageJsonFilesAsync,
   collectDependenciesAsync: mocks.collectDependenciesAsync,
 }))
