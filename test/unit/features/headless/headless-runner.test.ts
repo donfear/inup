@@ -1484,6 +1484,18 @@ describe('HeadlessRunner.run', () => {
         expect(JSON.parse(await printed({ json: true }))).not.toHaveProperty('notInstalled')
       })
 
+      it('lists them in the order of the files, as the other lists do', async () => {
+        mocks.scanResult.mockImplementation(async () => [
+          inTemplate(OUTDATED, 'a-b'),
+          inTemplate(MINOR_ONLY),
+        ])
+        const report = JSON.parse(await printed({ apply: true, json: true }))
+        expect(report.notInstalled).toEqual([
+          a,
+          { ...a, packageJsonPath: '/repo/templates/a-b/package.json' },
+        ])
+      })
+
       it('lists none that --verify put back', async () => {
         mocks.upgradePackages.mockResolvedValueOnce([])
         const report = JSON.parse(await printed({ apply: true, json: true }))

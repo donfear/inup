@@ -8,6 +8,7 @@ import { replaceDependencyVersions, writeFileAtomic } from '../../shared/fs'
 import { globalAddCommand } from '../../shared/global-packages'
 import { type InstallPlace, InstallPlaces } from '../../shared/install-places'
 import { listNames } from '../../shared/list-names'
+import { compareManifestPaths } from '../../shared/manifest-order'
 import { lockFilesOf } from '../../shared/package-manager'
 import { writeCatalogUpdates } from '../../shared/pnpm-catalogs'
 import type { DependencyType, PackageManagerInfo, PackageUpgradeChoice } from '../../shared/types'
@@ -184,8 +185,10 @@ export class PackageUpgrader {
       }
     }
 
-    const listed = (dirs: string[]) =>
-      listNames(dirs.map((dir) => relative(this.cwd, dir).replaceAll('\\', '/')))
+    const listed = (dirs: string[]) => {
+      const inOrder = [...dirs].sort(compareManifestPaths)
+      return listNames(inOrder.map((dir) => relative(this.cwd, dir).replaceAll('\\', '/')))
+    }
     const count = ({ length }: string[]) => `${length} project${length === 1 ? '' : 's'}`
     if (neverInstalled.length > 0) {
       const were = neverInstalled.length === 1 ? 'was' : 'were'
