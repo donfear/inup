@@ -114,6 +114,41 @@ describe('changesOf', () => {
   })
 })
 
+describe('changesOf a member that others depend on by version', () => {
+  const declares = [{ type: 'dependencies' as const, name: 'pkg', spec: '^1.2.3' }]
+  const files = (version: string, over: Partial<UpgradeCase> = {}) =>
+    changesOf(
+      repository({
+        manifests: [
+          { dir: '', declares },
+          { dir: 'packages/one', declares: [], is: { name: 'pkg', version } },
+          { dir: 'examples/demo', declares, own: 'npm' },
+        ],
+        ...over,
+      })
+    ).map(({ file }) => file)
+
+  it('leaves what the workspace links', () => {
+    expect(files('1.2.3')).toEqual(['examples/demo/package.json'])
+  })
+
+  it.each([
+    ['the member does not fit the range', '0.0.1', {}],
+    ['pnpm links nothing unless told', '1.2.3', { manager: 'pnpm' as const }],
+  ])('takes the registry when %s', (_, version, over) => {
+    expect(files(version, over)).toEqual(['package.json', 'examples/demo/package.json'])
+  })
+
+  it('gives the member its name and version', () => {
+    const one = repository()
+    one.manifests[1].is = { name: 'pkg', version: '1.2.3' }
+    expect(JSON.parse(render(one)['packages/one/package.json'])).toMatchObject({
+      name: 'pkg',
+      version: '1.2.3',
+    })
+  })
+})
+
 describe('changesOf a repository with a pnpm patch', () => {
   it('holds the package back in the workspace, not in a project beside it', () => {
     const declares = [{ type: 'dependencies' as const, name: 'pkg', spec: '^1.2.3' }]
@@ -186,6 +221,7 @@ describe('randomUpgrade', () => {
       ...['ignore', 'ignoreMajor', 'json', 'latest', 'one-line', 'only', 'patch', 'patches'],
       ...['peerDependencies', 'picker', 'prerelease', 'project of its own', 'saveExact', 'symlink'],
       ...['tabs', 'template', 'verify', 'failing install', 'workspace', 'below 1.0.0'],
+      'member by version',
     ]) {
       expect(seen).toContain(trait)
     }

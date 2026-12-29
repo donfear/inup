@@ -38,6 +38,8 @@ export interface Manifest {
   declares: Declaration[]
   /** A project of its own, with this package manager's lockfile next to it. */
   own?: Manager
+  /** What the package is called and its version, when others may depend on it. */
+  is?: { name: string; version: string }
   /** Lies outside the repository. A symlink inside leads to it. */
   linked?: true
   /** The way the text is laid out. */
@@ -86,6 +88,18 @@ const SECTIONS: DependencyType[] = [
 ]
 const isMember = ({ dir }: Manifest) => dir.startsWith('packages/')
 const hasWorkspace = (one: UpgradeCase) => one.manifests.some(isMember) || one.catalogs.length > 0
+
+/**
+ * npm, Yarn and Bun link a member whose version fits, so the registry has no say. pnpm has to be
+ * told to, which the lab never does.
+ */
+const isLocal = (one: UpgradeCase, { own }: Manifest, { name, spec }: Declaration) =>
+  !own &&
+  one.manager !== 'pnpm' &&
+  one.manifests.some(
+    (other) =>
+      isMember(other) && other.is?.name === name && semver.satisfies(other.is.version, spec)
+  )
 const pathOf = ({ dir }: Manifest) => posix.join(dir, 'package.json')
 const catalogOf = (spec: string) => (spec === 'catalog:' ? 'default' : spec.slice(8))
 const matches = (name: string, patterns: string[] = []) =>
@@ -138,7 +152,9 @@ export function changesOf(one: UpgradeCase): Change[] {
     if (to !== null && !one.breaks?.includes(change.name)) changes.push({ ...change, to })
   }
   for (const manifest of scanned) {
-    for (const { type, name, spec } of manifest.declares) {
+    for (const declaration of manifest.declares) {
+      const { type, name, spec } = declaration
+      if (isLocal(one, manifest, declaration)) continue
       // A peer range says what the package supports. Raising it is a person's decision.
       if (type !== 'peerDependencies') add({ file: pathOf(manifest), type, name, from: spec })
     }
@@ -172,8 +188,8 @@ export function render(one: UpgradeCase, changes: Change[] = []): Record<string,
     const file = pathOf(manifest)
     const was = Object.fromEntries(manifest.declares.map(({ name, spec }) => [name, spec]))
     const body: Record<string, unknown> = {
-      name: manifest.dir.replaceAll('/', '-') || 'root',
-      version: '1.0.0',
+      name: manifest.is?.name ?? (manifest.dir.replaceAll('/', '-') || 'root'),
+      version: manifest.is?.version ?? '1.0.0',
       ...(manifest.dir === '' &&
         workspace &&
         one.manager !== 'pnpm' && { workspaces: ['packages/*'] }),
@@ -319,10 +335,12 @@ function compare(
 
 /** Declared ranges inup does not handle that newer versions are outside of. */
 function outdatedButSkipped(one: UpgradeCase): string[] {
-  return one.manifests.flatMap(({ declares, linked }) =>
-    declares
-      .filter(({ name, spec, type }) => {
-        if (linked || type === 'peerDependencies') return false
+  return one.manifests.flatMap((manifest) =>
+    manifest.declares
+      .filter((declaration) => {
+        const { name, spec, type } = declaration
+        if (manifest.linked || type === 'peerDependencies') return false
+        if (isLocal(one, manifest, declaration)) return false
         const known = Object.keys(one.packages[name] ?? {})
         if (spec.startsWith('catalog:')) {
           return !one.catalogs.some(
@@ -662,6 +680,15 @@ export function randomUpgrade(seed: number): UpgradeCase {
     const spec = `^${Object.keys(one.packages[name])[0]}`
     manifests.push({ dir: 'templates/app', declares: [{ type: 'dependencies', name, spec }] })
   }
+  // After that, for the same reason: a member with the name of a package that others depend on.
+  const inner = manifests.filter(isMember)
+  if (inner.length > 0 && manager !== 'pnpm' && random.chance(0.15)) {
+    const name = random.pick(names)
+    const [installed] = Object.keys(one.packages[name])
+    const local = inner.find(({ declares }) => declares.every((use) => use.name !== name))
+    // Now and then at a version that no range takes: then the name comes from the registry.
+    if (local) local.is = { name, version: random.chance(0.8) ? installed : '0.0.1' }
+  }
   return one
 }
 
@@ -785,6 +812,7 @@ export function traitsOf(one: UpgradeCase): string[] {
     if (layout) traits.add(layout)
     if (decoys) traits.add('decoys')
     if (dir.startsWith('packages/')) traits.add('workspace')
+    if (manifest.is) traits.add('member by version')
     if (declares.some(({ type }) => type === 'peerDependencies')) traits.add('peerDependencies')
     for (const { spec } of [...declares, ...one.catalogs]) {
       const plain = /^(\^|~|=|>=)?v?\d+\.\d+\.\d+\S*$/.exec(spec)
