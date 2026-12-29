@@ -37,6 +37,17 @@ describe.skipIf(why)(`the lab${why && `, skipped: ${why}`}`, () => {
     await app.close()
   })
 
+  it('names no registry where the project asks the public one, which it stands in for', async () => {
+    const app = await LabApp.prepare({ preset: 'cooldown' })
+    const { stdout } = await app.headless(['--json'])
+    expect(stdout).toContain('"heldByCooldown"')
+    expect(existsSync(join(app.directory, '.npmrc'))).toBe(false)
+    const lookups = app.registry.requests.filter((one) => one.path.includes('registry.npmjs.org'))
+    expect(lookups.map((one) => one.status)).toContain(206)
+    expect(checkOutside(app)).toEqual([])
+    await app.close()
+  })
+
   it('lets nothing but its own servers be reached, and keeps the native core off', async () => {
     const cli = program(`
       require('node:net').connect(9, 'example.invalid').on('error', () => {})

@@ -42,6 +42,7 @@ export interface LabPackage {
  * - `reverse`     the end of the list answers first, the worst case for a list that is sorted
  * - `stragglers`  `home`, except that three packages take 3 s
  * - `flaky`       `home`, and every fourth package answers 503 the first time
+ * - `no-ranges`   a range request gets the whole document, as from a registry that has no ranges
  * - `down`        every connection is dropped
  */
 export const NETWORKS = [
@@ -51,6 +52,7 @@ export const NETWORKS = [
   'reverse',
   'stragglers',
   'flaky',
+  'no-ranges',
   'down',
 ] as const
 export type Network = (typeof NETWORKS)[number]
@@ -103,16 +105,47 @@ function manifest(pkg: LabPackage, release: Release, origin: string) {
   }
 }
 
-function packument(pkg: LabPackage, origin: string) {
+function tagsOf(pkg: LabPackage) {
   const highest = pkg.releases.map((r) => r.version).sort(semver.rcompare)[0]
-  const tags = { latest: highest, ...pkg.tags }
+  return { latest: highest, ...pkg.tags }
+}
+
+/** When the first and the last version were published. npm keeps both beside the other times. */
+function changes(pkg: LabPackage) {
+  const times = pkg.releases.map(publishedAt).sort()
+  return { created: times[0], modified: times[times.length - 1] }
+}
+
+/** The abbreviated document: what an install needs, and when the package last changed. */
+function abbreviated(pkg: LabPackage, origin: string) {
+  const versions = pkg.releases.map((release) => {
+    const { name, version, deprecated, engines, peerDependencies, dist } = manifest(
+      pkg,
+      release,
+      origin
+    )
+    return [version, { name, version, deprecated, engines, peerDependencies, dist }]
+  })
+  return {
+    name: pkg.name,
+    'dist-tags': tagsOf(pkg),
+    modified: changes(pkg).modified,
+    versions: Object.fromEntries(versions),
+  }
+}
+
+function packument(pkg: LabPackage, origin: string) {
+  const tags = tagsOf(pkg)
   return {
     ...manifest(pkg, { version: tags.latest }, origin),
     'dist-tags': tags,
     versions: Object.fromEntries(
       pkg.releases.map((release) => [release.version, manifest(pkg, release, origin)])
     ),
-    time: Object.fromEntries(pkg.releases.map((r) => [r.version, publishedAt(r)])),
+    time: {
+      ...changes(pkg),
+      ...Object.fromEntries(pkg.releases.map((r) => [r.version, publishedAt(r)])),
+    },
   }
 }
 
@@ -163,6 +196,17 @@ export async function startRegistry(
       response.writeHead(304, { etag }).end()
       return
     }
+    // As npm: the end of a document comes uncompressed, whatever else the request accepts.
+    const suffix = /^bytes=-(\d+)$/.exec(request.headers.range ?? '')?.[1]
+    if (suffix && status === 200 && network !== 'no-ranges') {
+      const whole = Buffer.from(text)
+      const part = whole.subarray(Math.max(0, whole.length - Number(suffix)))
+      const range = `bytes ${whole.length - part.length}-${whole.length - 1}/${whole.length}`
+      requests[requests.length - 1].status = 206
+      response.writeHead(206, { etag, 'content-type': 'application/json', 'content-range': range })
+      response.end(part)
+      return
+    }
     const zipped = /\bgzip\b/.test(String(request.headers['accept-encoding']))
     response.writeHead(code, {
       'content-type': 'application/json',
@@ -190,6 +234,9 @@ export async function startRegistry(
     return found
   }
 
+  /** What npm's registry and Yarn's answer: the probe sends inup's requests for them here. */
+  const PUBLIC = /^registry\.(?:npmjs\.org|yarnpkg\.com)\/(.*)$/
+
   /** Requests the probe redirected here: `/<host>/<path>`. */
   function publicHost(request: IncomingMessage, response: ServerResponse, path: string) {
     const release = /^api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases(\/tags\/(.+?))?(\?|$)/
@@ -216,7 +263,26 @@ export async function startRegistry(
       send(request, response, 200, { version: NEWEST_INUP })
       return
     }
-    send(request, response, 404, { message: 'Not Found' })
+    const asked = PUBLIC.exec(path)?.[1]
+    if (asked !== undefined) registry(request, response, asked)
+    else send(request, response, 404, { message: 'Not Found' })
+  }
+
+  function registry(request: IncomingMessage, response: ServerResponse, path: string) {
+    if (path === '-/npm/v1/security/advisories/bulk') {
+      let body = ''
+      request.on('data', (chunk) => {
+        body += chunk
+      })
+      request.on('end', () =>
+        setTimeout(
+          () => send(request, response, 200, advisoriesFor(JSON.parse(body))),
+          delayFor('audit')
+        )
+      )
+      return
+    }
+    lookup(request, response, decodeURIComponent(path))
   }
 
   function lookup(request: IncomingMessage, response: ServerResponse, path: string) {
@@ -243,6 +309,8 @@ export async function startRegistry(
       else if (pkg.fault === 'garbage') send(request, response, 200, '{"versions": {"1.0.0"')
       else if (network === 'flaky' && attempt === 1 && fraction(`flaky ${name}`) < 0.25)
         send(request, response, 503, { error: 'Try again' })
+      else if (String(request.headers.accept).includes('vnd.npm.install-v1'))
+        send(request, response, 200, abbreviated(pkg, origin))
       else send(request, response, 200, packument(pkg, origin))
     }, delayFor(name))
   }
@@ -259,20 +327,7 @@ export async function startRegistry(
       publicHost(request, response, path.slice('__host/'.length))
       return
     }
-    if (path === '-/npm/v1/security/advisories/bulk') {
-      let body = ''
-      request.on('data', (chunk) => {
-        body += chunk
-      })
-      request.on('end', () =>
-        setTimeout(
-          () => send(request, response, 200, advisoriesFor(JSON.parse(body))),
-          delayFor('audit')
-        )
-      )
-      return
-    }
-    lookup(request, response, decodeURIComponent(path))
+    registry(request, response, path)
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
