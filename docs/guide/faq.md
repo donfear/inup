@@ -24,6 +24,45 @@ A few things cause inup to skip something:
 - **Links that lead out of the folder** — a linked folder or `package.json` whose real place is outside the folder inup runs in belongs to another project, so inup neither checks nor changes it. A line on stderr names it. Links that stay inside are followed.
 - **Scan depth** — package discovery stops at `--max-depth` (default `10`) directories deep.
 - **Specifiers inup can't bump safely** — only a plain version (`1.2.3`, `^1.2.3`, `~1.2.3`, `>=1.2.3`, `=1.2.3`) is upgraded. Ranges such as `^17.0.0 || ^18.0.0`, `>=1.2.0 <2.0.0` or `1.x`, tags such as `latest`, and `workspace:`, `npm:`, `patch:`, git, URL or path specs are left as written and not listed.
+- **Packages of your own workspace** — a dependency by version that your package manager links to one of them. See below.
+
+## What about dependencies between the packages of my workspace?
+
+Take `"@acme/ui": "^1.0.0"` in one package of a workspace, where `@acme/ui` is another one. The registry may have a package of that name too, which need not be yours. So inup asks first what your package manager does with it:
+
+| Your package manager | It takes your package when its version fits the range |
+| --- | --- |
+| npm, Yarn 1 | always |
+| Yarn 2 and newer | unless `enableTransparentWorkspaces` is `false` |
+| Bun | unless `linkWorkspacePackages` is `false`, in `bunfig.toml` or as `link-workspace-packages` in `.npmrc` |
+| pnpm 8 and older | unless `link-workspace-packages` is `false` |
+| pnpm 9 | when `link-workspace-packages` is `true` in `.npmrc` |
+| pnpm 10 and newer | when `linkWorkspacePackages` is `true` in `pnpm-workspace.yaml` (pnpm 10 also reads `.npmrc`) |
+
+- **Linked:** inup leaves it alone. It isn't looked up, checked for advisories or listed, so inup never writes a range that your own package no longer fits. [pnpm can still take the registry's version](#pnpm-and-a-newer-version-on-the-registry) for the range as it is.
+- **The range doesn't fit your version:** your package manager asks the registry for that name, so inup checks and upgrades it like any other, also when your package is private. A warning names it, and the version your own package has.
+- **A peer range** installs nothing. One that fits your package is left out like any linked dependency, so it isn't raised to what the registry has. One that doesn't fit is looked up, without the warning.
+- **The range fits, but pnpm isn't told to link:** the dependency comes from the registry too, with the same warning. If your package has `"private": true`, though, its name is not sent: it is listed as not checked, with the reason, and `--check` exits `2`. The same goes for a folder of the repository that isn't a member of the workspace. inup looks for such a workspace no higher than the root of the repository (the folder with `.git`), and without one, not in your home folder or above it.
+- **pnpm, and nothing says which version:** when the range fits, and there is no `packageManager` in package.json and no `pnpm-lock.yaml`, pnpm versions differ in what they link. inup doesn't send the name, and says so.
+
+A package can depend on its own name, such as `apps/storybook` that declares `storybook`. When its own version fits the range, npm, Yarn and Bun give it itself, so inup leaves it alone. Otherwise, and with pnpm, it means the one on the registry and is checked as usual. An alias (`npm:`), `workspace:`, `link:` and `file:` are left as written, whatever their name is.
+
+### pnpm and a newer version on the registry
+
+That inup leaves the range alone doesn't mean that pnpm keeps your package. With `preferWorkspacePackages` off, pnpm can take a newer version in the range from the registry, also in the install that `--apply` runs, and also if you change package.json by hand. This is what each version did with `"ui": "^1.0.0"`, linked to a `ui` 1.0.0 of the workspace, once the registry had a 1.9.0. The `update` commands were run in the root of the workspace:
+
+| pnpm | No lockfile | `install`, nothing changed | `install` after another dependency was raised | `update` | `update -r` | `update -r ui` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 8.15.9 | registry's | your package | registry's | registry's | registry's, `^1.9.0` written | registry's, `^1.9.0` written |
+| 9.15.9 | registry's | your package | registry's | registry's, at the next install | registry's, `^1.9.0` written | registry's, `^1.9.0` written |
+| 10.34.10 | registry's | your package | registry's | registry's, at the next install | registry's, `^1.9.0` written | registry's, `^1.9.0` written |
+| 11.29.1 | registry's | your package | your package | your package | your package, `workspace:^` written | your package, `workspace:^` written |
+| 12.31.0 | registry's | your package | your package | your package | your package | registry's, `^1.9.0` written |
+
+"Registry's" is the registry's 1.9.0 in place of your package. pnpm 7 and older were not tried. In all of these cases, your package stayed with either of the following:
+
+- Write `"ui": "workspace:^"`, which pnpm never takes from the registry.
+- Turn on `preferWorkspacePackages`: `prefer-workspace-packages=true` in `.npmrc` for pnpm 8 and 9, `preferWorkspacePackages: true` in `pnpm-workspace.yaml` for pnpm 10 and newer. With it, `pnpm update -r` and `update -r ui` in pnpm 8 to 11 rewrite the range to `workspace:^`.
 
 ## Why isn't the newest version offered?
 
@@ -93,7 +132,7 @@ If nothing names a registry for a package, it is looked up on registry.npmjs.org
 - **Its registry is set in a place that your version of pnpm doesn't read**, such as `config.yaml` with pnpm 10. pnpm would ask the public registry, and so does inup.
 - **Its registry is set in a file that the project's `.npmrc` names with `globalconfig=`.** inup follows that for npm, but not for pnpm 9, which does it, too. Put the line into your own `.npmrc`.
 - **Its registry is set in the config of a separate project below the folder where you start inup.** Only the config of the folder you start in counts. Start inup in that project, or name it with `--dir`.
-- **It is a package of the workspace itself that others depend on by version**, such as `"@acme/ui": "^1.0.0"`. inup looks that up like any other. Write `workspace:^1.0.0` where your package manager knows it, or set a registry for the scope.
+- **It is a package of your workspace that your package manager fetches from the registry**, for a version your package doesn't have, or because pnpm isn't told to link and the package doesn't have `"private": true`. inup looks it up like any other, because your package manager does. See [dependencies between the packages of a workspace](#what-about-dependencies-between-the-packages-of-my-workspace).
 - **A variable names the public registry.** `npm_config_registry` counts more than a `registry=` in any `.npmrc`, as in npm, except with pnpm 11 and newer. A registry for the scope still beats it.
 - **Your registry redirects elsewhere**, to the public registry for example. inup follows a redirect, as npm, pnpm, Yarn and Bun do, and the request repeats the names there. A token doesn't go along, unless the address has the same scheme, host and port, or only changes from http to https on the same host.
 

@@ -362,7 +362,8 @@ export class InstallPlaces {
     return this.packageManagerOf(dir).name === 'yarn' && (yarnVersion(dir, this.read) ?? 1) > 1
   }
 
-  private packageManagerOf(dir: string): PackageManagerInfo {
+  /** The package manager of the folder `dir`, or the one of the run. */
+  packageManagerOf(dir: string): PackageManagerInfo {
     let found = this.managers.get(dir)
     if (!found) {
       const name: PackageManager | undefined = this.forAll
@@ -375,7 +376,7 @@ export class InstallPlaces {
   }
 
   /** Reads each file once: all members of a workspace ask for the same ones. */
-  private readonly read: typeof readOptionalFile = <T>(
+  readonly read: typeof readOptionalFile = <T>(
     file: string,
     format: string,
     parse: (text: string) => unknown

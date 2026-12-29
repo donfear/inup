@@ -194,7 +194,8 @@ describe('local workspace packages missing from the registry', () => {
     await runCli(cliOptions({ json: true, check: true }))
 
     const report = JSON.parse(String(log.mock.calls[0][0]))
-    expect(report.summary).toMatchObject({ total: 2, outdated: 1, failed: 0 })
+    // npm takes the sibling from its folder, so it is not even part of the report.
+    expect(report.summary).toMatchObject({ total: 1, outdated: 1, failed: 0 })
     expect(report.failed).toEqual([])
     expect(error).not.toHaveBeenCalled()
     expect(process.exitCode).toBe(1)
