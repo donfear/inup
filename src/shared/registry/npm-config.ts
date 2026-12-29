@@ -132,8 +132,10 @@ export function readNpmConfig(folder: string, chosen?: PackageManager): NpmConfi
         // Only a project that says it is that old goes without the file a variable names, which
         // `actions/setup-node` writes the registry of a company and its token into.
         const named = userFile && (version || !userFile.onlyByVersion) ? userFile : undefined
-        const moved =
-          named && pathAsWritten(named.path, named.fromVariable ? process.cwd() : members)
+        const moved = named && {
+          path: pathAsWritten(named.path, named.fromVariable ? process.cwd() : members),
+          shown: named.shown,
+        }
         const [user, ...others] = moved
           ? readMachineFiles(npmrc, env, npmrcIn(root), dir, packageManager, moved)
           : machine

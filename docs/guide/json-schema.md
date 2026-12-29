@@ -157,7 +157,7 @@ inup --json | jq -r '.vulnerableWithoutUpdate[]
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `registry` | `string \| null` | Its scheme, host and port, such as `https://npm.example.com`. Never the path or credentials, because either may hold a token. `null` when the npm config names no usable registry for the packages. |
+| `registry` | `string \| null` | Its scheme, host and port, such as `https://npm.example.com`. Never the path or credentials, because either may hold a token. Where a variable of the npm config gave the address, words that name the setting and its file instead, so that no report prints what the variable holds. `null` when the npm config names no usable registry for the packages. |
 | `reason` | `string` | What went wrong, such as `API returned HTTP 503`. |
 | `packages` | `string[]` | The names of the packages that were not checked. |
 

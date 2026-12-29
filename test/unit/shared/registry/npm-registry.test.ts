@@ -354,6 +354,22 @@ describe('npm-registry', () => {
     })
   })
 
+  it('reports a refusal under what stands for an address that a variable gives', async () => {
+    registryTargetMock.mockReturnValueOnce({
+      origin: 'https://made-up-secret.example',
+      shown: 'the registry of the test',
+      pathPrefix: '',
+    })
+    requestMock.mockImplementation(async () => makeErrBody(401))
+    const denied = vi.fn()
+
+    await fetchPackageVersions(['demo-pkg'], { onAccessDenied: denied })
+
+    expect(denied.mock.calls).toEqual([
+      [{ packageName: 'demo-pkg', origin: 'the registry of the test', status: 401 }],
+    ])
+  })
+
   it.each([401, 403])('reports a %i refusal once per package, without retrying', async (status) => {
     registryTargetMock.mockReturnValue({
       origin: 'https://npm.example.com',
@@ -1514,6 +1530,30 @@ describe('npm-registry', () => {
           expect.stringContaining('(tls), using the JS transport'),
           'UnknownIssuer'
         )
+        warn.mockRestore()
+      })
+
+      it('names a registry that a variable gives by what stands for it, and drops its error', async () => {
+        registryTargetMock.mockReturnValueOnce({
+          origin: 'https://made-up-secret.example',
+          shown: 'the registry of the test',
+          pathPrefix: '',
+        })
+        const warn = vi.spyOn(debugLog, 'warn').mockImplementation(() => {})
+        useTransport(
+          outcome({ kind: 'fallback', errorClass: 'tls', error: 'no made-up-secret.example' })
+        )
+        requestMock.mockImplementation(async () => makeOkBody({ versions: { '1.0.0': {} } }))
+
+        await fetchPackageVersions(['demo-pkg'])
+
+        expect(warn.mock.calls).toEqual([
+          [
+            'npm-registry',
+            'native transport unavailable for the registry of the test (tls), using the JS transport',
+            undefined,
+          ],
+        ])
         warn.mockRestore()
       })
 

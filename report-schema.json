@@ -146,7 +146,7 @@
               "string",
               "null"
             ],
-            "description": "Its address without the path, which may hold a token: scheme, host and port. null when the npm config names no usable registry for the packages, or when the audit broke before any was asked."
+            "description": "Its address without the path, which may hold a token: scheme, host and port. Where a variable of the npm config gave these, words that name the setting and its file instead. null when the npm config names no usable registry for the packages, or when the audit broke before any was asked."
           },
           "reason": {
             "type": "string",

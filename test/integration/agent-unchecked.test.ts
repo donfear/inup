@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: a literal ${...} in an .npmrc
-import { realpathSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -209,6 +209,61 @@ describe('inup --agent when something could not be checked', () => {
       )
       expect(sectionOf(stdout, 'Next steps')).not.toContain(RETRY)
       expect(stdout).not.toContain('made-up-token')
+    },
+    SLOW
+  )
+
+  /** What `--debug` wrote in a temp folder of its own. */
+  const debugRun = async (args: string[], env: Record<string, string>) => {
+    const temp = join(project.root, 'temp')
+    const run = await project.inup([...args, '--debug'], {
+      env: { ...env, TMPDIR: temp, TEMP: temp, TMP: temp },
+      status: () => 500,
+    })
+    const folder = join(temp, 'inup')
+    const log = readdirSync(folder).map((file) => readFileSync(join(folder, file), 'utf-8'))
+    return { ...run, everything: [run.stdout, run.stderr, ...log].join('\n') }
+  }
+
+  it(
+    'never fills a variable into the path of a file that it names',
+    async () => {
+      const written = `./${'a'.repeat(240)}${'${MADEUP_TOKEN}'}`
+      start(['current'], { '.npmrc': `userconfig=${written}\n` })
+      const env = { MADEUP_TOKEN: 'made-up-SECRET-value-123' }
+
+      const file = join(realpathSync.native(project.root), '.npmrc')
+      const reason = `could not read the file that userconfig=${written} in ${file} names (ENAMETOOLONG), so packages whose registry it may name are not looked up`
+      const agentRun = await debugRun(['--agent'], env)
+      expect(agentRun.stderr).toContain(`Warning: npm config: ${reason}\n`)
+      expect(sectionOf(agentRun.stdout, 'Not checked')).toContain(reason)
+      expect(agentRun.everything).not.toContain('made-up-SECRET')
+
+      for (const args of [['--json'], []]) {
+        const run = await debugRun(args, env)
+        expect(run.stderr).toContain(reason)
+        expect(run.everything).not.toContain('made-up-SECRET')
+      }
+    },
+    SLOW
+  )
+
+  it(
+    'never names the host that a variable gives a registry',
+    async () => {
+      const { port } = new URL(project.registry)
+      start(['current', 'lost'], { '.npmrc': `registry=http://\${MADEUP_HOST}:${port}/\n` })
+      const env = { MADEUP_HOST: 'localhost' }
+
+      const file = join(realpathSync.native(project.root), '.npmrc')
+      const named = `the registry that registry in ${file} takes from a variable`
+      const json = await debugRun(['--json'], env)
+      expect(JSON.parse(json.stdout).unaudited).toMatchObject([{ registry: named }])
+      expect(json.everything).not.toContain('localhost')
+
+      const agentRun = await debugRun(['--agent'], env)
+      expect(sectionOf(agentRun.stdout, 'Not checked')).toContain('takes from a variable')
+      expect(agentRun.everything).not.toContain('localhost')
     },
     SLOW
   )
