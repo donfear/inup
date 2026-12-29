@@ -33,7 +33,7 @@ import { NATIVE_INTEGRITY } from './native-integrity'
  */
 
 /** Must equal inup_core::ABI_VERSION in native/core/src/lib.rs. */
-export const CORE_ABI_VERSION = 2
+export const CORE_ABI_VERSION = 3
 
 export type CoreName = 'native' | 'js'
 
@@ -62,6 +62,7 @@ export interface RawParsed {
   latestTag?: string | null
   deprecations?: VersionNote[] | null
   engines?: VersionNote[] | null
+  modified?: string | null
 }
 
 /** One native registry attempt, as `fetchPackument` reports it. */
@@ -398,5 +399,6 @@ export function toParsedVersions(parsed: RawParsed): ParsedVersions {
     latestTag: parsed.latestTag ?? undefined,
     deprecations: parsed.deprecations ?? undefined,
     engines: parsed.engines ?? undefined,
+    modified: parsed.modified ?? undefined,
   }
 }

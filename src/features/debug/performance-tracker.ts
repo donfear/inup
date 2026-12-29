@@ -13,6 +13,8 @@ class PerformanceTracker {
   private counts: PerformanceCounts = {}
   private controlTicks: ControlTick[] = []
   private packageTimings: PackageTiming[] = []
+  /** Where each name is in `packageTimings`. */
+  private timedAt = new Map<string, number>()
   private failedPackages: string[] = []
   private packageManager: string | null = null
 
@@ -22,6 +24,7 @@ class PerformanceTracker {
     this.counts = {}
     this.controlTicks = []
     this.packageTimings = []
+    this.timedAt.clear()
     this.failedPackages = []
     this.packageManager = null
   }
@@ -43,8 +46,16 @@ class PerformanceTracker {
     this.controlTicks.push(tick)
   }
 
+  /** A package can take two requests: its time is that of both. */
   recordPackageTiming(timing: PackageTiming): void {
-    this.packageTimings.push(timing)
+    const at = this.timedAt.get(timing.name)
+    if (at === undefined) {
+      this.timedAt.set(timing.name, this.packageTimings.length)
+      this.packageTimings.push(timing)
+      return
+    }
+    const latencyMs = this.packageTimings[at].latencyMs + timing.latencyMs
+    this.packageTimings[at] = { ...timing, latencyMs }
   }
 
   recordFailedPackage(name: string): void {
@@ -79,6 +90,7 @@ class PerformanceTracker {
     this.counts = {}
     this.controlTicks = []
     this.packageTimings = []
+    this.timedAt.clear()
     this.failedPackages = []
     this.packageManager = null
   }

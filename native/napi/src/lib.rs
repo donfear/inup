@@ -23,6 +23,7 @@ pub struct ParsedVersions {
   pub latest_tag: Option<String>,
   pub deprecations: Option<Vec<VersionNote>>,
   pub engines: Option<Vec<VersionNote>>,
+  pub modified: Option<String>,
 }
 
 #[napi(object)]
@@ -40,6 +41,7 @@ impl From<inup_core::Parsed> for ParsedVersions {
       latest_tag: p.latest_tag,
       deprecations: p.deprecations.map(version_notes),
       engines: p.engines.map(version_notes),
+      modified: p.modified,
     }
   }
 }

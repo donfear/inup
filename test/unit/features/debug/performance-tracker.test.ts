@@ -89,6 +89,31 @@ describe('PerformanceTracker', () => {
     ])
   })
 
+  it('times a package once, however many requests it took', () => {
+    tracker.recordPackageTiming({ name: 'demo', latencyMs: 33 })
+    tracker.recordPackageTiming({ name: 'other', latencyMs: 40 })
+    const before = tracker.snapshot()
+    tracker.recordPackageTiming({ name: 'demo', latencyMs: 20 })
+
+    expect(tracker.snapshot().packageTimings).toEqual([
+      { name: 'demo', latencyMs: 53 },
+      { name: 'other', latencyMs: 40 },
+    ])
+    expect(before.packageTimings[0].latencyMs).toBe(33)
+  })
+
+  it.each(['start', 'reset'] as const)('times a package anew after %s()', (again) => {
+    tracker.recordPackageTiming({ name: 'demo', latencyMs: 33 })
+    tracker[again]()
+    tracker.recordPackageTiming({ name: 'other', latencyMs: 40 })
+    tracker.recordPackageTiming({ name: 'demo', latencyMs: 20 })
+
+    expect(tracker.snapshot().packageTimings).toEqual([
+      { name: 'other', latencyMs: 40 },
+      { name: 'demo', latencyMs: 20 },
+    ])
+  })
+
   it('has each failed package once, in the order of the list', () => {
     tracker.recordFailedPackage('left-pad')
     tracker.recordFailedPackage('left-pad')

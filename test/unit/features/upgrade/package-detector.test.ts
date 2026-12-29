@@ -2018,19 +2018,30 @@ describe('PackageDetector release-age cooldown', () => {
     vi.useRealTimers()
   })
 
-  it('only requests the full packument when the cooldown is enabled', async () => {
+  it('tells the registry lookups about the cooldown only when there is one', async () => {
     mocks.declaredDependencies.mockResolvedValue([dep('axios', '^1.0.0')])
     mockRegistry({ axios: { latestVersion: '1.0.0', allVersions: ['1.0.0'] } })
 
     await new PackageDetector({ cwd: '/repo' }).streamOutdatedPackages(logWarnings)
-    expect(mocks.fetchPackageVersions.mock.calls[0][1]).toMatchObject({ fullMetadata: false })
+    expect(mocks.fetchPackageVersions.mock.calls[0][1].releaseAge).toBeUndefined()
 
     mocks.fetchPackageVersions.mockClear()
     mockRegistry({ axios: { latestVersion: '1.0.0', allVersions: ['1.0.0'] } })
-    await new PackageDetector({ cwd: '/repo', minimumReleaseAge: 60 }).streamOutdatedPackages(
-      logWarnings
-    )
-    expect(mocks.fetchPackageVersions.mock.calls[0][1]).toMatchObject({ fullMetadata: true })
+    await new PackageDetector({
+      cwd: '/repo',
+      minimumReleaseAge: 60,
+      minimumReleaseAgeExclude: ['own', 'axios@1.0.0'],
+    }).streamOutdatedPackages(logWarnings)
+    const { releaseAge } = mocks.fetchPackageVersions.mock.calls[0][1]
+    expect(releaseAge.minutes).toBe(60)
+    // Only a name that is exempt in every version needs no publish times.
+    const { isPackageIgnored } = await import('../../../../src/shared/config')
+    vi.mocked(isPackageIgnored).mockImplementation((name, patterns) => patterns.includes(name))
+    try {
+      expect(['own', 'axios', 'other'].map(releaseAge.isExempt)).toEqual([true, false, false])
+    } finally {
+      vi.mocked(isPackageIgnored).mockImplementation(() => false)
+    }
   })
 
   it('withholds a too-fresh stable release and falls back to the newest eligible one', async () => {
@@ -2417,6 +2428,18 @@ describe('PackageDetector release-age cooldown', () => {
         allVersions: ['4.1.0'],
         publishTimes: { '4.1.0': minutesAgo(20_000) },
       },
+    })
+
+    const detector = new PackageDetector({ cwd: '/repo', minimumReleaseAge: 60 })
+    return detector.streamOutdatedPackages(logWarnings).then(() => {
+      expect(detector.getCooldownDiagnostics()).toMatchObject({ publishTimesAvailable: true })
+    })
+  })
+
+  it('does not blame the registry for publish times that no package needed', () => {
+    mocks.declaredDependencies.mockResolvedValue([dep('axios', '^1.0.0')])
+    mockRegistry({
+      axios: { latestVersion: '1.0.0', allVersions: ['1.0.0'], publishTimesNotNeeded: true },
     })
 
     const detector = new PackageDetector({ cwd: '/repo', minimumReleaseAge: 60 })

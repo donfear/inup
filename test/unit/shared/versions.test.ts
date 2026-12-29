@@ -19,6 +19,15 @@ import {
 
 describe('version utils', () => {
   describe('parseVersions()', () => {
+    it('has when the package last changed, where the document says so in text', () => {
+      const changed = (modified: unknown) =>
+        parseVersions(JSON.stringify({ modified, versions: { '1.0.0': {} } })).modified
+      expect(changed('2026-01-02T03:04:05.000Z')).toBe('2026-01-02T03:04:05.000Z')
+      for (const modified of [undefined, null, 1_700_000_000_000, {}]) {
+        expect(changed(modified)).toBeUndefined()
+      }
+    })
+
     it('has the version that the registry calls latest', () => {
       const packument = (tags: unknown, ...versions: string[]) =>
         JSON.stringify({

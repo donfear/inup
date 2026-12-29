@@ -132,6 +132,13 @@ const packuments: Record<string, unknown> = {
       '1.2.3': { deprecated: `use "y" ${String.fromCodePoint(0x2028, 0x1f600, 0x1)}` },
     },
   },
+  changed: { modified: '2026-01-02T03:04:05.000Z', versions: { '1.0.0': {} } },
+  changedEscaped: { modified: 'é \u2028 "x"', versions: { '1.0.0': {} } },
+  changedNoText: { modified: 1700000000000, versions: { '1.0.0': {} } },
+  changedNull: { modified: null, versions: { '1.0.0': {} } },
+  changedObject: { modified: { at: 'x' }, versions: {} },
+  // The full document has it under `time`, not here.
+  changedInTime: { time: { modified: '2026-01-02T03:04:05.000Z' }, versions: { '1.0.0': {} } },
   noVersions: { name: 'x' },
   nullVersions: { versions: null },
   arrayVersions: { versions: [1, 2] },

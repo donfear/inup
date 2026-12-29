@@ -380,12 +380,25 @@ describe('native decoder', () => {
 
   it('passes the cache target through and maps Rust None (null) to undefined', async () => {
     const engines = [{ text: '>=20', runs: [[0, 1]] }]
-    const decode = vi.fn(async () => ({ ...parsed, latestTag: null, deprecations: null, engines }))
+    const modified = '2026-01-02T03:04:05.000Z'
+    const decode = vi.fn(async () => ({
+      ...parsed,
+      latestTag: null,
+      deprecations: null,
+      engines,
+      modified,
+    }))
     const decoder = decoderWith(decode)
 
     const result = await decoder(request({ file: '/cache/entry.json', etag: 'W/"1"' }))
     expect(decode).toHaveBeenCalledWith(raw, 'br', '/cache/entry.json', 'W/"1"')
-    expect(result).toEqual({ ...parsed, latestTag: undefined, deprecations: undefined, engines })
+    expect(result).toEqual({
+      ...parsed,
+      latestTag: undefined,
+      deprecations: undefined,
+      engines,
+      modified,
+    })
     expect(Object.keys(result)).toEqual([
       'latestVersion',
       'allVersions',
@@ -393,6 +406,7 @@ describe('native decoder', () => {
       'latestTag',
       'deprecations',
       'engines',
+      'modified',
     ])
 
     await decoder(request())
@@ -406,12 +420,14 @@ describe('native decoder', () => {
       latestTag: '1.0.0',
       deprecations,
       engines: null,
+      modified: null,
     }))
     expect(await decoder(request())).toEqual({
       ...parsed,
       latestTag: '1.0.0',
       deprecations,
       engines: undefined,
+      modified: undefined,
     })
   })
 
