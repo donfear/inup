@@ -663,13 +663,17 @@ export function timeInTurns(tools, { cwd, runs, mode, out, measure = hyperfine }
 
 const releaseRow = (version) => ({ id: `inup@${version}`, name: `inup ${version}` })
 
-/** Why something failed, on one line: what was run, and the last thing it said. */
+/**
+ * Why something failed, on one line: what was run, and the error it threw, or
+ * else the last thing it said. A crash in Node ends in the stack and its version.
+ */
 function reasonOf(error) {
   const lines = stripVTControlCharacters(String(error.message))
     .split('\n')
     .map((line) => line.trim())
-    .filter(Boolean)
-  return [...new Set([lines[0], lines.at(-1)])].join(': ').slice(0, 300)
+    .filter((line) => line && !/^Node\.js v/.test(line))
+  const thrown = lines.findLast((line) => /^\w*Error\b/.test(line))
+  return [...new Set([lines[0], thrown ?? lines.at(-1)])].join(': ').slice(0, 300)
 }
 
 /** A comparison that timed nothing: every release with the reason. */

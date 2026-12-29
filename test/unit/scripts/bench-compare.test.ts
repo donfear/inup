@@ -578,7 +578,10 @@ describe('compareReleases', () => {
     Object.fromEntries(tools.map(({ id }) => [id, summarize([1])]))
 
   /** Stand-ins for what needs npm, hyperfine and a terminal; `fail` breaks one release. */
-  function compare(fail: { install?: string; listing?: string; picker?: string } = {}) {
+  function compare(
+    fail: { install?: string; listing?: string; picker?: string } = {},
+    said = "node x.js --json exited with 1\n\u001b[31merror: unknown option '--json'\u001b[0m\n"
+  ) {
     workdir = mkdtempSync(join(tmpdir(), 'inup-bench-compare-'))
     const tried: string[] = []
     const breaks = (argv: string[], version?: string) => argv.includes(`${version}.js`)
@@ -598,11 +601,7 @@ describe('compareReleases', () => {
         },
         trial: (_: unknown, __: unknown, argv: string[]) => {
           tried.push(`listing ${argv[1]}`)
-          if (breaks(argv, fail.listing)) {
-            throw new Error(
-              "node x.js --json exited with 1\n\u001b[31merror: unknown option '--json'\u001b[0m\n"
-            )
-          }
+          if (breaks(argv, fail.listing)) throw new Error(said)
           return 3
         },
         tryPicker: async (argv: string[]) => {
@@ -632,6 +631,28 @@ describe('compareReleases', () => {
     expect(skipped).toEqual([])
     expect(Object.keys(results.cold)).toEqual(['inup', 'inup@1.9.1', 'inup@1.9.2'])
     expect(Object.keys(picker.warm)).toEqual(['inup', 'inup@1.9.1', 'inup@1.9.2'])
+  })
+
+  it('says why a release crashed, not which Node it crashed in', async () => {
+    const crash = [
+      'node x.js --json exited with 1',
+      'node:internal/modules/cjs/loader:1228',
+      '  throw err;',
+      '  ^',
+      '',
+      "Error: Cannot find module '/x/decode.js'",
+      '    at Module._resolveFilename (node:internal/modules/cjs/loader:1225:15) {',
+      "  code: 'MODULE_NOT_FOUND',",
+      '  requireStack: []',
+      '}',
+      '',
+      'Node.js v24.11.0',
+      '',
+    ].join('\n')
+    const { skipped } = await compare({ listing: '1.9.1' }, crash).result
+    expect(skipped[0].reason).toBe(
+      "node x.js --json exited with 1: Error: Cannot find module '/x/decode.js'"
+    )
   })
 
   it.each([
