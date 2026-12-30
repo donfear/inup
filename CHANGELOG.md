@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.9.3] - 2026-12-30
+
 1.9.2 made inup slower than 1.9.1. This release wins nearly all of that back.
 
 ### Fixed
@@ -703,7 +705,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - Initial release, as `pnpm-upgrade-interactive`: find every `package.json` in a pnpm workspace, ask `pnpm view` for newer versions, pick what to upgrade from an interactive list, and have `pnpm install` run for you afterwards. Built for monorepos, where the alternative is opening a dozen files by hand.
 
-[Unreleased]: https://github.com/donfear/inup/compare/v1.9.2...HEAD
+[Unreleased]: https://github.com/donfear/inup/compare/v1.9.3...HEAD
+[1.9.3]: https://github.com/donfear/inup/compare/v1.9.2...v1.9.3
 [1.9.2]: https://github.com/donfear/inup/compare/v1.9.1...v1.9.2
 [1.9.1]: https://github.com/donfear/inup/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/donfear/inup/compare/v1.8.8...v1.9.0
