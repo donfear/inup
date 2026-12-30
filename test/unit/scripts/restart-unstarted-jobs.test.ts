@@ -239,6 +239,92 @@ describe('watch', () => {
     expect(settings.summary.mock.calls[0][0]).toContain(`${hung.name}: ${JOB_LIMIT}`)
   })
 
+  const slow = () => [run({ conclusion: 'cancelled' })]
+  const refused = () => Promise.reject(new Error('403 for POST actions/runs/7/rerun-failed-jobs'))
+
+  it('says that it restarted only once GitHub has taken it', async () => {
+    const api = answers([...slow(), run({ conclusion: 'success', run_attempt: 2 })], [hung])
+    const settings = options()
+    const writtenBefore: number[] = []
+    api.restart.mockImplementationOnce(refused).mockImplementationOnce(async () => {
+      writtenBefore.push(settings.summary.mock.calls.length)
+    })
+    api.run.mockImplementationOnce(async () => slow()[0])
+    api.run.mockImplementationOnce(async () => slow()[0])
+    await watch(api, 7, settings)
+    expect(writtenBefore).toEqual([0])
+    expect(settings.summary.mock.calls).toHaveLength(1)
+    expect(settings.summary.mock.calls[0][0]).toMatch(/ Restarted\.$/)
+  })
+
+  it('says that nothing was restarted when GitHub keeps refusing', async () => {
+    const api = answers(slow(), [hung])
+    api.restart.mockImplementation(refused)
+    const settings = options()
+    await expect(watch(api, 7, settings)).rejects.toThrow('403')
+    expect(settings.summary.mock.calls).toHaveLength(1)
+    expect(settings.summary.mock.calls[0][0]).toContain('step "Run tests"')
+    expect(settings.summary.mock.calls[0][0]).toContain('Not restarted: 403 for POST')
+  })
+
+  it('notices a restart that GitHub took without answering', async () => {
+    const states = [...slow(), run({ status: 'queued', conclusion: null, run_attempt: 2 })]
+    const api = answers([...states, run({ conclusion: 'success', run_attempt: 2 })], [hung])
+    api.restart.mockImplementation(refused)
+    const settings = options()
+    await watch(api, 7, settings)
+    expect(settings.summary.mock.calls).toHaveLength(1)
+    expect(settings.summary.mock.calls[0][0]).toMatch(/ Restarted\.$/)
+  })
+
+  it('says when a job over its limit is left after too many restarts', async () => {
+    const settings = { ...options(), restarts: 0 }
+    await watch(answers(slow(), [hung]), 7, settings)
+    expect(settings.summary.mock.calls[0][0]).toContain('Not restarted: already restarted 0 times')
+  })
+
+  // A fork names its jobs and steps and writes annotations, and this job has a token that writes.
+  it.each([
+    ['a command of its own line', 'x\n::add-mask::made-up'],
+    ['a command after a carriage return', 'x\r::stop-commands::made-up'],
+    ['a command at the start', '::error::made-up'],
+    ['colons that would still be two', 'x:::::y'],
+    ['a command of the older form', 'x ##[add-mask]made-up'],
+    ['the older form, doubled', 'x ###[group]made-up'],
+    ['a line separator', 'x\u2028::warning::made-up'],
+    ['colours and other control characters', 'x\u001b[31m\u0000\u202e made-up'],
+    [
+      'a link, a picture and HTML',
+      '[a](https://made-up.example) ![b](c) <img src=d> www.e.example',
+    ],
+    ['the end of the code around it', '` <a href=f>g</a> `'],
+  ])('writes nothing from GitHub that could act: %s', async (_, text) => {
+    const hostile = {
+      ...slowStep,
+      name: text,
+      steps: [{ ...slowStep.steps[0], name: text }],
+      notes: [`The action 'x' has timed out after 1 ${text}`],
+    }
+    for (const job of [hostile, { ...hostile, steps: [] }]) {
+      const api = answers([run(), run({ conclusion: 'success', run_attempt: 2 })], [job])
+      const settings = options()
+      await watch(api, 7, settings)
+      const line: string = settings.summary.mock.calls[0][0]
+      expect(line).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|::|##\[/u)
+      // Markdown shows all of it as it is: no link, picture or HTML.
+      expect(line).toMatch(/^- `[^`]+` Restarted\.$/)
+    }
+  })
+
+  it('leaves what is ordinary in a line as it is', async () => {
+    const api = answers([run(), run({ conclusion: 'success', run_attempt: 2 })], [slowStep])
+    const settings = options()
+    await watch(api, 7, settings)
+    expect(settings.summary.mock.calls[0][0]).toBe(
+      `- \`Test (macos-26-intel, Node 24): step "Run tests" ran 25 min. ${STEP_LIMIT}\` Restarted.`
+    )
+  })
+
   it('asks for earlier attempts only when a job ran out of time', async () => {
     const api = answers([run(), run({ conclusion: 'success', run_attempt: 2 })])
     const settings = options()

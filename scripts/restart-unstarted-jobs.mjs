@@ -36,6 +36,14 @@ export function overLimit(job) {
   return errors.every((note) => OVER_LIMIT.test(note)) ? errors[0] : undefined
 }
 
+/**
+ * A fork's pull request chooses the names of jobs and steps and writes annotations, and this job
+ * may write. So one line, no workflow command (`::` or `##[`), and no backtick: inside backticks
+ * Markdown shows the rest as it is.
+ */
+const plain = (text) =>
+  text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`]+/gu, ' ').replace(/:(?=:)|#(?=\[)/g, '$& ')
+
 /** Which job, which step, how long. */
 function describe(job) {
   const step = job.steps.find(
@@ -76,9 +84,17 @@ export async function watch(api, id, { sleep, log, summary, restarts = RESTARTS 
   let restarted = 0
   let lastAttempt = 0
   let unanswered = 0
+  // Jobs over their limit, and the attempt they are of, until it is written what became of them.
+  let pending
+  const written = (outcome) => {
+    for (const job of pending?.jobs ?? []) summary(`- \`${plain(describe(job))}\` ${outcome}`)
+    pending = undefined
+  }
   for (;;) {
     try {
       const run = await api.run(id)
+      // GitHub may have taken a restart without its answer arriving.
+      if (run.run_attempt > pending?.attempt) written('Restarted.')
       // Right after a restart GitHub may still show the attempt before it.
       if (run.status === 'completed' && run.run_attempt > lastAttempt) {
         const failed = run.conclusion !== 'success'
@@ -90,19 +106,29 @@ export async function watch(api, id, { sleep, log, summary, restarts = RESTARTS 
           failed && (await api.isCurrent(run)),
           slow.length > 0 && (await api.ranOutBefore(run)),
         )
-        const outcome = decision.restart ? 'Restarted.' : `Not restarted: ${decision.why}.`
-        for (const job of slow) summary(`- ${describe(job)} ${outcome}`)
-        if (!decision.restart) return outcome
-        if (restarted === restarts) return `Still no machine after ${restarts} restarts.`
+        pending = { attempt: run.run_attempt, jobs: slow }
+        if (!decision.restart) {
+          const outcome = `Not restarted: ${decision.why}.`
+          written(outcome)
+          return outcome
+        }
+        if (restarted === restarts) {
+          written(`Not restarted: already restarted ${restarts} times.`)
+          return `Still no machine after ${restarts} restarts.`
+        }
         await api.restart(id)
+        written('Restarted.')
         lastAttempt = run.run_attempt
         restarted++
         log(`${slow.length > 0 ? 'A Mac hung' : 'GitHub had no machine'}. Restart ${restarted} of at most ${restarts}.`)
       }
       unanswered = 0
     } catch (error) {
-      if (++unanswered >= PATIENCE) throw error
-      log(`GitHub did not answer (${error.message}), asking again.`)
+      if (++unanswered >= PATIENCE) {
+        written(`Not restarted: ${plain(error.message)}.`)
+        throw error
+      }
+      log(`GitHub did not answer (${plain(error.message)}), asking again.`)
     }
     await sleep(PAUSE_MS)
   }
