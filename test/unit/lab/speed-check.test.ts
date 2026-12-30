@@ -12,7 +12,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CORE_ABI_VERSION,
   configureNativeCore,
@@ -28,6 +28,7 @@ import {
   type Label,
   limitFor,
   type Measurer,
+  main,
   PRESETS,
   parseAccepted,
 } from '../../lab/speed-check.mts'
@@ -259,6 +260,110 @@ describe('the judging of the processor time', () => {
     expect(suggestedBy(summary)).toEqual([
       { preset: 'huge', mode: 'repeated', upTo: 35, release: '1.9.3', reason: '' },
     ])
+  })
+})
+
+describe('a build that is a little slower than the release', () => {
+  const times = (...heads: Took['head'][]) => madeUp({ times: heads.map((head) => ({ head })) })
+  const above = (summary: string) => summary.slice(0, summary.indexOf('| Project |'))
+
+  it('says nothing about 4%', async () => {
+    const { failed, warning, summary } = await judge(times(104))
+    expect([failed, warning]).toEqual([false, undefined])
+    expect(summary).not.toContain('**Slower than')
+    expect(summary).not.toContain('again +')
+  })
+
+  it('warns about 7% that is there both times, above the table, and passes it', async () => {
+    const { failed, warning, summary } = await judge(times(107))
+    expect(failed).toBe(false)
+    expect(warning).toBe(
+      '::warning title=Slower than 1.9.3::huge first +7%25, again +7%25; huge repeated +7%25, again +7%25'
+    )
+    expect(above(summary)).toContain(
+      '**Slower than 1.9.3**, which fails nothing: huge first +7%, again +7%; huge repeated +7%, again +7%.'
+    )
+    expect(summary).toContain('| +7%, again +7% |')
+  })
+
+  it('says nothing about 7% that is 1% the second time', async () => {
+    const { failed, warning, summary } = await judge(times(107, 101))
+    expect([failed, warning]).toEqual([false, undefined])
+    expect(summary).not.toContain('**Slower than')
+    expect(summary).toContain('| +7%, again +1% |')
+  })
+
+  it('fails 12% that is there both times, as before, without a warning for it', async () => {
+    const { failed, warning, summary } = await judge(times(112))
+    expect([failed, warning]).toEqual([true, undefined])
+    expect(summary).toContain('| **slower** than 1.9.3 and the commit before |')
+    expect(summary).toContain('| +12%, again +12% |')
+  })
+
+  it('warns about one that was over the limit once, and under it the second time', async () => {
+    const { failed, warning } = await judge(times(130, 108))
+    expect(failed).toBe(false)
+    expect(warning).toContain('huge first +30%25, again +8%25')
+  })
+
+  it('warns about a slowdown that was accepted', async () => {
+    const { failed, warning } = await judge(times(150), { accepted: [wanted] })
+    expect(failed).toBe(false)
+    expect(warning).toContain('huge first +50%25')
+  })
+
+  it('warns about nothing that is slower than the commit before only', async () => {
+    const took = madeUp({ times: [{ release: 100, base: 93, head: 100 }] })
+    expect((await judge(took)).warning).toBeUndefined()
+  })
+
+  it('names the three worst, and how many more there are', async () => {
+    const took = madeUp({
+      times: [
+        [106, 109],
+        [106, 109],
+        [108, 107],
+        [108, 107],
+      ].map(([first, repeated]) => ({ head: [first, repeated] as [number, number] })),
+    })
+    const { warning } = await judge(took, { presets: ['huge', 'monorepo'] })
+    expect(warning).toMatch(
+      /::huge repeated \+9%25, again \+9%25; monorepo first \+8%25, again \+8%25; monorepo repeated \+7%25, again \+7%25; and 1 more$/
+    )
+  })
+
+  /** The script itself, on measurements that are made up. */
+  async function script(head: number): Promise<{ printed: string; exitCode: unknown }> {
+    mkdirSync(join(home, 'release', 'dist'), { recursive: true })
+    writeFileSync(join(home, 'release', 'package.json'), '{ "version": "1.9.3" }')
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.stubEnv('GITHUB_STEP_SUMMARY', join(home, 'job.md'))
+    const before = process.exitCode
+    try {
+      const cli = join(home, 'release', 'dist', 'cli.js')
+      await main(
+        ['--release', cli, '--head', cli, '--preset', 'huge'],
+        madeUp({ times: [{ head }] })
+      )
+      return { printed: log.mock.calls.flat().join('\n'), exitCode: process.exitCode }
+    } finally {
+      process.exitCode = before
+      vi.unstubAllEnvs()
+      log.mockRestore()
+    }
+  }
+
+  it('prints the warning on a line of its own, and ends with 0', async () => {
+    const { printed, exitCode } = await script(107)
+    expect(exitCode).toBe(0)
+    expect(printed).toMatch(/^::warning title=Slower than 1\.9\.3::huge first \+7%25/m)
+    expect(readFileSync(join(home, 'job.md'), 'utf8')).toContain('**Slower than 1.9.3**')
+  })
+
+  it('prints none for one that is not', async () => {
+    const { printed, exitCode } = await script(100)
+    expect(exitCode).toBe(0)
+    expect(printed).not.toContain('::warning')
   })
 })
 

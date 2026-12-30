@@ -159,6 +159,8 @@ Nothing is released unless that job succeeds:
 - **Slower** by more than 10%, or more of something a run waits for. The table says which project, which run and by how much. Make it faster, or list it in `test/lab/accepted-slowdowns.json` with its reason, through a pull request, and start the Release workflow again.
 - **Not measured**: npm out of reach, a failed build, a job that ran out of time or got no machine. Start the workflow again.
 
+A release that is 5 to 10% slower goes out, with a warning on the run that names the worst rows.
+
 To release all the same, tick **ignore_speed_check** when you start it, or run `gh workflow run release.yml -f version_type=patch -f ignore_speed_check=true`. The speed is still measured and shown, but it stops nothing, and the run gets a warning. It is for what cannot wait, such as a security fix.
 
 The release is made from the commit that was measured. If `main` moves while the run waits, the release stops before it changes anything: start it again.

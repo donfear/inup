@@ -7,6 +7,8 @@
  *   node test/lab/speed-check.mts --release <cli.js> --head <cli.js> [--base <cli.js>]
  *                                 [--native] [--runs 9] [--quiet 1000] [--preset <name>]...
  *
+ * A row that stays more than 5% above the release, and within what passes, gets a warning.
+ *
  * Exit code 0: no slower. 1: slower, or more of a count. 2: it could not be measured, which includes
  * a build that asks about fewer packages than the others do, unless that was accepted.
  */
@@ -34,6 +36,9 @@ export const PRESETS = ['huge', 'monorepo', 'release-age']
 
 /** Percent. Two equal builds stay within a few, the median of a handful of runs apart. */
 export const LIMIT = 10
+
+/** Percent. More than this above the release, and still passing, is warned about. Fails nothing. */
+export const WARN = 5
 
 const ACCEPTED_FILE = 'test/lab/accepted-slowdowns.json'
 /** What an entry may name: a count, or how many packages a build may leave out. */
@@ -279,6 +284,9 @@ interface Result extends Row {
 const isOver = (comparison: Comparison) => comparison.percent > comparison.limit
 const isSlower = (comparison: Comparison) =>
   isOver(comparison) && (comparison.second ?? Number.POSITIVE_INFINITY) > comparison.limit
+/** Above WARN both times, and not failing. */
+const isWarned = ({ release }: Result) =>
+  release.percent > WARN && (release.second as number) > WARN && !isSlower(release)
 
 interface Judged {
   results: Result[]
@@ -317,12 +325,15 @@ async function judgePreset(
       ...(options.builds.base && { base: compared('base') }),
     }
   })
-  const over = results.filter(({ release, base }) => isOver(release) || (base && isOver(base)))
-  if (over.length === 0) return { results, notes }
+  // To fail or to warn takes two measurements. What is over a limit is above WARN too.
+  const doubtful = results.filter(
+    ({ release, base }) => release.percent > WARN || (base && isOver(base))
+  )
+  if (doubtful.length === 0) return { results, notes }
   const second = await measurer.times(preset, options)
   const again = judgeAsked(preset, second.asked, options)
   if (again.refused) return { results: [], notes, refused: again.refused }
-  for (const result of over) {
+  for (const result of doubtful) {
     const of = second.times[result.mode]
     result.release.second = difference(of.head as number[], of.release as number[])
     if (result.base) {
@@ -472,9 +483,10 @@ const measured = (comparison?: Comparison) => [comparison?.percent ?? 0, compari
 
 const percent = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(0)}%`
 
-function cell(comparison: Comparison): string {
+/** With the second measurement where the first was above `above`. */
+function cell(comparison: Comparison, above = comparison.limit): string {
   const again =
-    isOver(comparison) && comparison.second !== undefined
+    comparison.percent > above && comparison.second !== undefined
       ? `, again ${percent(comparison.second)}`
       : ''
   return `${percent(comparison.percent)}${again}`
@@ -493,6 +505,20 @@ function verdict(result: Result, version: string): string {
     (one) => one.percent > LIMIT && one.reason
   )
   return accepted ? `accepted: ${accepted.reason}` : 'ok'
+}
+
+/** The three rows to warn about that are highest both times, in one line. Empty without any. */
+function worstOf(results: Result[]): string {
+  const sure = ({ release }: Result) => Math.min(release.percent, release.second as number)
+  const rows = results.filter(isWarned).sort((a, b) => sure(b) - sure(a))
+  const named = rows
+    .slice(0, 3)
+    .map(
+      ({ preset, mode, release }) =>
+        `${preset} ${mode} ${percent(release.percent)}, again ${percent(release.second as number)}`
+    )
+  if (rows.length > 3) named.push(`and ${rows.length - 3} more`)
+  return named.join('; ')
 }
 
 /** One row that is over, and how many an entry has to allow for it. */
@@ -542,7 +568,7 @@ function summaryOf(
     ms(result.ms.release),
     ...(before ? [ms(result.ms.base)] : []),
     ms(result.ms.head),
-    cell(result.release),
+    cell(result.release, WARN),
     ...(result.base ? [cell(result.base)] : []),
     percent(result.noise),
     verdict(result, release),
@@ -565,13 +591,16 @@ function summaryOf(
   ]
   const over = [...slower.map(timeOver), ...more.map(countOver)]
   const earlierOnly = before && over.every((one) => !one.base)
+  const worst = worstOf(results)
   return [
     '## Speed',
     '',
     `Processor time of \`--json\`, user and system, median of ${runs} runs. A row more than ${LIMIT}% above ` +
       `${before ? 'either of the two' : 'the release'} is measured again, and fails when it still is. ` +
-      `"Noise" is ${release} against itself.`,
+      `One more than ${WARN}% above ${release} is measured again too, and warned about when it ` +
+      `still is. "Noise" is ${release} against itself.`,
     '',
+    ...(worst ? [`**Slower than ${release}**, which fails nothing: ${worst}.`, ''] : []),
     line(columns),
     line(columns.map(() => '---')),
     ...rows.map(line),
@@ -600,7 +629,7 @@ function summaryOf(
 export async function check(
   options: CheckOptions,
   measurer: Measurer = ON_BUILDS
-): Promise<{ failed: boolean; summary: string }> {
+): Promise<{ failed: boolean; summary: string; warning?: string }> {
   const results: Result[] = []
   const counted: CountResult[] = []
   const notes: string[] = []
@@ -617,7 +646,12 @@ export async function check(
     counted.push(...(await compareCounts(preset, options, measurer)))
   }
   if (refused.length > 0) throw new Error(refused.join('\n'))
+  const worst = worstOf(results)
   return {
+    // For GitHub, which shows it on the run. It reads `%25` as a percent sign.
+    ...(worst && {
+      warning: `::warning title=Slower than ${options.release}::${worst.replaceAll('%', '%25')}`,
+    }),
     failed:
       results.some((result) => fails(timeOver(result))) ||
       counted.some((result) => fails(countOver(result))),
@@ -628,7 +662,7 @@ export async function check(
 const acceptedIn = (file: string) =>
   existsSync(file) ? parseAccepted(readFileSync(file, 'utf8')) : []
 
-async function main(args: string[]): Promise<void> {
+export async function main(args: string[], measurer: Measurer = ON_BUILDS): Promise<void> {
   const { values } = parseArgs({
     args,
     options: {
@@ -648,7 +682,7 @@ async function main(args: string[]): Promise<void> {
   // A cli.js lies in dist/, in the folder of its package.
   const rootOf = (cli: string) => dirname(dirname(cli))
   const { version } = JSON.parse(readFileSync(join(rootOf(release), 'package.json'), 'utf8'))
-  const { failed, summary } = await check({
+  const options: CheckOptions = {
     builds: { release, base, head },
     release: version,
     presets: values.preset ?? PRESETS,
@@ -657,8 +691,10 @@ async function main(args: string[]): Promise<void> {
     acceptedBefore: base ? acceptedIn(join(rootOf(base), ACCEPTED_FILE)) : [],
     native: values.native,
     counts: { quietMs: Number(values.quiet) },
-  })
+  }
+  const { failed, summary, warning } = await check(options, measurer)
   console.log(summary)
+  if (warning) console.log(warning)
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary)
   process.exitCode = failed ? 1 : 0
 }
