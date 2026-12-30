@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- A scripted run (`--json`, `--agent`, `--check`, `--apply`) on a computer where inup has not yet learned how fast the network is, as every CI run is, starts with 8 lookups at once instead of 4 when the packages, 30 or more, come from npm's public registry. On a home connection such a run was about 6 to 20 % faster on expressjs/express and vuejs/core; larger projects showed no measurable gain. The picker, and a project whose npm config names another registry, for any scope, begin with 4 as before.
+
 ### Fixed
 
 - One lost connection no longer ends a run with "vulnerabilities could not be checked". When the security check gets no answer because the connection failed, or the registry answers with a server error (500 or higher), inup now asks once more, after half a second or as long as a `503` asks with `Retry-After`. A registry that stays silent for 10 seconds, refuses the request or sends an unreadable answer is not asked again, and the security check still gives up after 10 seconds without an answer.

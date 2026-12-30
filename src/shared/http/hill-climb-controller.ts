@@ -89,6 +89,8 @@ export interface HillClimbTuning {
   ceil: number
   /** Slow-start seed when there is no (valid) persisted profile. */
   coldStart: number
+  /** The seed of a quick start, see `HillClimbOptions.quickStart`. */
+  quickStartLimit: number
   /** Completions per goodput window; also the control-tick cadence. */
   windowCompletions: number
   /** Window-over-window gain that justifies another doubling. */
@@ -131,6 +133,8 @@ export const HILL_CLIMB_TUNING: HillClimbTuning = {
   floor: 3,
   ceil: POOL_CONNECTIONS,
   coldStart: 4,
+  // 16 and 24 lose packages against a limit on requests, and cost 3% of a small run at 1 Mbit/s.
+  quickStartLimit: 8,
   // 12 completions average out npm CDN jitter within one window.
   windowCompletions: 12,
   strongGainFactor: 1.25,
@@ -174,6 +178,11 @@ export interface HillClimbOptions {
   onTick?: (tick: ControlTick) => void
   /** Timestamp the run started; anchors the first goodput window. */
   startedAt?: number
+  /**
+   * Nothing is shown before the last answer is in, and every lookup goes to npm's public registry,
+   * which takes many at once.
+   */
+  quickStart?: boolean
 }
 
 export class HillClimbController {
@@ -247,7 +256,7 @@ export class HillClimbController {
       this.profileBaselineMs = profile.baselineLatencyMs
       this.validationRemaining = t.validateAfterCompletions
     } else {
-      this.limit = clamp(t.coldStart, t.floor, t.ceil)
+      this.limit = clamp(options.quickStart ? t.quickStartLimit : t.coldStart, t.floor, t.ceil)
       this.phase = 'slow-start'
       this.blindDoubleArmed = true
     }

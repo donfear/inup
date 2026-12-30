@@ -91,6 +91,7 @@ describe('HillClimbController', () => {
       expect(T.ceil).toBe(24)
       expect(T.floor).toBe(3)
       expect(T.coldStart).toBe(4)
+      expect(T.quickStartLimit).toBe(8)
     })
   })
 
@@ -320,6 +321,25 @@ describe('HillClimbController', () => {
       closeWindow(h, 1200, { count: T.windowCompletions - 1 })
       h.c.freeze()
       expect(h.c.getSettledProfile(5_000_000)).toBeNull()
+    })
+  })
+
+  describe('a quick start', () => {
+    const publicRun = (profile: { learnedLimit: number; baselineLatencyMs: number } | null) =>
+      new HillClimbController(300, { quickStart: true, profile, startedAt: START_AT })
+
+    it('starts cold at quickStartLimit', () => {
+      expect(publicRun(null).getLimit()).toBe(T.quickStartLimit)
+    })
+
+    it('keeps a remembered limit', () => {
+      expect(publicRun({ learnedLimit: 7, baselineLatencyMs: 120 }).getLimit()).toBe(7)
+    })
+
+    it('still retreats to coldStart when the network became drastically worse', () => {
+      const c = publicRun({ learnedLimit: 16, baselineLatencyMs: 120 })
+
+      expect(feed(c, T.validateAfterCompletions, 900)).toBe(T.coldStart)
     })
   })
 

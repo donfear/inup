@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 import {
   clearRegistryTargetCache,
+  namesOnlyNpmRegistry,
   npmConfigIssues,
   registryRefusals,
   registryTargetFor,
@@ -39,6 +40,58 @@ describe('registry-config', () => {
     it('returns undefined for unscoped or malformed names', () => {
       expect(scopeOfPackage('chalk')).toBeUndefined()
       expect(scopeOfPackage('@no-slash')).toBeUndefined()
+    })
+  })
+
+  describe('namesOnlyNpmRegistry', () => {
+    const inProject = (...lines: string[]) => {
+      const project = mkdtempSync(join(root, 'project-'))
+      writeFileSync(join(project, '.npmrc'), lines.map((line) => `${line}\n`).join(''))
+      useNpmConfigFrom(project)
+      return namesOnlyNpmRegistry()
+    }
+
+    it('is so for a config that names no registry', () => {
+      expect(inProject('//registry.npmjs.org/:_authToken=made-up')).toBe(true)
+    })
+
+    it('is so when npm’s own is the one that is named', () => {
+      expect(
+        inProject(
+          'registry=https://registry.npmjs.org/',
+          '@myco:registry=https://registry.npmjs.org'
+        )
+      ).toBe(true)
+    })
+
+    it.each([
+      ['for every package', 'registry=https://registry.example.com/'],
+      ['for a scope, whether or not it is used', '@myco:registry=https://registry.example.com/'],
+      ['by a variable that is not set', 'registry=${INUP_TEST_UNSET}'],
+    ])('is not so with another registry %s', (_, line) => {
+      expect(inProject(line)).toBe(false)
+    })
+
+    it.each([
+      [
+        'a file that Yarn reads after its own',
+        'yarn@4.1.0',
+        '.npmrc',
+        'registry=https://registry.example.com/\n',
+      ],
+      [
+        'a file that only another version of Yarn reads',
+        undefined,
+        '.yarnrc',
+        'registry "https://registry.example.com/"\n',
+      ],
+    ])('is not so with another registry in %s', (_, packageManager, file, line) => {
+      const project = mkdtempSync(join(root, 'project-'))
+      writeFileSync(join(project, 'package.json'), JSON.stringify({ packageManager }))
+      writeFileSync(join(project, 'yarn.lock'), '')
+      writeFileSync(join(project, file), line)
+      useNpmConfigFrom(project)
+      expect(namesOnlyNpmRegistry()).toBe(false)
     })
   })
 

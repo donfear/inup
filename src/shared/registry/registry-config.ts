@@ -118,6 +118,22 @@ export function registryRefusals(packageNames: string[]): RegistryRefusal[] {
   return Array.from(refused, ([configIssue, packages]) => ({ configIssue, packages }))
 }
 
+/**
+ * Whether every registry that the npm config names, for a scope or for the rest, is npm's own: then
+ * no lookup goes anywhere else. Known before the first package is.
+ */
+export function namesOnlyNpmRegistry(): boolean {
+  return loadConfig()
+    .orders.flatMap(({ groups }) => groups.flat())
+    .every(({ settings }) =>
+      [...settings].every(
+        ([key, { value }]) =>
+          (key !== 'registry' && !key.endsWith(':registry')) ||
+          (URL.canParse(value) && new URL(value).origin === NPM_REGISTRY_URL)
+      )
+    )
+}
+
 /** The registry that serves `packageName`, or null when the npm config leaves that open. */
 export function registryTargetFor(
   packageName: string,

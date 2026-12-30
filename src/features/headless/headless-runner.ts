@@ -56,7 +56,7 @@ export class HeadlessRunner {
 
   constructor(options?: UpgradeOptions) {
     this.options = options
-    this.detector = new PackageDetector(options)
+    this.detector = new PackageDetector(options, { quickStart: true })
   }
 
   async run(options: HeadlessOptions): Promise<void> {

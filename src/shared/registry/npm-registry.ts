@@ -21,7 +21,7 @@ import { stripControlCharacters } from '../terminal/text'
 import type { FetchPackageVersionsOptions, OnPackageReadyCallback } from '../types'
 import { type ParsedVersions, parseVersions } from '../versions'
 import { decodeOffThread } from './decode-pool'
-import { type RegistryTarget, registryTargetFor } from './registry-config'
+import { namesOnlyNpmRegistry, type RegistryTarget, registryTargetFor } from './registry-config'
 import {
   type NativeTransport,
   nativeTransport,
@@ -834,6 +834,11 @@ export type PackageVersionFetchOptions = {
    * their publish times, which only the FULL packument has.
    */
   releaseAge?: ReleaseAgePolicy
+  /**
+   * Nothing is shown before the last answer is in. Where the npm config names no registry but npm's
+   * public one, the run then sends many lookups at once from the start.
+   */
+  quickStart?: boolean
 } & FetchPackageVersionsOptions
 
 /** A registry fetch whose package list can still grow while it runs. */
@@ -853,7 +858,8 @@ export interface PackageVersionFetch {
  *   rather than pre-sliced into fixed batches. The queue is kept in list order
  *   (scoped first, then by name), so results arrive roughly in the order the
  *   picker shows them.
- * - A hill-climb controller moves the limit at run time: it slow-starts and
+ * - A hill-climb controller moves the limit at run time: it slow-starts — with a
+ *   higher limit for a `quickStart` that only asks npm's public registry — and
  *   climbs to the goodput knee — adapting DOWN on slow-but-healthy links — and
  *   backs off on congestion (429/503) or errors. `concurrency` pins the limit
  *   outright and disables the controller.
@@ -921,6 +927,8 @@ export function startPackageVersionFetch(
         ? new HillClimbController(total, {
             profile: networkProfile,
             onTick: options.onControlTick,
+            // Another registry may limit how often it is asked.
+            quickStart: options.quickStart === true && namesOnlyNpmRegistry(),
           })
         : null
     const initialLimit =

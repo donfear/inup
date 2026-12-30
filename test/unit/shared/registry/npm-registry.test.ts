@@ -9,7 +9,8 @@ vi.mock('../../../../src/shared/http/retry', async (importOriginal) => ({
 
 // Pin registry resolution to the public registry so this suite never depends on
 // the machine's real npm configuration. Individual tests override per call.
-const { registryTargetMock } = vi.hoisted(() => ({
+const { registryTargetMock, npmOnlyMock } = vi.hoisted(() => ({
+  npmOnlyMock: vi.fn(() => true),
   registryTargetMock: vi.fn((): { origin: string; pathPrefix: string; authHeader?: string } => ({
     origin: 'https://registry.npmjs.org',
     pathPrefix: '',
@@ -18,6 +19,7 @@ const { registryTargetMock } = vi.hoisted(() => ({
 vi.mock('../../../../src/shared/registry/registry-config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../src/shared/registry/registry-config')>()),
   registryTargetFor: registryTargetMock,
+  namesOnlyNpmRegistry: npmOnlyMock,
 }))
 
 // Every JS-transport request goes through this mock (see requestSpy below).
@@ -789,6 +791,62 @@ describe('npm-registry', () => {
       const result = await fetchPackageVersions(names(60))
 
       expect(result.size).toBe(60)
+    })
+  })
+
+  describe('the start of a first run', () => {
+    const names = (n: number) => Array.from({ length: n }, (_, i) => `pkg-${i + 1}`)
+    /** Requests that are out: nothing is answered before `answerAll`. */
+    let held: { path: string; answer: () => void }[]
+
+    beforeEach(() => {
+      held = []
+      requestMock.mockImplementation(
+        ({ path }) =>
+          new Promise((resolve) => {
+            held.push({ path, answer: () => resolve(makeOkBody({ versions: { '1.0.0': {} } })) })
+          })
+      )
+    })
+
+    const settled = () => new Promise((resolve) => setImmediate(resolve))
+    async function answerAll() {
+      for (let one = held.shift(); one; one = held.shift()) {
+        one.answer()
+        await settled()
+      }
+    }
+
+    it.each([
+      ['names only npm’s registry', true, 8],
+      ['names another registry', false, 4],
+    ])('has so many out when the npm config %s', async (_, npmOnly, out) => {
+      npmOnlyMock.mockReturnValueOnce(npmOnly)
+      const done = fetchPackageVersions(names(40), { quickStart: true })
+      await settled()
+
+      expect(held).toHaveLength(out)
+      await answerAll()
+      expect((await done).size).toBe(40)
+    })
+
+    it('leaves a remembered limit as it is', async () => {
+      const done = fetchPackageVersions(names(40), {
+        quickStart: true,
+        networkProfile: {
+          schemaVersion: 1,
+          learnedLimit: 9,
+          baselineLatencyMs: 100,
+          baselineGoodputRps: 10,
+          sampleCount: 40,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      await settled()
+
+      expect(held).toHaveLength(9)
+      await answerAll()
+      expect((await done).size).toBe(40)
     })
   })
 
