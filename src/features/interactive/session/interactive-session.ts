@@ -34,6 +34,7 @@ import { renderPerformanceModal } from '../renderer/performance-modal'
 import { StateManager } from '../state'
 import { getTerminalBgColorCode, getTerminalResetCode, inupLogo } from '../themes-colors'
 import { dispatchAction } from './action-dispatcher'
+import { createFrameScheduler } from './frame-scheduler'
 import type { SelectionList } from './selection-list'
 
 /** The logo, the keys, and an empty line under each, above every box. */
@@ -83,7 +84,6 @@ export async function runInteractiveSession(
     let isResolved = false
     let ownsAlternateScreen = false
     let inputReady = false
-    let backgroundRender: ReturnType<typeof setTimeout> | undefined
     const columnLayout = new VersionColumnLayout()
     // The package under the cursor, tracked by identity so rows inserted above
     // it while loading move the index, not the focus. Until the user touches
@@ -94,12 +94,6 @@ export async function runInteractiveSession(
     const vulnerabilityDisplayOptions: VulnerabilityDisplayOptions = options
     // The last frame written, line by line, so the next one writes only what changed.
     let lastFrame: { lines: string[]; background: string } | null = null
-    const cancelBackgroundRender = () => {
-      if (backgroundRender !== undefined) {
-        clearTimeout(backgroundRender)
-        backgroundRender = undefined
-      }
-    }
 
     let infoModalMaxScrollOffset = 0
     let debugModalMaxScrollOffset = 0
@@ -232,6 +226,12 @@ export async function runInteractiveSession(
       stateManager.shiftRows(index - stateManager.getUIState().currentRow, filteredStates.length)
     }
 
+    /** The package under the cursor after a key, which the next frame may not have shown yet. */
+    const followCursor = () => {
+      const filteredStates = stateManager.getFilteredStates(states, vulnerabilityDisplayOptions)
+      focusedState = filteredStates[stateManager.getUIState().currentRow]
+    }
+
     /**
      * The remembered `m` or `l` that can still pick a row. Once every package is there, rows only
      * turn up where "vulnerable only" waits for the audit.
@@ -277,7 +277,6 @@ export async function runInteractiveSession(
     }
 
     const renderInterface = () => {
-      cancelBackgroundRender()
       if (nothingLeftToShow()) {
         // Only after a look at the keys: what was typed meanwhile, Ctrl-C above all, would be
         // dropped with the session.
@@ -402,22 +401,12 @@ export async function runInteractiveSession(
       stateManager.setInitialRender(false)
     }
 
-    // Background work (package arrivals, audit results, modal loads) renders at
-    // most once per window and never delays keyboard input: renderInterface
-    // consumes any pending frame. A renderer failure here has no caller to
-    // propagate to, so it ends the session the way the synchronous path would.
-    const requestBackgroundRender = () => {
-      if (isResolved || backgroundRender !== undefined) return
-      backgroundRender = setTimeout(() => {
-        backgroundRender = undefined
-        try {
-          renderInterface()
-        } catch (error) {
-          teardown()
-          reject(error)
-        }
-      }, 16)
-    }
+    // Everything that draws goes through here. A frame drawn later has no caller to propagate a
+    // renderer failure to, so it ends the session the way the synchronous path would.
+    const frames = createFrameScheduler(renderInterface, (error) => {
+      teardown()
+      reject(error)
+    })
 
     // Safety net: restore terminal if the process exits without going through finalizeSelection.
     // Only synchronous writes work in an 'exit' handler, but that's all we need here.
@@ -446,7 +435,7 @@ export async function runInteractiveSession(
 
     const teardown = () => {
       isResolved = true
-      cancelBackgroundRender()
+      frames.stop()
       onSessionReady?.(undefined)
       packageInfoModalController.cancel()
       releaseInteractiveScreen()
@@ -455,6 +444,8 @@ export async function runInteractiveSession(
     }
 
     const finalizeSelection = (selectedStates: PackageSelectionState[]) => {
+      // Keys typed right before the one that ends this are still to be shown.
+      frames.flush()
       teardown()
       // Remember the view filters for next launch (best-effort, never throws). The terminal is given
       // back first: a Ctrl-C typed during the write is then a signal, not a key that nobody reads.
@@ -470,12 +461,15 @@ export async function runInteractiveSession(
       finalizeSelection(states.map((s) => ({ ...s, selectedOption: 'none' })))
     }
 
-    // Every keyboard action renders from here, once, if it changed the view;
-    // async continuations inside the dispatcher go through requestRender.
+    // Every keyboard action asks for a frame here, if it changed the view; async
+    // continuations inside the dispatcher go through requestRender.
     const inputHandler = new InputHandler(
       stateManager,
       (action) => {
         syncCursorToList()
+        // A box scrolls as far as its last frame found room for.
+        const scrolls = action.type.startsWith('scroll_')
+        if (scrolls) frames.catchUp()
         const changed = dispatchAction(action, {
           stateManager,
           states,
@@ -484,13 +478,15 @@ export async function runInteractiveSession(
           packageInfoModalController,
           vulnerabilityAuditController,
           isResolved: () => isResolved,
-          requestRender: requestBackgroundRender,
+          requestRender: frames.inBackground,
           handleCancel,
           getInfoModalMaxScrollOffset: () => infoModalMaxScrollOffset,
           getDebugModalMaxScrollOffset: () => debugModalMaxScrollOffset,
           getHelpModalMaxScrollOffset: () => helpModalMaxScrollOffset,
         })
-        if (changed) renderInterface()
+        if (!changed) return
+        followCursor()
+        frames.afterKeys(scrolls)
       },
       handleConfirm,
       handleCancel
@@ -511,6 +507,13 @@ export async function runInteractiveSession(
 
     const handleResize = () => {
       inputHandler.handleResize(getTerminalHeight())
+      frames.flush()
+    }
+
+    // Ctrl-Z stops the process inside readline, so a frame still due would be drawn when it goes on,
+    // over whatever the terminal shows by then.
+    const drawBeforeSuspend = (_str: string, key?: Key) => {
+      if (key?.ctrl && key.name === 'z') frames.flush()
     }
 
     try {
@@ -519,7 +522,7 @@ export async function runInteractiveSession(
       // The one hook every background producer (package arrivals, audit
       // results) refreshes through; revoked again by teardown.
       onSessionReady?.({
-        refresh: requestBackgroundRender,
+        refresh: frames.inBackground,
         abort: (error) => {
           if (isResolved) return
           teardown()
@@ -529,8 +532,10 @@ export async function runInteractiveSession(
 
       const keypressSession = TerminalInput.startKeypressSession(keypressHandler)
       inputReady = true
+      process.stdin.prependListener('keypress', drawBeforeSuspend)
       const previousCleanup = cleanupInteractiveSession
       cleanupInteractiveSession = () => {
+        process.stdin.off('keypress', drawBeforeSuspend)
         keypressSession.close()
         previousCleanup()
       }
@@ -548,8 +553,8 @@ export async function runInteractiveSession(
       }
       /* v8 ignore stop */
 
-      renderInterface()
-      vulnerabilityAuditController.enqueueStates(states, requestBackgroundRender)
+      frames.now()
+      vulnerabilityAuditController.enqueueStates(states, frames.inBackground)
     } catch (error) {
       teardown()
       if (inputReady) {

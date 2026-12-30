@@ -1,6 +1,7 @@
 import { stat } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VulnerabilityAuditController } from '../../../../src/features/audit'
+import { getPerformanceTracker } from '../../../../src/features/debug'
 import type { PackageInfoModalController } from '../../../../src/features/interactive/controllers'
 import { UIRenderer } from '../../../../src/features/interactive/renderer'
 import {
@@ -109,6 +110,9 @@ function lastFrame(render: ReturnType<typeof vi.spyOn<UIRenderer, 'renderInterfa
     options: call[12],
   }
 }
+
+/** Keys are drawn once those that came with them are handled, before this settles. */
+const drawn = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 let fake: FakeStdin
 let stdout: TerminalCapture
@@ -686,14 +690,17 @@ describe('progressive rendering', () => {
 
     refresh()
     fake.stdin.emit('keypress', '', { name: 'down' })
+    await drawn()
     expect(render).toHaveBeenCalledTimes(2)
     expect(lastFrame(render).row).toBe(1)
     expect(vi.getTimerCount()).toBe(0)
     vi.advanceTimersByTime(16)
     expect(render).toHaveBeenCalledTimes(2)
     fake.stdin.emit('keypress', ' ', { name: 'space' })
+    await drawn()
     refresh()
     fake.stdin.emit('keypress', '', { name: 'return' })
+    await drawn()
     expect((await promise)[1].selectedOption).toBe('range')
     expect(vi.getTimerCount()).toBe(0)
     const frames = render.mock.calls.length
@@ -721,6 +728,7 @@ describe('progressive rendering', () => {
     })
     for (let i = 0; i < 28; i++) fake.stdin.emit('keypress', '', { name: 'down' })
     fake.stdin.emit('keypress', ' ', { name: 'space' })
+    await drawn()
     const { row, scroll } = lastFrame(render)
     expect(scroll).toBeGreaterThan(0)
     for (let i = 35; i < 40; i++) {
@@ -741,6 +749,7 @@ describe('progressive rendering', () => {
     expect(stdout.output()).not.toBe('')
     expect(stripAnsi(stdout.output())).not.toContain('Loading packages...')
     fake.stdin.emit('keypress', '', { name: 'return' })
+    await drawn()
     expect(await promise).toBe(states)
     expect(vi.getTimerCount()).toBe(0)
   })
@@ -761,6 +770,7 @@ describe('progressive rendering', () => {
     const original = widths()
     fake.stdin.emit('keypress', '', { name: 'down' })
     fake.stdin.emit('keypress', '', { name: 'right' })
+    await drawn()
     expect(widths()).toBe(original)
     selection.insert([
       makeSelectionState({
@@ -776,6 +786,7 @@ describe('progressive rendering', () => {
     expect(widened.current).toBeGreaterThan(original.current)
     // Filtering narrows the rows on screen but never moves the columns.
     fake.stdin.emit('keypress', 'd', { name: 'd' })
+    await drawn()
     expect(widths()).toBe(widened)
     Object.defineProperty(process.stdout, 'columns', { configurable: true, value: 120 })
     process.emit('SIGWINCH')
@@ -806,6 +817,7 @@ describe('progressive rendering', () => {
     })
     for (let i = 0; i < 28; i++) fake.stdin.emit('keypress', '', { name: 'down' })
     fake.stdin.emit('keypress', ' ', { name: 'space' })
+    await drawn()
     const { states: before, row, scroll } = lastFrame(render)
     const focused = before[row]
     expect(focused.name).toBe('pkg-28')
@@ -824,10 +836,13 @@ describe('progressive rendering', () => {
 
     // The next keypress acts on the focused package, not on a stale index.
     fake.stdin.emit('keypress', ' ', { name: 'space' })
+    await drawn()
     expect(focused.selectedOption).toBe('none')
     fake.stdin.emit('keypress', ' ', { name: 'space' })
+    await drawn()
     expect(focused.selectedOption).toBe('range')
     fake.stdin.emit('keypress', '', { name: 'return' })
+    await drawn()
     expect((await promise)[newRow]).toBe(focused)
   })
 
@@ -849,6 +864,7 @@ describe('progressive rendering', () => {
     })
     fake.stdin.emit('keypress', '', { name: 'down' })
     fake.stdin.emit('keypress', '', { name: 'down' })
+    await drawn()
     const focused = lastFrame(render).states[2]
     expect(focused.name).toBe('d')
 
@@ -863,6 +879,7 @@ describe('progressive rendering', () => {
     expect(scroll).toBe(0)
     fake.stdin.emit('keypress', ' ', { name: 'space' })
     fake.stdin.emit('keypress', '', { name: 'return' })
+    await drawn()
     expect(focused.selectedOption).toBe('range')
     await promise
   })
@@ -888,6 +905,7 @@ describe('progressive rendering', () => {
     expect(visible[0].name).toBe('a')
     fake.stdin.emit('keypress', ' ', { name: 'space' })
     fake.stdin.emit('keypress', '', { name: 'return' })
+    await drawn()
     expect(visible[0].selectedOption).toBe('range')
     await promise
   })
@@ -906,6 +924,7 @@ describe('progressive rendering', () => {
     })
     fake.stdin.emit('keypress', '', { name: 'down' })
     fake.stdin.emit('keypress', 'i', { name: 'i' })
+    await drawn()
     await Promise.resolve() // hydrate resolves
     await Promise.resolve()
     vi.advanceTimersByTime(16)
@@ -933,6 +952,7 @@ describe('progressive rendering', () => {
 
     stdout.clear()
     fake.stdin.emit('keypress', '', { name: 'down' })
+    await drawn()
     const diff = stdout.output()
     // Two package rows swap highlight and the status line changes; nothing else.
     expect(addressed(diff)).toBeGreaterThan(0)
@@ -943,6 +963,7 @@ describe('progressive rendering', () => {
     stdout.clear()
     fake.stdin.emit('keypress', '', { name: 'up' })
     fake.stdin.emit('keypress', '', { name: 'up' }) // wraps to the bottom: scroll unchanged, rows differ
+    await drawn()
     expect(addressed(stdout.output())).toBeGreaterThan(0)
 
     // A resize repaints everything.
@@ -975,6 +996,7 @@ describe('progressive rendering', () => {
     stdout.clear()
     process.emit('SIGWINCH')
     fake.stdin.emit('keypress', '', { name: 'home' })
+    await drawn()
     expect(stdout.writes.length).toBeLessThanOrEqual(1)
 
     fake.stdin.emit('keypress', '', { name: 'return' })
@@ -1079,6 +1101,20 @@ describe('progressive rendering', () => {
     }
   })
 
+  it('rejects the session and restores the terminal when handling a key throws', async () => {
+    const { promise, vulnerabilityAuditController } = startSession([makeSelectionState()])
+    vulnerabilityAuditController.getProgress.mockImplementation(() => {
+      throw new Error('audit exploded on keypress')
+    })
+    stdout.clear()
+
+    fake.stdin.emit('keypress', 'v', { name: 'v' })
+
+    await expect(promise).rejects.toThrow('audit exploded on keypress')
+    expect(stdout.output()).toContain('\x1b[?1049l')
+    expect(fake.stdin.listenerCount('keypress')).toBe(0)
+  })
+
   it('rejects the session and restores the terminal when a background frame throws', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const renderer = new UIRenderer()
@@ -1101,6 +1137,7 @@ describe('progressive rendering', () => {
     let failNext = false
     try {
       fake.stdin.emit('keypress', '', { name: 'down' })
+      await drawn()
       failNext = true
       stdout.clear()
       refresh()
@@ -1179,26 +1216,32 @@ describe('m and l while packages load', () => {
   it('selects the rows that come later as well, and counts them as they arrive', async () => {
     const { promise, arrive, render } = openWhileLoading([makeSelectionState({ name: 'b' })])
     press('m')
+    await drawn()
     expect(lastFrame(render).options).toMatchObject({ selectedCount: 1, bulkKey: 'm' })
     arrive('a', 'c')
     expect(lastFrame(render).options).toMatchObject({ selectedCount: 3, bulkKey: 'm' })
     enter()
+    await drawn()
     expect(chosen(await promise)).toEqual({ a: 'range', b: 'range', c: 'range' })
   })
 
   it('works before the first row is there', async () => {
     const { promise, arrive } = openWhileLoading([])
     press('l')
+    await drawn()
     arrive('a')
     enter()
+    await drawn()
     expect(chosen(await promise)).toEqual({ a: 'latest' })
   })
 
   it('has rows selected that arrived after the last frame, when Enter comes', async () => {
     const { promise, selection } = openWhileLoading([makeSelectionState({ name: 'a' })])
     press('m')
+    await drawn()
     selection.insert([makeSelectionState({ name: 'b' })])
     enter()
+    await drawn()
     expect(chosen(await promise)).toEqual({ a: 'range', b: 'range' })
   })
 
@@ -1206,15 +1249,19 @@ describe('m and l while packages load', () => {
     const { promise, arrive, render } = openWhileLoading([makeSelectionState({ name: 'a' })])
     press('m')
     press('space')
+    await drawn()
     arrive('b')
     press('u')
+    await drawn()
     expect(lastFrame(render).options).toMatchObject({ selectedCount: 0, bulkKey: null })
     arrive('c')
     press('down')
     press('l')
     press('space')
+    await drawn()
     arrive('d')
     enter()
+    await drawn()
     expect(chosen(await promise)).toEqual({ a: 'latest', b: 'none', c: 'latest', d: 'latest' })
   })
 
@@ -1239,6 +1286,7 @@ describe('m and l while packages load', () => {
     )
     expect(selection.bulkSelection.active).toBeNull()
     enter()
+    await drawn()
     expect(chosen(await again)).toEqual({ a: 'range', b: 'range' })
   })
 
@@ -1249,6 +1297,7 @@ describe('m and l while packages load', () => {
     vulnerabilityAuditController.getProgress.mockReturnValue(audit)
     press('v')
     press('m')
+    await drawn()
     expect(lastFrame(render).options?.selectedCount).toBe(0)
 
     const find = (row: number) => {
@@ -1265,6 +1314,7 @@ describe('m and l while packages load', () => {
     find(1)
     draw()
     enter()
+    await drawn()
     expect(chosen(await promise)).toEqual({ a: 'range', b: 'none' })
   })
 
@@ -1275,6 +1325,7 @@ describe('m and l while packages load', () => {
     vulnerabilityAuditController.getProgress.mockReturnValue(running)
     press('v')
     press('m')
+    await drawn()
     progress.isLoading = false
     draw()
     expect(shown()).toContain(
@@ -1290,6 +1341,7 @@ describe('m and l while packages load', () => {
     expect(shown()).not.toContain('Auditing packages')
     expect(shown()).not.toContain('applies to new rows')
     enter()
+    await drawn()
     expect(chosen(await promise)).toEqual({ a: 'range' })
   })
 
@@ -1300,9 +1352,11 @@ describe('m and l while packages load', () => {
     vulnerabilityAuditController.getProgress.mockReturnValue(audit())
     press('v')
     press('m')
+    await drawn()
     progress.isLoading = false
     draw()
     press('u')
+    await drawn()
     expect(shown()).not.toContain('Auditing packages')
     press('q')
     await promise
@@ -1313,6 +1367,7 @@ describe('m and l while packages load', () => {
       openWhileLoading([makeSelectionState({ name: 'a' })])
     vulnerabilityAuditController.getProgress.mockReturnValue(audit())
     press('m')
+    await drawn()
     progress.isLoading = false
     draw()
     expect(lastFrame(render).options?.bulkKey).toBeNull()
@@ -1327,10 +1382,12 @@ describe('m and l while packages load', () => {
     vulnerabilityAuditController.getProgress.mockReturnValue(audit())
     press('v')
     press('m')
+    await drawn()
     const late = { name: 'opt', type: 'optionalDependencies' as const, vulnerability: found }
     selection.insert([makeSelectionState(late)])
     draw()
     enter()
+    await drawn()
     expect(chosen(await promise)).toEqual({ opt: 'range' })
   })
 })
@@ -1388,6 +1445,8 @@ describe('closing once the scan finds nothing to upgrade', () => {
       }
     )
     const tick = async () => {
+      // What keys made due comes first, as it does between a read and anything else.
+      await drawn()
       refresh()
       vi.advanceTimersByTime(16)
       await Promise.resolve()
@@ -1471,6 +1530,7 @@ describe('closing once the scan finds nothing to upgrade', () => {
     const { promise, tick, finishLoading } = startLoading(states)
     await finishLoading()
     press('c')
+    await drawn()
     expect(lastFrame(render).states.map(({ name }) => name)).toEqual(['m-pkg'])
     // More rows than are listed would read as a filter that is on.
     expect(stripAnsi(stdout.output())).toContain('Showing all 1 packages')
@@ -1507,6 +1567,7 @@ describe('closing once the scan finds nothing to upgrade', () => {
     const { promise, tick, finishLoading } = startLoading(states)
     await finishLoading()
     press('\x1b[B')
+    await drawn()
     const focused = () => {
       const frame = lastFrame(render)
       return frame.states[frame.row].name
@@ -1535,6 +1596,7 @@ describe('closing once the scan finds nothing to upgrade', () => {
     expect(stripAnsi(stdout.output())).toContain('held-a')
 
     press('c')
+    await drawn()
     expect(await promise).toHaveLength(1)
   })
 
@@ -1567,7 +1629,348 @@ describe('closing once the scan finds nothing to upgrade', () => {
     expect(isSettled()).toBe(false)
 
     press(close)
+    await drawn()
     expect(await promise).toEqual([])
     expect(fake.stdin.listenerCount('keypress')).toBe(0)
   })
+})
+
+describe('keys that arrive together', () => {
+  // As a terminal sends them: one write is one read, however many keys are in it.
+  const BYTES: Record<string, string> = {
+    up: '\x1b[A',
+    down: '\x1b[B',
+    right: '\x1b[C',
+    left: '\x1b[D',
+    home: '\x1b[H',
+    end: '\x1b[F',
+    pageup: '\x1b[5~',
+    pagedown: '\x1b[6~',
+    tab: '\t',
+    space: ' ',
+    enter: '\r',
+    backspace: '\x7f',
+    'ctrl-c': '\x03',
+    'ctrl-z': '\x1a',
+  }
+  const bytesOf = (keys: string[]) => keys.map((key) => BYTES[key] ?? key).join('')
+  const send = (...keys: string[]) => fake.stdin.write(bytesOf(keys))
+  /** Everything that was read has been handled, and what it made due is drawn. */
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve))
+  const wait = () => new Promise<void>((resolve) => setTimeout(resolve, 30))
+
+  const BEGIN_FRAME = '\x1b[?2026h'
+  const LEAVE_SCREEN = '\x1b[?1049l'
+  const framesOf = (writes: string[]) => writes.filter((text) => text.startsWith(BEGIN_FRAME))
+  const frames = () => framesOf(stdout.writes).length
+
+  const numbered = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      makeSelectionState({ name: `pkg-${String(i).padStart(3, '0')}` })
+    )
+
+  const sized = (columns: number, rows: number) => {
+    stdout.restore()
+    stdout = captureStdout({ columns, rows, isTTY: true })
+  }
+
+  /** A session that the test ends itself, whatever box is open. */
+  function open(states: PackageSelectionState[], extras: Parameters<typeof startSession>[1] = {}) {
+    let handle!: InteractiveSessionHandle
+    const session = startSession(states, {
+      ...extras,
+      onSessionReady: (ready) => {
+        if (ready) handle = ready
+      },
+    })
+    let ended = false
+    session.promise.then(
+      () => {
+        ended = true
+      },
+      () => {
+        ended = true
+      }
+    )
+    const close = async () => {
+      if (ended) return
+      handle.abort(new Error('done'))
+      await session.promise.catch(() => {})
+    }
+    return { ...session, handle, close, hasEnded: () => ended }
+  }
+
+  it('draws one frame for them, with the cursor where all of them put it', async () => {
+    const renderer = new UIRenderer()
+    const render = vi.spyOn(renderer, 'renderInterface')
+    const { close } = open(numbered(88), { renderer })
+    stdout.clear()
+    render.mockClear()
+
+    send(...Array(60).fill('down'))
+    await turn()
+
+    expect(frames()).toBe(1)
+    expect(render).toHaveBeenCalledTimes(1)
+    expect(lastFrame(render).row).toBe(60)
+    await close()
+  })
+
+  it('draws a single key before anything else gets a turn', async () => {
+    const { close } = open(numbered(3))
+    stdout.clear()
+    let drawnBefore: number | undefined
+    // Queued before the key: whatever else waits for the event loop.
+    setImmediate(() => {
+      drawnBefore = frames()
+    })
+
+    fake.stdin.emit('keypress', '', { name: 'down' })
+    await turn()
+
+    expect(drawnBefore).toBe(1)
+    await close()
+  })
+
+  it.each([
+    ['selects what arrows and space name', [['down', 'space', 'down', 'space']]],
+    ['pages, jumps and selects', [['end', 'pageup', 'space', 'home', 'pagedown', 'right']]],
+    ['selects in bulk, then by hand', [['m', 'down', 'space', 'l', 'down', 'left']]],
+    ['filters by kind', [['d', 'p', 'o', 'down', 'd', 'space']]],
+    ['searches as fast as it is typed', [['/', 'p', 'k', 'g', '-', '0', '1', 'down', 'space']]],
+    ['searches, applies and moves on', [['/', '0', '3', 'enter', 'down', 'space']]],
+    ['opens the help and scrolls it', [['?', 'down', 'down', 'down']]],
+    ['scrolls the help to its end and back', [['?', ...Array(40).fill('down'), 'up', 'up']]],
+    ['closes the help and moves on', [['?', 'down', '?', 'down', 'space']]],
+    ['opens the performance box and scrolls it', [['!', 'down', 'down', 'up', 'down']]],
+    ['previews and takes a theme', [['t', 'down', 'down', 'enter', 'down']]],
+    ['opens the details and closes them again', [['down', 'i', 'down', 'i', 'down', 'space']]],
+    [
+      'switches tabs in the details and scrolls',
+      [
+        ['down', 'i'],
+        ['tab', 'down', 'down', 'down'],
+      ],
+    ],
+    ['scrolls the details, then changes the tab', [['i'], ['down', 'down', 'tab', 'down', 'tab']]],
+  ])('%s as when they are pressed one by one', async (_name, reads) => {
+    const [columns, rows] = [90, 14]
+    sized(columns, rows)
+    const snapshot = getPerformanceTracker().snapshot()
+    vi.spyOn(getPerformanceTracker(), 'snapshot').mockReturnValue(snapshot)
+
+    const play = async (together: boolean) => {
+      stdout.clear()
+      const states = numbered(40)
+      states[1].description = 'a long description that wraps and wraps again. '.repeat(30)
+      const { close } = open(states)
+      for (const keys of reads) {
+        for (const key of together ? [keys] : keys.map((one) => [one])) {
+          send(...[key].flat())
+          await turn()
+        }
+        await wait()
+      }
+      const screen = await screenOf(stdout.output(), columns, rows)
+      await close()
+      return { screen, selected: states.map((state) => state.selectedOption) }
+    }
+
+    const oneByOne = await play(false)
+    const together = await play(true)
+    expect(together.selected).toEqual(oneByOne.selected)
+    expect(together.screen.text).toEqual(oneByOne.screen.text)
+    expect(together.screen.backgrounds).toEqual(oneByOne.screen.backgrounds)
+  })
+
+  // The same for keys in any order: seeded, so a failure shows up again.
+  it('ends on the same screen and selection for keys in any order and number at a time', async () => {
+    const [columns, rows] = [90, 14]
+    sized(columns, rows)
+    const snapshot = getPerformanceTracker().snapshot()
+    vi.spyOn(getPerformanceTracker(), 'snapshot').mockReturnValue(snapshot)
+    const keys = [
+      ...['down', 'down', 'down', 'down', 'up', 'up', 'space', 'space', 'right', 'left', 'enter'],
+      ...['pagedown', 'pageup', 'end', 'home', 'm', 'l', 'u', 'd', 'p', 'o', 'tab', 'backspace'],
+      ...['?', '?', '!', '!', 't', 't', 'i', 'i', '/', 'p', 'k', '0', '1'],
+    ]
+    for (let seed = 1; seed <= 60; seed++) {
+      let random = seed
+      const below = (limit: number) => {
+        random = (random * 48271) % 2147483647
+        return random % limit
+      }
+      const reads = Array.from({ length: 6 }, () =>
+        Array.from({ length: 1 + below(8) }, () => keys[below(keys.length)])
+      )
+      const play = async (together: boolean) => {
+        stdout.clear()
+        const states = numbered(20)
+        const session = open(states)
+        // The details stay as they are while loading: what an answer changes depends on when.
+        session.packageInfoModalController.hydrate.mockReturnValue(new Promise(() => {}))
+        for (const read of reads) {
+          for (const some of together ? [read] : read.map((one) => [one])) {
+            // What is typed after Enter waits for whoever reads next.
+            if (session.hasEnded()) break
+            send(...some)
+            await turn()
+          }
+        }
+        const screen = await screenOf(stdout.output(), columns, rows)
+        await session.close()
+        return { screen: screen.text, selected: states.map((state) => state.selectedOption) }
+      }
+      expect(await play(true), `seed ${seed}: ${JSON.stringify(reads)}`).toEqual(await play(false))
+    }
+  }, 60_000)
+
+  it('scrolls a box by what arrived for it, also before its frame is due', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    sized(90, 14)
+    const renderer = new UIRenderer()
+    const box = vi.spyOn(renderer, 'renderPackageInfoModal')
+    const notes = Array.from({ length: 60 }, (_, i) => `- change number ${i}`).join('\n')
+    const state = makeSelectionState({
+      releaseNotesVersions: ['9.9.9'],
+      releaseNotesLoaded: new Map([['9.9.9', notes]]),
+      releaseNotesViewIndex: 0,
+    })
+    const session = open([state], { renderer })
+    let answer!: (update: null) => void
+    session.packageInfoModalController.hydrate.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
+    fake.stdin.emit('keypress', 'i', { name: 'i' })
+    await drawn()
+
+    // The answer for the details is in, its frame not yet drawn.
+    answer(null)
+    await drawn()
+    expect(vi.getTimerCount()).toBe(1)
+    fake.stdin.emit('keypress', '', { name: 'down' })
+    await drawn()
+
+    expect(box.mock.lastCall![3]).toBe(1)
+    expect(vi.getTimerCount()).toBe(0)
+    await session.close()
+  })
+
+  it('keeps the cursor where the keys put it when rows arrive before the frame', async () => {
+    const renderer = new UIRenderer()
+    const render = vi.spyOn(renderer, 'renderInterface')
+    let refresh!: () => void
+    const { selection, close } = open(numbered(5), {
+      renderer,
+      attachRefresh: (fn) => {
+        refresh = fn
+      },
+    })
+
+    fake.stdin.emit('keypress', '', { name: 'down' })
+    fake.stdin.emit('keypress', '', { name: 'down' })
+    selection.insert([makeSelectionState({ name: 'aaa' })])
+    refresh()
+    await turn()
+
+    const { states, row } = lastFrame(render)
+    expect(states[row].name).toBe('pkg-002')
+    await close()
+  })
+
+  it('draws one frame for keys and what the background found meanwhile', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let refresh!: () => void
+    const { close } = open(numbered(5), {
+      attachRefresh: (fn) => {
+        refresh = fn
+      },
+    })
+    stdout.clear()
+
+    fake.stdin.emit('keypress', '', { name: 'down' })
+    refresh()
+    expect(vi.getTimerCount()).toBe(0)
+    await turn()
+    vi.advanceTimersByTime(16)
+
+    expect(frames()).toBe(1)
+    await close()
+  })
+
+  it.each([
+    ['q', ['down', 'down', 'q']],
+    ['Enter', ['down', 'space', 'enter']],
+    ['Ctrl-C', ['down', 'down', 'ctrl-c']],
+  ])('draws the keys before %s, then leaves the screen and draws nothing more', async (_, keys) => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+    const renderer = new UIRenderer()
+    const render = vi.spyOn(renderer, 'renderInterface')
+    const { promise } = startSession(numbered(5), { renderer })
+    stdout.clear()
+    render.mockClear()
+
+    send(...keys)
+    await turn()
+    await promise
+
+    expect(frames()).toBe(1)
+    const left = stdout.writes.findIndex((text) => text.includes(LEAVE_SCREEN))
+    expect(framesOf(stdout.writes.slice(left))).toEqual([])
+    expect(lastFrame(render).row).toBeGreaterThan(0)
+    expect(exit.mock.calls).toEqual(keys.includes('ctrl-c') ? [[130]] : [])
+  })
+
+  it('draws nothing after the session was aborted with a frame due', async () => {
+    const { handle, promise } = open(numbered(3))
+    stdout.clear()
+
+    fake.stdin.emit('keypress', '', { name: 'down' })
+    handle.abort(new Error('scan failed'))
+    await expect(promise).rejects.toThrow('scan failed')
+    await turn()
+
+    expect(frames()).toBe(0)
+  })
+
+  it('draws a resize at once, with the keys before it', async () => {
+    const renderer = new UIRenderer()
+    const render = vi.spyOn(renderer, 'renderInterface')
+    const { close } = open(numbered(40), { renderer })
+    stdout.clear()
+
+    fake.stdin.emit('keypress', '', { name: 'down' })
+    Object.defineProperty(process.stdout, 'rows', { configurable: true, value: 20 })
+    process.emit('SIGWINCH')
+    expect(frames()).toBe(1)
+    expect(lastFrame(render).row).toBe(1)
+    await turn()
+    expect(frames()).toBe(1)
+    await close()
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'draws the keys before Ctrl-Z suspends, not after',
+    async () => {
+      let drawn: number | undefined
+      const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+        drawn = frames()
+        return true
+      })
+      const { close } = open(numbered(3))
+      stdout.clear()
+
+      send('down', 'ctrl-z')
+      await turn()
+
+      expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTSTP')
+      expect(drawn).toBe(1)
+      expect(frames()).toBe(1)
+      // What readline waits for to take the terminal again.
+      process.emit('SIGCONT')
+      await close()
+    }
+  )
 })

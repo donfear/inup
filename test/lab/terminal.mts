@@ -73,6 +73,16 @@ const KEYS: Record<string, string> = {
 }
 export const KEY_NAMES = Object.keys(KEYS)
 
+/** What a terminal sends for a key. */
+function bytesOf(key: string): string {
+  const bytes = KEYS[key] ?? (key.length === 1 ? key : null)
+  if (bytes === null) throw new Error(`unknown key "${key}"; use a character or ${KEY_NAMES}`)
+  return bytes
+}
+
+/** The mark before everything a terminal is to show at once. */
+const BEGIN_UPDATE = '\x1b[?2026h'
+
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 /** Waits for something, but not forever: `still running after 30 s` is an error. */
@@ -367,10 +377,21 @@ export class LabTerminal {
 
   /** Presses one key: a name from KEY_NAMES or a character. Resolves without waiting for a reaction. */
   send(key: string): void {
-    const bytes = KEYS[key] ?? (key.length === 1 ? key : null)
-    if (bytes === null) throw new Error(`unknown key "${key}"; use a character or ${KEY_NAMES}`)
-    this.host.stdin?.write(bytes)
+    this.host.stdin?.write(bytesOf(key))
     this.keys.push(key)
+  }
+
+  /**
+   * Sends keys in one write, as a connection that stutters or a turned wheel delivers them, and waits
+   * until they are all handled. Resolves to what was sent to the screen meanwhile.
+   */
+  async pressTogether(keys: string[]): Promise<{ updates: number; bytes: number }> {
+    const before = this.raw.length
+    this.host.stdin?.write(keys.map(bytesOf).join(''))
+    this.keys.push(...keys)
+    await this.idle()
+    const sent = this.raw.slice(before)
+    return { updates: sent.split(BEGIN_UPDATE).length - 1, bytes: Buffer.byteLength(sent) }
   }
 
   /**

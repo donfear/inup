@@ -77,6 +77,20 @@ export class Watch {
     }
   }
 
+  /**
+   * Presses keys in one write. The screen and the model have to agree after them, and together they
+   * may cost no more than three updates of the screen and 60 kB.
+   */
+  async together(...keys: string[]): Promise<void> {
+    const { updates, bytes } = await this.app.terminal.pressTogether(keys)
+    for (const key of keys) this.model?.press(key)
+    const what = `${keys.length} keys at once`
+    this.expect(updates <= 3, 'too-much-work', `${what} took ${updates} updates, the limit is 3`)
+    const kilobytes = Math.round(bytes / 1000)
+    this.expect(bytes <= 60_000, 'too-much-work', `${what} sent ${kilobytes} kB, the limit is 60`)
+    await this.look(`after ${what}`)
+  }
+
   /** Moves down to a package, or fails when the list doesn't have it. */
   async goTo(name: string): Promise<void> {
     for (let moves = this.app.picker().total ?? 0; moves >= 0; moves--) {
@@ -378,6 +392,22 @@ export const SCENARIOS: Scenario[] = [
           '/ z z z backspace backspace esc u',
         ]
         await watch.press(...keys.join(' ').split(' '))
+        return watch.quit()
+      }),
+  },
+  {
+    name: 'held-key',
+    about: 'keys that arrive together are drawn once, and every one of them counts',
+    run: (cli) =>
+      play({ preset: 'monorepo', columns: 120, rows: 40, cli }, async (app, watch) => {
+        await app.loaded()
+        await watch.readList()
+        await watch.press('home')
+        await watch.together(...Array<string>(60).fill('down'))
+        await watch.together('space', 'down', 'space', 'down', 'right', 'up', 'left')
+        await watch.together(...Array<string>(300).fill('down'))
+        await watch.together('/', ...'core', 'down', 'space', 'enter', 'down')
+        await watch.together('?', 'down', 'down', '?', 'pageup', 'space')
         return watch.quit()
       }),
   },
