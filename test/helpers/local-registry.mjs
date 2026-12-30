@@ -28,6 +28,8 @@ export async function startRegistry(
     auditStatus: 200,
     /** How many more requests to the audit are answered with 200, whatever `auditStatus` is. */
     auditsAnswered: 0,
+    /** Awaited before an answer, with the path or the audit's question: a test holds one with it. */
+    hold: async (_asked) => {},
     close: async () => {},
   }
 
@@ -42,7 +44,7 @@ export async function startRegistry(
     return { id, title: name, url: `u/${name}`, ...advisory }
   }
 
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const path = decodeURIComponent(new URL(String(request.url), 'http://localhost').pathname)
     const answer = (body, status = 200) => {
       response.writeHead(status, { 'content-type': 'application/json' })
@@ -52,12 +54,13 @@ export async function startRegistry(
     if (request.method === 'POST') {
       const chunks = []
       request.on('data', (chunk) => chunks.push(chunk))
-      request.on('end', () => {
+      request.on('end', async () => {
         const raw = Buffer.concat(chunks)
         const zipped = request.headers['content-encoding'] === 'gzip'
         const asked = Object.entries(
           JSON.parse((zipped ? gunzipSync(raw) : raw).toString() || '{}')
         )
+        await registry.hold(Object.fromEntries(asked))
         answer(
           Object.fromEntries(
             asked.flatMap(([name, versions]) => {
@@ -75,6 +78,7 @@ export async function startRegistry(
     if (tarName) return response.end(tarball(tarName, tarVersion))
 
     const name = path.slice(1)
+    await registry.hold(name)
     const ages = packages[name]
     if (!ages) return answer({ error: 'not found' }, 404)
     const versions = semver.rsort(Object.keys(ages))
