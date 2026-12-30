@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { brotliDecompress, gunzip, inflate } from 'node:zlib'
@@ -139,6 +140,7 @@ async function getPackageDataForReleaseAge(
     target,
     packageName,
     data,
+    cutoff,
     rangeFailures,
     onAttempt,
     onChunk,
@@ -155,6 +157,7 @@ async function withPublishTimes(
   target: RegistryTarget,
   packageName: string,
   data: PackageVersionData,
+  cutoff: number,
   rangeFailures: RangeFailures,
   onAttempt?: AttemptObserver,
   onChunk?: OnChunk,
@@ -163,9 +166,18 @@ async function withPublishTimes(
   const path = encodeRegistryPath(packageName, target.pathPrefix)
   const cacheKey = cacheKeyOf(target.origin, path, true)
   const versions = [...data.allVersions, ...(data.prereleaseVersions ?? [])]
+  // The full entry has thousands of times to read, and only one inside the window holds a version
+  // back. Those few are kept apart.
+  const recentKey = `${target.origin}${path}#recent`
+  const recent = recentTimes(readEtag(recentKey), data.modified, versions, cutoff)
+  if (recent) return { ...data, publishTimes: recent }
   // The time a version came out never changes, so one of an earlier run is as good as a new one.
   const kept = timesOf(readEtag(cacheKey)?.data.publishTimes, versions)
-  if (kept) return { ...data, publishTimes: kept }
+  if (kept) {
+    // Kept apart by the first run that reads them back, so that a first run pays nothing for it.
+    keepRecentTimes(recentKey, data.modified, kept, versions, cutoff)
+    return { ...data, publishTimes: kept }
+  }
 
   const registry = `${target.origin}${target.pathPrefix}`
   const failures = rangeFailures.get(registry) ?? 0
@@ -208,6 +220,58 @@ async function withPublishTimes(
     writeEtag(cacheKey, answer.etag, { ...unchanging, publishTimes })
   }
   return { ...data, publishTimes }
+}
+
+/**
+ * The times of the versions that came out after `since`, of one state of a package: every version
+ * without one here is older than that. `versions` names the list they were picked from.
+ */
+interface RecentTimes {
+  since: number
+  versions: string
+  publishTimes: Record<string, string>
+}
+
+const nameOfList = (versions: string[]) =>
+  createHash('sha1').update(JSON.stringify(versions)).digest('hex')
+
+/** `times` has one for every version of the list. */
+function keepRecentTimes(
+  key: string,
+  state: string | undefined,
+  times: Record<string, string>,
+  versions: string[],
+  since: number
+): void {
+  if (!state) return
+  const inside: Record<string, string> = {}
+  for (const version of versions) {
+    const at = Date.parse(times[version])
+    // Of one that cannot be read, nothing says that it is older.
+    if (Number.isNaN(at)) return
+    if (at > since) inside[version] = times[version]
+  }
+  const kept: RecentTimes = { since, versions: nameOfList(versions), publishTimes: inside }
+  writeEtag(key, state, kept)
+}
+
+/** The kept times, or null where the entry says nothing sure about this state and this window. */
+function recentTimes(
+  entry: { etag: string; data: object } | null,
+  state: string | undefined,
+  versions: string[],
+  cutoff: number
+): Record<string, string> | null {
+  if (!state || entry?.etag !== state) return null
+  const { since, versions: list, publishTimes } = entry.data as Partial<RecentTimes>
+  // A window that reaches further back than the entry's needs times that it left out.
+  if (typeof since !== 'number' || since > cutoff || list !== nameOfList(versions)) return null
+  if (typeof publishTimes !== 'object' || !publishTimes || Array.isArray(publishTimes)) return null
+  const listed = new Set(versions)
+  const sound = Object.entries(publishTimes).every(
+    ([version, at]) => typeof at === 'string' && Date.parse(at) > since && listed.has(version)
+  )
+  return sound ? publishTimes : null
 }
 
 /** The publish time of each of these versions, or null when one of them has none. */
