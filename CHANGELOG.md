@@ -9,7 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- A project that you check often no longer downloads everything again every two weeks. inup deleted a cache entry 14 days after it was downloaded, also when the registry had confirmed it the same day. Most entries of a project are from its first run, so they all went at once, and that run was about as slow as the first one. Now what a project uses stays in the cache as long as you check it at least once a week, and what no run has used for 14 days still goes.
+- A project that you check often no longer has a slow run every two weeks. inup threw out a cached package 14 days after downloading it, even when the registry had just confirmed it, so many were downloaded again at once. Now a package stays cached as long as you check it at least once a week. What no run has used for 14 days still goes.
 
 ## [1.9.3] - 2026-12-30
 

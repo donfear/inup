@@ -1,4 +1,4 @@
-import { hash } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -152,8 +152,8 @@ function sweepOldGenerations(root: string): void {
 
 /** Stable, filesystem-safe filename for a cache key (the registry path). */
 function nameFor(key: string): string {
-  // One call and no Hash object: a run with 304s names every entry twice.
-  return `${hash('sha1', key)}.json`
+  // Not `crypto.hash`, which Bun has only from 1.2.
+  return `${createHash('sha1').update(key).digest('hex')}.json`
 }
 
 function fileFor(key: string): string {
@@ -203,7 +203,7 @@ export function writeEtag(key: string, etag: string, data: object): void {
  * were read. That keeps it from being swept, with at most one write a week. Best-effort.
  */
 export function renewEtag(key: string): void {
-  if (!enabled) return
+  if (!enabled || dueForRenewal.size === 0) return
   const name = nameFor(key)
   // Only the sweep, which has made the folder by then, puts a name in.
   if (!dueForRenewal.delete(name)) return

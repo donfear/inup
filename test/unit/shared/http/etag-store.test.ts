@@ -12,7 +12,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   dropEtag,
   etagCacheDir,
@@ -25,6 +25,15 @@ import {
   writeEtag,
   writeKept,
 } from '../../../../src/shared/http/etag-store'
+
+// Bun before 1.2 has no `hash` in node:crypto, and the store swallows what it can't do: without
+// its names there is no cache, and no lookup either. So every test here runs without it.
+const crypto = vi.hoisted(() => ({ createHash: vi.fn() }))
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>()
+  crypto.createHash.mockImplementation(actual.createHash)
+  return { ...actual, createHash: crypto.createHash, hash: undefined }
+})
 
 const data = { latestVersion: '2.0.0', allVersions: ['2.0.0', '1.0.0'] }
 
@@ -215,6 +224,16 @@ describe('an etag-store entry that is in use', () => {
     renewEtag('/pkg')
 
     expect(ageOf(file)).toBeGreaterThan(7 * DAY)
+  })
+
+  it('is not named again when nothing is due for renewal', () => {
+    stored('/pkg')
+    nextRun('/pkg')
+    crypto.createHash.mockClear()
+
+    renewEtag('/pkg')
+
+    expect(crypto.createHash).not.toHaveBeenCalled()
   })
 
   it('that nobody renews is swept 14 days after it was written', () => {
