@@ -18,17 +18,17 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      # Install pnpm BEFORE setup-node: setup-node's `cache: pnpm` resolver shells out to
-      # `pnpm store path`, so pnpm must already be on PATH when that step runs. The version is
-      # picked up from the `packageManager` field in package.json.
+      # The version is picked up from the `packageManager` field in package.json.
       - name: Install pnpm
         uses: pnpm/action-setup@v4
 
+      # No `cache:` here: this job holds a token that can push, and what
+      # comes out of the Actions cache is neither signed nor checked. See
+      # test/unit/lab/release-cache.test.ts.
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: 'pnpm'
 
       - name: Install and build
         run: |

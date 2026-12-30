@@ -5,6 +5,11 @@ name: Native build
 # before publishing. Each platform uploads its addon as `bindings-<abi>`.
 on:
   workflow_call:
+    inputs:
+      cache:
+        description: Restore and save the Actions cache. Off for a build that gets published.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -19,6 +24,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        if: inputs.cache
         with:
           workspaces: native
       - name: fmt, clippy, test
@@ -59,18 +65,21 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: pnpm
+          cache: ${{ inputs.cache && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        if: inputs.cache
         with:
           workspaces: native
           key: ${{ matrix.target }}
       - name: Install zig (musl cross-compile)
         if: matrix.cross == '-x'
         uses: mlugg/setup-zig@v2
+        with:
+          use-cache: ${{ inputs.cache }}
 
       - name: Build
         run: pnpm native:build --target ${{ matrix.target }} ${{ matrix.cross }}

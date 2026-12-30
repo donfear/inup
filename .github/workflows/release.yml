@@ -71,11 +71,13 @@ jobs:
       - name: Enable Corepack
         run: corepack enable
 
+      # No `cache:` here: this job holds a token that can push, and what
+      # comes out of the Actions cache is neither signed nor checked. See
+      # test/unit/lab/release-cache.test.ts.
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
