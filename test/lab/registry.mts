@@ -68,6 +68,16 @@ export interface LoggedRequest {
 export interface LabRegistry {
   origin: string
   requests: LoggedRequest[]
+  /**
+   * For each advisory request, in the order they came: 1 when no advisory answer had left before it,
+   * else one more than the latest of those that had. A second round waited for the first answer.
+   */
+  advisoryRounds: number[]
+  /**
+   * From now on an advisory request is answered only when no lookup is open and nothing has been
+   * asked for this long, so that what did not wait for the answer has left before it.
+   */
+  holdAdvisories(quietMs: number): void
   /** Requests received and not answered yet, without the ones that never will be. */
   pending: () => number
   close: () => Promise<void>
@@ -163,6 +173,20 @@ export async function startRegistry(
   let hanging = 0
   const attempts = new Map<string, number>()
   const started = performance.now()
+  const advisoryRounds: number[] = []
+  let answeredRound = 0
+  let held = 0
+  let quietMs = 0
+  let lastAsked = started
+
+  function whenQuiet(answer: () => void, response: ServerResponse): void {
+    if (response.destroyed) return
+    const busy = pending - hanging - held > 0
+    const rest = quietMs - (performance.now() - lastAsked)
+    if (quietMs > 0 && (busy || rest > 0)) {
+      setTimeout(whenQuiet, Math.max(rest, 10), answer, response)
+    } else answer()
+  }
 
   function delayFor(name: string): number {
     const spread = fraction(name)
@@ -270,16 +294,19 @@ export async function startRegistry(
 
   function registry(request: IncomingMessage, response: ServerResponse, path: string) {
     if (path === '-/npm/v1/security/advisories/bulk') {
+      const round = answeredRound + 1
+      advisoryRounds.push(round)
+      held++
+      response.on('close', () => held--)
+      const answer = () => {
+        answeredRound = Math.max(answeredRound, round)
+        send(request, response, 200, advisoriesFor(JSON.parse(body)))
+      }
       let body = ''
       request.on('data', (chunk) => {
         body += chunk
       })
-      request.on('end', () =>
-        setTimeout(
-          () => send(request, response, 200, advisoriesFor(JSON.parse(body))),
-          delayFor('audit')
-        )
-      )
+      request.on('end', () => setTimeout(whenQuiet, delayFor('audit'), answer, response))
       return
     }
     lookup(request, response, decodeURIComponent(path))
@@ -321,6 +348,7 @@ export async function startRegistry(
       return
     }
     pending++
+    lastAsked = performance.now()
     response.on('close', () => pending--)
     const path = (request.url ?? '/').slice(1)
     if (path.startsWith('__host/')) {
@@ -335,6 +363,10 @@ export async function startRegistry(
   return {
     origin,
     requests,
+    advisoryRounds,
+    holdAdvisories: (ms) => {
+      quietMs = ms
+    },
     pending: () => pending - hanging,
     close: () =>
       new Promise((resolve) => {

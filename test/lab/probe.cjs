@@ -15,24 +15,84 @@
 'use strict'
 const { INUP_LAB_CLI, INUP_LAB_ORIGIN, INUP_LAB_OUTSIDE, INUP_LAB_PROBE } = process.env
 
+/**
+ * The native core as inup is to see it. It connects by itself, past everything here, so what it is
+ * asked to fetch from a public host is pointed at the lab on the way in. `taken` hears `true` when
+ * inup takes the core: only then does it look for `fetchPackument`, having checked `abiVersion` and
+ * `decodePackument`. It hears `false` when the core leaves a fetch to inup after all.
+ */
+function throughTheLab(core, origin, taken, asked = () => {}) {
+  let left = false
+  const fetchThroughTheLab = async (request) => {
+    asked()
+    const url = request.url.replace(/^https:\/\//, `${origin}/__host/`)
+    const outcome = await core.fetchPackument({ ...request, url })
+    if (outcome.kind === 'fallback') {
+      left = true
+      taken(false)
+    }
+    return outcome
+  }
+  return Object.create(core, {
+    fetchPackument: {
+      get: () => {
+        taken(!left)
+        return core.fetchPackument && fetchThroughTheLab
+      },
+    },
+  })
+}
+module.exports = { throughTheLab }
+
 // Only inup itself: NODE_OPTIONS is inherited, and package managers and workers are Node too.
 if (process.argv[1] === INUP_LAB_CLI && require('node:worker_threads').isMainThread) {
+  // The order in which a picker starts: its first lookup, its first screen with something to read,
+  // and its check for a newer inup. In the order inup asks for them: milliseconds would depend on the
+  // computer.
+  const startOrder = []
+  const began = (step) => {
+    if (!startOrder.includes(step)) startOrder.push(step)
+  }
+  const asks = (path) => {
+    if (path.endsWith('/inup/latest')) began('check')
+    else if (!/advisories\/bulk|(^|\/)api\.(github\.com|npmjs\.org)\//.test(path)) began('lookup')
+  }
+
   const realFetch = globalThis.fetch
   globalThis.fetch = (input, init) => {
     const url = new URL(typeof input === 'string' ? input : (input.url ?? input))
+    asks(url.host === '127.0.0.1' ? url.pathname : `/${url.host}${url.pathname}`)
     if (url.hostname === '127.0.0.1') return realFetch(input, init)
     return realFetch(`${INUP_LAB_ORIGIN}/__host/${url.host}${url.pathname}${url.search}`, init)
   }
   // Registry lookups. The lab's registry is plain http, so https is always somebody else's.
   const http = require('node:http')
+  const { request } = http
+  http.request = (...args) => {
+    asks(String(args[0]?.path ?? args[0]))
+    return request.apply(http, args)
+  }
   require('node:https').request = ({ headers, method, signal, ...to }, onResponse) => {
     const { hostname, port } = new URL(INUP_LAB_ORIGIN)
     const path = `/__host/${to.hostname}${to.path}`
     return http.request({ hostname, port, path, headers, method, signal }, onResponse)
   }
 
-  process.dlopen = () => {
-    throw new Error('the lab runs without the native core')
+  // With INUP_LAB_NATIVE it may load it, and a run says whether inup took the core. Loading is not
+  // enough: inup turns an incompatible one down and runs TypeScript.
+  let isNative = false
+  const { dlopen } = process
+  process.dlopen = (module, ...rest) => {
+    if (!process.env.INUP_LAB_NATIVE) throw new Error('the lab runs without the native core')
+    dlopen.call(process, module, ...rest)
+    module.exports = throughTheLab(
+      module.exports,
+      INUP_LAB_ORIGIN,
+      (is) => {
+        isNative = is
+      },
+      () => began('lookup')
+    )
   }
   const { Socket } = require('node:net')
   const { connect } = Socket.prototype
@@ -58,6 +118,12 @@ if (process.argv[1] === INUP_LAB_CLI && require('node:worker_threads').isMainThr
   }, TICK_MS).unref()
 
   if (require('node:tty').isatty(1)) {
+    const { stripVTControlCharacters: plain } = require('node:util')
+    const { write } = process.stdout
+    process.stdout.write = function (chunk, ...rest) {
+      if (plain(String(chunk)).trim()) began('screen')
+      return write.call(this, chunk, ...rest)
+    }
     const MARK = '\x1b]7777;idle\x07'
     // Timers that inup still has running: Esc, the next background frame, the pause before release
     // notes load. A long one, like the limit on a request, is not worth waiting for.
@@ -79,7 +145,9 @@ if (process.argv[1] === INUP_LAB_CLI && require('node:worker_threads').isMainThr
     const { user, system } = process.cpuUsage()
     const cpuMs = Math.round((user + system) / 1000)
     const memoryMb = Math.round(process.resourceUsage().maxRSS / 1024)
-    const report = { startedAt: performance.timeOrigin, blocked, cpuMs, memoryMb }
+    const report = {
+      ...{ startedAt: performance.timeOrigin, blocked, cpuMs, memoryMb, isNative, startOrder },
+    }
     require('node:fs').writeFileSync(INUP_LAB_PROBE, JSON.stringify(report))
   })
 }

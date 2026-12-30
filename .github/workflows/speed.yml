@@ -1,0 +1,155 @@
+name: Speed
+
+# Fails a pull request that makes `--json` take clearly more processor time than the last release on
+# npm does, or than the tip of main that it is merged into, or that makes a run wait for more: more
+# advisory requests, more of them one after the other, or a picker that draws or asks for a newer inup
+# before it asks about its packages. All builds are built or installed here and take turns on this one
+# machine, against the lab's registry (test/lab/speed-check.mts). A slowdown that is meant to be there
+# goes into test/lab/accepted-slowdowns.json, with its reason.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - src/**
+      - native/**
+      - test/lab/**
+      - package.json
+      - pnpm-lock.yaml
+      - tsconfig.json
+      - scripts/build-cli.mjs
+      - .github/workflows/speed.yml
+  # Also on main, so that the native cores built there are cached for the pull requests.
+  push:
+    branches: [main]
+    paths:
+      - src/**
+      - native/**
+      - test/lab/**
+      - package.json
+      - pnpm-lock.yaml
+      - tsconfig.json
+      - scripts/build-cli.mjs
+      - .github/workflows/speed.yml
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Version on npm to compare with (the latest when left empty)
+      head:
+        description: Version on npm to measure instead of this commit
+
+concurrency:
+  group: speed-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  speed:
+    name: Speed
+    runs-on: ubuntu-latest
+    # About five minutes as a rule. Longer only when a changed native core is built for the first time.
+    timeout-minutes: 20
+    env:
+      RELEASE: ${{ inputs.release }}
+      HEAD_VERSION: ${{ inputs.head }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          # The commit before, and the release's tag to see whether native/ changed since then.
+          fetch-depth: 0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build this commit
+        run: pnpm build
+
+      # As somebody who installs it gets it, with the native core that the first run downloads. When
+      # npm can't be reached, the job ends here without failing, and says that nothing was checked.
+      - name: Get the release from npm
+        run: node test/lab/speed-release.mts "$RUNNER_TEMP"
+
+      # On a pull request HEAD is it merged into main, so HEAD^1 is main without it.
+      - name: Build the commit before
+        if: env.SPEED_SKIPPED != 'true' && env.HEAD_VERSION == ''
+        run: |
+          git worktree add "$RUNNER_TEMP/base" HEAD^1
+          cd "$RUNNER_TEMP/base"
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      # The release's core serves both while neither has touched native/. Else both are built here,
+      # by the same compiler.
+      - name: See which native cores to use
+        id: core
+        if: env.SPEED_SKIPPED != 'true' && env.HEAD_VERSION == ''
+        run: |
+          if git diff --quiet "v$RELEASE" HEAD^1 -- native &&
+             git diff --quiet "v$RELEASE" HEAD -- native; then
+            for tree in . "$RUNNER_TEMP/base"; do
+              mkdir -p "$tree/native/out"
+              cp "$RUNNER_TEMP/release/node_modules/inup/native/out/"*.node "$tree/native/out/"
+            done
+          else
+            {
+              echo "build=true"
+              echo "base=$(git rev-parse HEAD^1:native)"
+              echo "head=$(git rev-parse HEAD:native)"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Rust
+        if: env.SPEED_SKIPPED != 'true' && steps.core.outputs.build == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Name the compiler
+        id: rust
+        if: env.SPEED_SKIPPED != 'true' && steps.core.outputs.build == 'true'
+        run: echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+      # One entry for each native/ tree, so that what main built serves every pull request.
+      - name: Cached native core of the commit before
+        if: env.SPEED_SKIPPED != 'true' && steps.core.outputs.build == 'true'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/cores/${{ steps.core.outputs.base }}
+          key: speed-core-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ steps.core.outputs.base }}
+
+      - name: Cached native core of this commit
+        if: >-
+          env.SPEED_SKIPPED != 'true' &&
+          steps.core.outputs.build == 'true' &&
+          steps.core.outputs.head != steps.core.outputs.base
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/cores/${{ steps.core.outputs.head }}
+          key: speed-core-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ steps.core.outputs.head }}
+
+      # Builds what the cache didn't bring, each tree in a target folder of its own.
+      - name: Build the native cores
+        if: env.SPEED_SKIPPED != 'true' && steps.core.outputs.build == 'true'
+        run: node test/lab/speed-cores.mts "$RUNNER_TEMP/cores" "$RUNNER_TEMP/base" .
+
+      - name: Measure
+        if: env.SPEED_SKIPPED != 'true'
+        run: |
+          if [ -n "$HEAD_VERSION" ]; then
+            builds=(--head "$RUNNER_TEMP/head/node_modules/inup/dist/cli.js")
+          else
+            builds=(--head dist/cli.js --base "$RUNNER_TEMP/base/dist/cli.js")
+          fi
+          node test/lab/speed-check.mts --native \
+            --release "$RUNNER_TEMP/release/node_modules/inup/dist/cli.js" "${builds[@]}"

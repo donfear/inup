@@ -112,6 +112,68 @@ Besides `single`, `monorepo` and `huge`, each preset has something that made a r
 `history`, `pnpm11` and `release-age` name no registry, so inup asks `registry.npmjs.org`, which
 the lab stands in for. The ones with 40,000 folders take a minute to set up and remove.
 
+### The check on pull requests
+
+The `Speed` job fails a pull request that makes `--json` take more than 10% more processor time than
+the last release on npm, or than the tip of `main` that it is merged into. The release alone would
+let a pull request use up whatever `main` has gained since, and `main` alone would let many small
+slips add up. It runs `huge`, `monorepo` and `release-age` with the native core, first and repeated, the builds
+taking turns. A row over the limit is measured again and fails when it still is. The table is in the
+summary of the job, with the release against itself as "Noise", and the verdict says which of the
+two a row is above. A build that does not ask about every package the others ask about, or whose
+audit fails, is not measured: it would read as faster.
+
+When npm can't be reached to install the release, the job tries a few times and then ends without
+failing, with a warning and a line in the summary that the speed was not checked
+(`speed-release.mts`).
+
+Processor time says nothing about waiting, so the job also counts, per project (`speed-counts.mts`):
+
+| Count          | More of it means                                                         |
+| -------------- | ------------------------------------------------------------------------ |
+| `requests`     | Requests to the advisory endpoint                                        |
+| `in-a-row`     | Those that wait for the answer to an earlier one: a round trip each      |
+| `screen-first` | The picker draws its first screen before it asks about the first package |
+| `check-first`  | The picker asks for a newer inup before it asks about the first package  |
+
+The first two are counted for `--json` and the picker, the other two for the picker, each on a first
+and a repeated run. An advisory answer is held until everything else has been asked for, so what
+comes after it has waited for it. A build that has more of one than the release or `main` is counted
+again, and fails when it still has.
+
+A slowdown that is meant to be there goes into `accepted-slowdowns.json`, which is reviewed with the
+change that brings it:
+
+```json
+[{ "preset": "huge", "upTo": 25, "release": "1.9.3", "reason": "reads the lockfile, to ..." }]
+```
+
+`upTo` is in percent, `mode` (`first` or `repeated`) is optional. The entry counts while `release` is
+the last one. Against `main`, it counts while `main` has no entry with the same `preset`, `mode`,
+`count`, `release` and `upTo`.
+
+For a count, the entry names it and `upTo` is how many there may be, 1 for the two that are yes or no.
+`mode` may then also be `picker first` or `picker repeated`:
+
+```json
+[{ "preset": "huge", "count": "in-a-row", "upTo": 2, "release": "1.9.3", "reason": "..." }]
+```
+
+A change that leaves packages out on purpose is accepted the same way: `"count": "not-asked"`, with
+`upTo` for how many packages of that project it may leave out (only the number is kept, so it accepts
+any that many), and no `mode`. The advisories count as one.
+
+To run it here:
+
+```bash
+node test/lab/speed-check.mts --release <release>/dist/cli.js --head dist/cli.js --base <before>/dist/cli.js
+```
+
+`--native` also has every build load its native core, from `native/out`. The job takes the release's
+core for both while `native/` is as released, and builds it from source otherwise
+(`speed-cores.mts`). `--quiet` is how long, in milliseconds, nothing else may have been asked for
+before an advisory request is answered.
+
 ## Using it yourself
 
 ```bash
@@ -179,12 +241,13 @@ For upgrades:
 ## What it does not notice
 
 - That every update got a little slower, or that a run is more work than it was: `pnpm lab speed
-  --against` a build from before shows it. No scenario compares two builds.
+  --against` a build from before shows it. No scenario compares two builds; on pull requests the
+  `Speed` job does, for `--json`, and by its counts for the picker.
 - What the boxes say. They have to be drawn right, scroll and close; nobody compares their text.
 - A color that is wrong but readable.
 - What a real package manager makes of the result, and anything on Windows. The package managers are
   stand-ins that write down how they were called.
-- The native core. It connects without Node, so the lab keeps it off.
+- The native core. It connects without Node, so the lab keeps it off, but for the speed check.
 - With random keys, the confirmation and anything after it: they never confirm. The `confirmation`
   and `pick-and-install` scenarios and `pnpm lab upgrades` do. And only the `hostile` preset has
   emoji in its boxes.
@@ -197,6 +260,7 @@ into inup: it sends requests for public hosts to the lab, refuses other connecti
 and reports when inup has nothing left to do, so no check depends on a pause being long enough.
 `presets.mts` and `registry.mts` make the world, `picker.mts` reads the screen, `checks.mts` and
 `model.mts` judge it, and `scenarios.mts` and `fuzz.mts` press the keys. `upgrades.mts` does the same for whole repositories.
+`speed-check.mts` is the check on pull requests.
 `hunt.mts` brings what they find to `issues.mts`, and `evidence.mts` puts the pictures for a pull
 request on a branch of their own. `test/unit/lab` shows each check a broken screen, to
 prove that it would notice.

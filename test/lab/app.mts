@@ -41,6 +41,8 @@ export interface LaunchOptions {
   /** Files to add to the project, or to replace. */
   files?: Record<string, string>
   env?: Record<string, string>
+  /** Lets it load the native core, where the build has one. */
+  native?: boolean
   /** The disk answers in another order for every number. */
   diskOrder?: number
   /** How long everything done with it may take. */
@@ -54,6 +56,8 @@ export interface HeadlessResult {
   ms: number
   cpuMs: number | null
   memoryMb: number | null
+  /** Whether inup took the native core. */
+  isNative: boolean
   /** Only asked for with `count`, and null where nothing can count them. */
   instructions: number | null
 }
@@ -195,6 +199,7 @@ export class LabApp {
         .join(' '),
       ...(this.options.diskOrder && { TEST_DISK_ORDER: String(this.options.diskOrder) }),
       INUP_LAB_CLI: this.cli,
+      ...(this.options.native && { INUP_LAB_NATIVE: '1' }),
       INUP_LAB_ORIGIN: this.registry.origin,
       INUP_LAB_PROBE: join(this.root, 'probe.json'),
       INUP_LAB_OUTSIDE: join(this.root, 'outside'),
@@ -289,9 +294,9 @@ export class LabApp {
       child.on('error', reject)
       child.on('close', (exitCode) => {
         const ms = performance.now() - started
-        const { cpuMs = null, memoryMb = null } = this.probed()
+        const { cpuMs = null, memoryMb = null, isNative = false } = this.probed()
         resolve({
-          ...{ exitCode, ...output, ms, cpuMs, memoryMb },
+          ...{ exitCode, ...output, ms, cpuMs, memoryMb, isNative },
           instructions: count ? readInstructions(report) : null,
         })
       })
@@ -321,13 +326,24 @@ export class LabApp {
   }
 
   /** What probe.cjs wrote down, once the program has ended. */
-  private probed(): { blocked?: Block[]; cpuMs?: number; memoryMb?: number } {
+  private probed(): {
+    blocked?: Block[]
+    cpuMs?: number
+    memoryMb?: number
+    isNative?: boolean
+    startOrder?: string[]
+  } {
     const file = join(this.root, 'probe.json')
     return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
   }
 
   blocks(): Block[] {
     return this.probed().blocked ?? []
+  }
+
+  /** `lookup`, `screen` and `check` (for a newer inup), in the order this start began them. */
+  startOrder(): string[] {
+    return this.probed().startOrder ?? []
   }
 
   /** Hosts inup tried to reach past the lab. */

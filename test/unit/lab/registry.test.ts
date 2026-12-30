@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   type LabPackage,
   type LabRegistry,
   type Network,
   startRegistry,
 } from '../../lab/registry.mts'
+import { sleep } from '../../lab/terminal.mts'
 
 const PACKAGES: LabPackage[] = [
   {
@@ -153,5 +154,67 @@ describe('the lab registry', () => {
   it('drops every connection when the network is down', async () => {
     const get = await start('down')
     await expect(get('gone')).rejects.toThrow('fetch failed')
+  })
+})
+
+describe('the rounds of advisory requests', () => {
+  const ADVISORIES = '-/npm/v1/security/advisories/bulk'
+  type Get = Awaited<ReturnType<typeof start>>
+  const ask = (get: Get, signal?: AbortSignal) =>
+    get(ADVISORIES, { method: 'POST', body: '{}', signal }).then((answer) => answer.text())
+
+  it('are one for requests that left together, and one more after an answer', async () => {
+    const get = await start()
+    // Or the first could be answered before a slow computer has got the second across.
+    registry?.holdAdvisories(200)
+    await Promise.all([ask(get), ask(get)])
+    await ask(get)
+    await ask(get)
+    expect(registry?.advisoryRounds).toEqual([1, 1, 2, 3])
+  })
+
+  it('can hold the answers until nothing else has been asked for a while', async () => {
+    const get = await start()
+    // Far longer than the pauses between the requests, also on a busy computer.
+    registry?.holdAdvisories(1000)
+    const answered: string[] = []
+    const advisory = ask(get).then(() => answered.push('advisories'))
+    // From before the last request: the quiet time starts later, however slow the computer.
+    let askedLast = 0
+    for (const name of ['@acme%2ftool', 'gone']) {
+      await sleep(100)
+      askedLast = performance.now()
+      await get(name)
+      answered.push(name)
+    }
+    await advisory
+    expect(answered).toEqual(['@acme%2ftool', 'gone', 'advisories'])
+    expect(performance.now() - askedLast).toBeGreaterThan(990)
+  })
+
+  it('holds them while a lookup is still open', async () => {
+    // Every package of three is one of the stragglers, which take 3 s.
+    const get = await start('stragglers')
+    registry?.holdAdvisories(50)
+    const answered: string[] = []
+    const lookup = get('@acme%2ftool').then(() => answered.push('lookup'))
+    await ask(get).then(() => answered.push('advisories'))
+    await lookup
+    expect(answered).toEqual(['lookup', 'advisories'])
+  })
+
+  it('forgets one that its sender hangs up on', async () => {
+    const get = await start()
+    registry?.holdAdvisories(1000)
+    const gone = new AbortController()
+    const request = ask(get, gone.signal)
+    await vi.waitFor(() => expect(registry?.advisoryRounds).toHaveLength(1))
+    gone.abort()
+    await expect(request).rejects.toThrow()
+    await vi.waitFor(() => expect(registry?.pending()).toBe(0))
+    expect(registry?.requests).toEqual([])
+    // Nobody had its answer, so what comes next did not wait for one.
+    await ask(get)
+    expect(registry?.advisoryRounds).toEqual([1, 1])
   })
 })
