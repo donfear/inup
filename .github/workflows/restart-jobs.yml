@@ -1,8 +1,9 @@
 name: Restart jobs without a machine
 
 # GitHub drops a job that found no machine for 15 minutes, mostly on macOS, and the run fails with
-# nothing wrong in it. This restarts such jobs until they get one. See
-# scripts/restart-unstarted-jobs.mjs for what it leaves alone.
+# nothing wrong in it. This restarts such jobs until they get one. A job on macOS that hung until
+# its time limit is started again once. See scripts/restart-unstarted-jobs.mjs for what it leaves
+# alone.
 on:
   workflow_run:
     workflows: [CI, Native, Publish to npm]
@@ -23,7 +24,8 @@ permissions:
 jobs:
   restart:
     name: Restart
-    if: github.event.workflow_run.conclusion == 'failure'
+    # A run with a job over its time limit ends as cancelled, so those are looked at too.
+    if: github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:

@@ -22,6 +22,7 @@ jobs:
   quality:
     name: Quality
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -75,6 +76,10 @@ jobs:
   test:
     name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
+    # A runner that hangs would otherwise keep the job for six hours. These limits and the ones of
+    # the steps are at least twice the slowest good run of each system, on 2026-12-30. A job on
+    # macOS that runs into one is started again once, see restart-jobs.yml.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 30 || 15 }}
 
     strategy:
       fail-fast: false
@@ -98,24 +103,28 @@ jobs:
         run: corepack enable
 
       - name: Setup Node.js
+        timeout-minutes: 5
         uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
           cache: 'pnpm'
 
       - name: Install dependencies
+        timeout-minutes: 5
         run: pnpm install --frozen-lockfile
 
       # Canonical cell: generate coverage (writes coverage/test-results.json) and
       # verify the README test/coverage badges are in sync with it.
       - name: Run tests with coverage
         if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        timeout-minutes: 10
         run: |
           pnpm test:coverage
           pnpm vitest run badges-readme
 
       - name: Run tests
         if: matrix.os != 'ubuntu-latest' || matrix.node != '24'
+        timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 25 || 10 }}
         run: pnpm test
 
       # npm, pnpm, Yarn and Bun, each upgrading a real package and a real workspace.
@@ -125,6 +134,7 @@ jobs:
 
       - name: Upgrade with real package managers
         if: ${{ !cancelled() && matrix.node == '24' }}
+        timeout-minutes: 5
         # Corepack again, now for the Node that setup-node installed: on Windows the machine's
         # own Yarn 1 would be found first.
         run: |
