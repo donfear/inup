@@ -20,6 +20,8 @@ jobs:
   update:
     name: Update the pnpm pin
     runs-on: ubuntu-latest
+    # Nothing from the Actions cache into a job that can write: it is neither signed nor checked.
+    cache-mode: none
 
     steps:
       - name: Checkout main

@@ -13,13 +13,36 @@ on:
           - patch
           - minor
           - major
+      ignore_speed_check:
+        description: 'Release even if inup got slower than the version on npm, or the speed cannot be measured. It is still measured and shown, but stops nothing. For what cannot wait, such as a security fix.'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
+  # This commit next to the last release on npm, so that no release is slower without somebody
+  # having seen it. A job of its own: it runs code from npm, so it has no secret, a token that cannot
+  # write to the repository, and no way to save to the Actions cache that the release job restores.
+  speed:
+    name: Speed
+    uses: ./.github/workflows/speed.yml
+    permissions:
+      contents: read
+    cache-mode: read
+    with:
+      for_release: true
+
   release:
     name: Release
+    needs: speed
+    # Without `!cancelled()` GitHub adds `success()`, and a ticked box would change nothing. A speed
+    # job that failed, was cancelled or was skipped lets nothing through unless the box is ticked.
+    if: ${{ !cancelled() && (needs.speed.result == 'success' || inputs.ignore_speed_check) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # Nothing from the Actions cache into a job that can push: it is neither signed nor checked.
+    cache-mode: none
 
     steps:
       - name: Checkout repository
@@ -28,6 +51,25 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           fetch-depth: 0
 
+      - name: Say that the speed check did not pass
+        if: needs.speed.result != 'success'
+        env:
+          RESULT: ${{ needs.speed.result }}
+        run: |
+          message="Releasing although the speed check ended in \"$RESULT\": ignore_speed_check is ticked."
+          echo "::warning title=Released without a passed speed check::$message"
+          printf '## Speed\n\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+
+      # The checkout is the commit of this run, which is the one that was measured. When the branch
+      # has moved on since, it could not be pushed to, so nothing is started.
+      - name: Check that the branch has not moved
+        run: |
+          tip="$(git ls-remote origin "$GITHUB_REF" | cut -f1)"
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ] || [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "::error title=Release stopped::$GITHUB_REF_NAME moved since this run started (measured ${GITHUB_SHA:0:7}, now ${tip:0:7}). Start the Release workflow again. If the new commit is the release itself, do not: finish what failed by hand."
+            exit 1
+          fi
+
       - name: Enable Corepack
         run: corepack enable
 
@@ -35,7 +77,6 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -72,7 +113,9 @@ jobs:
           git add package.json CHANGELOG.md
           git commit --message "release: $NEW_VERSION"
           git tag "$NEW_VERSION"
-          git push && git push --tags
+          # A line each: after `a && b` the script goes on when `a` fails.
+          git push
+          git push --tags
 
           # Force-move the floating major tag (e.g. v1) to this release so consumers pinned at
           # `donfear/inup@v1` automatically pick up minor/patch fixes. A breaking change should be

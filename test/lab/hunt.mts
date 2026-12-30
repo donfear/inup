@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { BUILT_CLI, checkTwoBuilds } from './app.mts'
 import type { Finding } from './checks.mts'
 import { publish } from './evidence.mts'
 import { parseKeys } from './fuzz.mts'
@@ -93,9 +94,14 @@ export class Catch {
   }
 
   /** Something wrong on the screen. A busy machine can cause one too, so it has to happen again. */
-  addPicker(name: string, { check, detail, screen }: Finding, again: string): void {
+  addPicker(
+    name: string,
+    { check, detail, screen }: Finding,
+    again: string,
+    cli: string | undefined
+  ): void {
     const command = again.replace('pnpm lab ', '')
-    const times = Array.from({ length: 5 }, () => runLab(command)).filter((code) => code === 1)
+    const times = Array.from({ length: 5 }, () => runLab(command, cli)).filter((code) => code === 1)
     if (times.length === 0) {
       console.log(`? ${name}: ${check} was seen once and not in 5 more tries (${again})`)
       return
@@ -125,7 +131,7 @@ export function ownCommand(text: string): string[] | null {
 }
 
 /** Runs `pnpm lab <command>` and returns its exit code: 1 means it found something. */
-export function runLab(command: string, cli?: string): number | null {
+export function runLab(command: string, cli: string | undefined): number | null {
   const words = ownCommand(command)
   if (!words) return null
   const build = cli ? ['--cli', cli] : []
@@ -172,6 +178,7 @@ export async function compareBuilds(
   before: string,
   { cli, folder, share }: { cli?: string; folder: string; share: boolean }
 ): Promise<string> {
+  checkTwoBuilds(cli ?? BUILT_CLI, before)
   mkdirSync(folder, { recursive: true })
   const pictures: Record<string, string> = {}
   const parts: string[] = []

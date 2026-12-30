@@ -662,6 +662,20 @@ describe('a run of the built CLI ends with its report', () => {
       60_000
     )
 
+    it('after a connection that is lost once, and then has the advisories', async () => {
+      let lost = false
+      const run = await report((response, asked) => {
+        if (lost) return answer(response, asked)
+        lost = true
+        asked.socket.destroy()
+      }, env)
+
+      expect(run.report.unaudited).toEqual([])
+      expect(run.report.outdated[0].vulnerability.advisories).toHaveLength(1)
+      expect(run.posts[1].body).toBe(run.posts[0].body)
+      expect(run.lingered).toBeLessThan(2000)
+    }, 60_000)
+
     it('after a redirect whose own body stops', async () => {
       const run = await report((response, asked) => {
         if (asked.url === ADVISORIES) return stalls(307, { location: '/moved' })(response, asked)

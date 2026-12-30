@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
@@ -30,7 +31,7 @@ export interface LaunchOptions {
   rows?: number
   /** Flags for inup. */
   args?: string[]
-  /** The cli.js to run: another build, to compare with this one. */
+  /** The cli.js to run: another build. Left out, the one of this checkout. */
   cli?: string
   /** Make the project a git repository with uncommitted changes, so inup asks before it starts. */
   dirty?: boolean
@@ -70,6 +71,13 @@ export interface Block {
 
 const PACKAGE_MANAGERS = ['npm', 'pnpm', 'yarn', 'bun']
 
+/** A build compared with itself differs in nothing, which reads as "no slower". */
+export function checkTwoBuilds(one: string, other: string): void {
+  const [a, b] = [one, other].map((file) => statSync(file))
+  if (a.dev !== b.dev || a.ino !== b.ino) return
+  throw new Error(`--against is the same file as the build it is compared with: ${other}`)
+}
+
 /** The ones that still have to be cleaned up, or null when the lab is stopping. */
 let inUse: Set<LabApp> | null = new Set()
 
@@ -88,7 +96,8 @@ export class LabApp {
   readonly project: Project
   readonly directory: string
   readonly registry: LabRegistry
-  options: LaunchOptions
+  readonly options: LaunchOptions
+  private build: string
   private terminalInUse: LabTerminal | null = null
   /** Requests of earlier starts. */
   private askedBefore = 0
@@ -98,6 +107,7 @@ export class LabApp {
     if (!inUse) throw new Error('the lab was stopped')
     inUse.add(this)
     this.options = options
+    this.build = options.cli ?? BUILT_CLI
     this.project = project
     this.registry = registry
     // The real path, because inup prints it. Not tmpdir(): its name can belong to one person's
@@ -148,10 +158,11 @@ export class LabApp {
 
   /**
    * As before the first run, for this build or another one: an empty home and temporary folder, so
-   * nothing is cached, and the project as it was written.
+   * nothing is cached, and the project as it was written. The build has to be named: one that was
+   * remembered from the call before would stand in for another one, unnoticed.
    */
-  fresh(cli = this.options.cli): void {
-    this.options = { ...this.options, cli }
+  fresh(build: string): void {
+    this.build = build
     for (const name of ['home', 'tmp']) {
       rmSync(join(this.root, name), { recursive: true, force: true })
       mkdirSync(join(this.root, name))
@@ -180,8 +191,9 @@ export class LabApp {
     }
   }
 
-  private get cli(): string {
-    return realpathSync(this.options.cli ?? BUILT_CLI)
+  /** The cli.js that runs, by the file it is. */
+  get cli(): string {
+    return realpathSync(this.build)
   }
 
   private environment(): Record<string, string> {

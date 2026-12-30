@@ -41,7 +41,8 @@ export interface LabPackage {
  * - `slow`        250-1150 ms
  * - `reverse`     the end of the list answers first, the worst case for a list that is sorted
  * - `stragglers`  `home`, except that three packages take 3 s
- * - `flaky`       `home`, and every fourth package answers 503 the first time
+ * - `flaky`       `home`, every fourth package answers 503 the first time, and the first advisory
+ *                 request loses its connection
  * - `no-ranges`   a range request gets the whole document, as from a registry that has no ranges
  * - `down`        every connection is dropped
  */
@@ -176,6 +177,7 @@ export async function startRegistry(
   const advisoryRounds: number[] = []
   let answeredRound = 0
   let held = 0
+  let advisoryLost = false
   let quietMs = 0
   let lastAsked = started
 
@@ -294,6 +296,17 @@ export async function startRegistry(
 
   function registry(request: IncomingMessage, response: ServerResponse, path: string) {
     if (path === '-/npm/v1/security/advisories/bulk') {
+      if (network === 'flaky' && !advisoryLost) {
+        advisoryLost = true
+        requests.push({
+          at: Math.round(performance.now() - started),
+          method: 'POST',
+          path: request.url ?? '/',
+          status: 0,
+        })
+        request.socket.destroy()
+        return
+      }
       const round = answeredRound + 1
       advisoryRounds.push(round)
       held++

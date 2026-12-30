@@ -341,14 +341,11 @@ describe('a run that follows another', { timeout: 10_000 }, () => {
     async (_what, failure) => {
       depend({ other: '1.0.0', clean: '1.0.0' })
       await run()
-      // Once: asked again, it would answer, and the report would be another.
+      // Once: asked again, it would answer, and the report would be another. A 500 is sent once
+      // more, so there it takes two.
       const failOnce = () => {
-        let failed = false
-        npm.state.status = (body) => {
-          if (failed || !isSecond(body)) return 200
-          failed = true
-          return failure
-        }
+        let failures = failure === 500 ? 2 : 1
+        npm.state.status = (body) => (isSecond(body) && failures-- > 0 ? failure : 200)
       }
       failOnce()
       const anew = await runAnew()
@@ -562,12 +559,9 @@ describe('a first run', { timeout: 10_000 }, () => {
     async (_what, failure) => {
       depend({ other: '1.0.0', clean: '1.0.0' })
       const failOnce = () => {
-        let failed = false
-        npm.state.status = (body) => {
-          if (failed || !isSecond(body)) return 200
-          failed = true
-          return failure
-        }
+        // A 500 is sent once more.
+        let failures = failure === 500 ? 2 : 1
+        npm.state.status = (body) => (isSecond(body) && failures-- > 0 ? failure : 200)
       }
       failOnce()
       const quick = await runAnew()

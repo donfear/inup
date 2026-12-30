@@ -15,12 +15,12 @@ permissions:
 jobs:
   upgrade:
     runs-on: ubuntu-latest
+    # Nothing from the Actions cache into a job that can write: it is neither signed nor checked.
+    cache-mode: none
     steps:
       - uses: actions/checkout@v6
 
-      # Install pnpm BEFORE setup-node: setup-node's `cache: pnpm` resolver shells out to
-      # `pnpm store path`, so pnpm must already be on PATH when that step runs. The version is
-      # picked up from the `packageManager` field in package.json.
+      # The version is picked up from the `packageManager` field in package.json.
       - name: Install pnpm
         uses: pnpm/action-setup@v4
 
@@ -28,7 +28,6 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: 'pnpm'
 
       - name: Install and build
         run: |
