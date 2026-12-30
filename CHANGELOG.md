@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A project that you check often no longer has a slow run every two weeks. inup threw out a cached package 14 days after downloading it, even when the registry had just confirmed it, so many were downloaded again at once. Now a package stays cached as long as you check it at least once a week. What no run has used for 14 days still goes.
+
 inup no longer says that everything is up to date about something it did not check.
 
 - A `pnpm-workspace.yaml` that can't be used (broken YAML, no read permission, or the default catalog defined twice) used to hide every `catalog:` dependency without a word. It is now named like a `package.json` that can't be read, in `unreadable` of `--json` too, and `--check` exits `2`.
