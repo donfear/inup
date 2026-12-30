@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   getDeclaredAudit: vi.fn<() => Promise<unknown>>(async () => null),
   stopSecurityAudit: vi.fn(),
   uiOptions: [] as unknown[],
+  holdKeys: vi.fn(),
+  releaseKeys: vi.fn(),
   performanceTracker: {
     start: vi.fn(),
     setPackageManager: vi.fn(),
@@ -92,10 +94,16 @@ vi.mock('../../../src/shared/terminal', () => ({
     showProgress: vi.fn(),
     clearProgress: mocks.clearProgress,
   },
+  TerminalInput: {
+    holdKeys: mocks.holdKeys,
+  },
 }))
 
 import { UpgradeRunner } from '../../../src/app/upgrade-runner'
 import type { PackageLoadProgress, StreamOutdatedPackagesCallback } from '../../../src/shared/types'
+
+/** The picker opens one turn after the scan has said `initial`. */
+const pickerUp = () => new Promise((resolve) => setImmediate(resolve))
 
 describe('UpgradeRunner terminal handoff', () => {
   beforeEach(() => {
@@ -110,6 +118,7 @@ describe('UpgradeRunner terminal handoff', () => {
       installCommand: 'yarn install',
       color: null,
     })
+    mocks.holdKeys.mockReturnValue(mocks.releaseKeys)
     mocks.getOutdatedPackagesOnly.mockImplementation((packages: any[]) => packages)
     mocks.insertResolvedPackages.mockImplementation(() => {})
 
@@ -327,9 +336,12 @@ describe('UpgradeRunner terminal handoff', () => {
   it('propagates the slowNetwork flag into the live progress object', async () => {
     let seenProgress: { slowNetwork?: boolean } | undefined
     const snapshotsAtPackage: (boolean | undefined)[] = []
+    let scanDone!: () => void
+    const scanned = new Promise<void>((resolve) => (scanDone = resolve))
     mocks.selectPackagesToUpgradeProgressive.mockImplementation(
       async (_states: unknown, progress: { slowNetwork?: boolean }) => {
         seenProgress = progress
+        await scanned
         return []
       }
     )
@@ -348,6 +360,7 @@ describe('UpgradeRunner terminal handoff', () => {
           progress: { resolved: 0, total: 1, failed: 0, isLoading: true },
         },
       })
+      await pickerUp()
       onEvent({
         type: 'package',
         payload: {
@@ -375,6 +388,7 @@ describe('UpgradeRunner terminal handoff', () => {
           },
         },
       })
+      scanDone()
     })
     mocks.getOutdatedPackagesOnly.mockReturnValue([])
 
@@ -599,6 +613,113 @@ describe('UpgradeRunner terminal handoff', () => {
     })
   })
 
+  describe('opening the picker', () => {
+    type Emit = StreamOutdatedPackagesCallback
+    const progress = { phase: 'resolving', resolved: 0, total: 1, failed: 0, isLoading: true }
+    const initial = {
+      type: 'initial',
+      payload: { declaredVersions: [], currentVersions: new Map(), progress },
+    } as any
+
+    /** A scan that the test drives by hand. */
+    const manualScan = () => {
+      const scan = {} as { emit: Emit; end: () => void; fail: (error: Error) => void }
+      mocks.streamOutdatedPackages.mockImplementation(
+        (onEvent: Emit) =>
+          new Promise<void>((resolve, reject) => {
+            scan.emit = onEvent
+            scan.end = resolve
+            scan.fail = reject
+          })
+      )
+      return scan
+    }
+    const opened = () => mocks.selectPackagesToUpgradeProgressive.mock.calls.length
+    const tick = () => vi.advanceTimersByTimeAsync(0)
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      mocks.selectPackagesToUpgradeProgressive.mockResolvedValue([])
+      vi.spyOn(console, 'log').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    })
+
+    it('waits until the scan has the lookups out, holding the keys meanwhile', async () => {
+      const scan = manualScan()
+      const run = new UpgradeRunner({ cwd: '/repo' }).run()
+      await tick()
+      expect(mocks.holdKeys).toHaveBeenCalledTimes(1)
+      expect(opened()).toBe(0)
+
+      scan.emit(initial)
+      await tick()
+      expect(opened()).toBe(1)
+      expect(vi.getTimerCount()).toBe(0)
+      await run
+      expect(mocks.releaseKeys).not.toHaveBeenCalled()
+    })
+
+    it('opens after 150 ms when the scan takes longer', async () => {
+      manualScan()
+      const run = new UpgradeRunner({ cwd: '/repo' }).run()
+      await vi.advanceTimersByTimeAsync(149)
+      expect(opened()).toBe(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(opened()).toBe(1)
+      await run
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('opens at once when the scan ends without saying that it started', async () => {
+      const scan = manualScan()
+      const run = new UpgradeRunner({ cwd: '/repo' }).run()
+      await tick()
+      scan.end()
+      await tick()
+      expect(opened()).toBe(1)
+      await run
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('reports a scan that fails in that time at once, and gives the terminal back', async () => {
+      const scan = manualScan()
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+      const run = new UpgradeRunner({ cwd: '/repo' }).run()
+      await tick()
+      scan.fail(new Error('discovery timed out'))
+      await run
+
+      expect(opened()).toBe(0)
+      expect(mocks.releaseKeys).toHaveBeenCalledTimes(1)
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('discovery timed out'))
+      expect(exit).toHaveBeenCalledWith(2)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('says that no rows will come when the scan is complete without any', async () => {
+      const scan = manualScan()
+      const shown = vi.fn()
+      mocks.selectPackagesToUpgradeProgressive.mockReturnValue(new Promise(() => {}))
+      void new UpgradeRunner({ cwd: '/repo' }).run(undefined, shown)
+      await tick()
+      scan.emit(initial)
+      await tick()
+      expect(shown).not.toHaveBeenCalled()
+      scan.emit({
+        type: 'complete',
+        payload: { packages: [], progress: { ...progress, isLoading: false } },
+      } as any)
+      expect(shown).toHaveBeenCalledTimes(1)
+      // The picker tells when it has drawn rows.
+      expect(mocks.selectPackagesToUpgradeProgressive.mock.calls[0][3]).toBe(shown)
+    })
+  })
+
   it('releases the session before reporting a scan failure', async () => {
     const order: string[] = []
     let rejectUI!: (error: unknown) => void
@@ -613,7 +734,14 @@ describe('UpgradeRunner terminal handoff', () => {
       })
     })
     const error = new Error('scan failed')
-    mocks.streamOutdatedPackages.mockRejectedValue(error)
+    mocks.streamOutdatedPackages.mockImplementation(async (onEvent: any) => {
+      onEvent({
+        type: 'initial',
+        payload: { declaredVersions: [], currentVersions: new Map(), progress: {} },
+      })
+      await pickerUp()
+      throw error
+    })
     const log = vi.spyOn(console, 'error').mockImplementation(() => {
       order.push('error')
     })
@@ -1027,6 +1155,8 @@ describe('UpgradeRunner terminal handoff', () => {
       { name: 'next', version: '^1.0.0' },
       { name: 'zod', version: '^1.0.0' },
     ]
+    let scanDone!: () => void
+    const scanned = new Promise<void>((resolve) => (scanDone = resolve))
     mocks.streamOutdatedPackages.mockImplementation(async (onEvent: any) => {
       // The detector awaits discovery I/O before any package arrives; the picker is up by then.
       await Promise.resolve()
@@ -1041,6 +1171,7 @@ describe('UpgradeRunner terminal handoff', () => {
           progress,
         },
       })
+      await pickerUp()
       onEvent({
         type: 'package',
         payload: {
@@ -1064,11 +1195,13 @@ describe('UpgradeRunner terminal handoff', () => {
           progress: { ...progress, resolved: 2, isLoading: false },
         },
       })
+      scanDone()
     })
     const refresh = vi.fn()
     mocks.selectPackagesToUpgradeProgressive.mockImplementation(
       async (_states: any, _progress: any, onReady: (refresh: () => void) => void) => {
         onReady({ refresh, abort: vi.fn() } as any)
+        await scanned
         return []
       }
     )
@@ -1085,9 +1218,9 @@ describe('UpgradeRunner terminal handoff', () => {
     expect(mocks.insertResolvedPackages.mock.calls[1][1]).toEqual([
       { ...streamedPackage, name: 'zod' },
     ])
-    // Once for the initial event and once for completion. Each package refreshes twice: for the
-    // rows it reveals and for the progress line, which the session paints as one frame.
-    expect(refresh).toHaveBeenCalledTimes(6)
+    // Once for completion; the picker opens after the initial event and draws what that said. Each
+    // package refreshes twice: for the rows it reveals and for the progress line, one frame.
+    expect(refresh).toHaveBeenCalledTimes(5)
     expect(mocks.getOutdatedPackagesOnly).toHaveBeenCalledWith(completed)
     logSpy.mockRestore()
   })
@@ -1486,18 +1619,23 @@ describe('UpgradeRunner terminal handoff', () => {
       mocks.insertResolvedPackages.mockImplementation(() => {
         loadingAtInsert.push(progress.isLoading)
       })
+      let scanDone!: () => void
+      const scanned = new Promise<void>((resolve) => (scanDone = resolve))
       mocks.selectPackagesToUpgradeProgressive.mockImplementation(async (_s, live, ready) => {
         progress = live
         ready({ refresh: vi.fn(), abort: vi.fn() })
+        await scanned
         return []
       })
       mocks.streamOutdatedPackages.mockImplementation(
         async (onEvent: StreamOutdatedPackagesCallback) => {
           await Promise.resolve()
           onEvent(initial('axios', 'zod'))
+          await pickerUp()
           onEvent(arrived('zod'))
           // axios never arrives: the scan's end still shows zod.
           onEvent(complete('zod'))
+          scanDone()
         }
       )
 
@@ -1527,7 +1665,8 @@ describe('UpgradeRunner terminal handoff', () => {
       )
 
       const run = new UpgradeRunner({ cwd: '/repo' }).run()
-      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(0) // the scan says `initial`
+      await pickerUp()
       closePicker()
       await run
       await vi.advanceTimersByTimeAsync(1000)

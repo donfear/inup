@@ -57,6 +57,28 @@ describe('startKeypressSession', () => {
   })
 })
 
+describe('holdKeys', () => {
+  it('keeps what is typed for the session that starts next, and can give the terminal back', async () => {
+    const release = TerminalInput.holdKeys()
+    expect(fake.stdin.setRawMode).toHaveBeenLastCalledWith(true)
+    await fake.sendKeys('q')
+
+    const keys: string[] = []
+    const session = TerminalInput.startKeypressSession((str) => keys.push(str))
+    await fake.sendKeys('')
+    expect(keys).toEqual(['q'])
+    session.close()
+
+    release()
+    expect(fake.stdin.setRawMode).toHaveBeenLastCalledWith(false)
+  })
+
+  it('does nothing where the stream has no raw mode', () => {
+    fake.stdin.setRawMode = undefined as unknown as FakeStdin['stdin']['setRawMode']
+    TerminalInput.holdKeys()()
+  })
+})
+
 describe('promptForConfirmation', () => {
   it('resolves true for y and yes answers', async () => {
     const promise = TerminalInput.promptForConfirmation('Proceed? ')

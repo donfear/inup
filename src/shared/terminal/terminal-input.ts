@@ -36,6 +36,17 @@ export const TerminalInput = {
     }
   },
 
+  /**
+   * Raw mode with nobody reading yet: what is typed is neither printed nor lost, and reaches the
+   * keypress session that starts next. Returns what gives the terminal back when none does.
+   */
+  holdKeys(): () => void {
+    process.stdin.setRawMode?.(true)
+    return () => {
+      process.stdin.setRawMode?.(false)
+    }
+  },
+
   promptForConfirmation(prompt: string, defaultValue = true): Promise<boolean> {
     return new Promise((resolve) => {
       const rl = readline.createInterface({

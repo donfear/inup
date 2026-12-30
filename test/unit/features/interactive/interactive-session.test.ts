@@ -619,6 +619,39 @@ describe('runInteractiveSession edge paths', () => {
   })
 })
 
+describe('the first rows', () => {
+  it('are reported once a frame has them, not for the loading screen', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const onRowsDrawn = vi.fn()
+    let refresh!: () => void
+    const { promise, selection } = startSession([], {
+      options: { ...displayOptions, onRowsDrawn },
+      attachRefresh: (given) => {
+        refresh = given
+      },
+      loadingProgress: {
+        phase: 'resolving',
+        resolved: 0,
+        total: 1,
+        failed: 0,
+        isLoading: true,
+      },
+    })
+    expect(onRowsDrawn).not.toHaveBeenCalled()
+
+    selection.insert([makeSelectionState({ name: 'react' })])
+    refresh()
+    expect(onRowsDrawn).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(16)
+    expect(onRowsDrawn).toHaveBeenCalled()
+    expect(stripAnsi(stdout.output())).toContain('react')
+
+    vi.useRealTimers()
+    await fake.sendKeys('q')
+    await promise
+  })
+})
+
 describe('progressive rendering', () => {
   it('coalesces background arrivals and lets keyboard input consume a pending frame', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

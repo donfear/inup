@@ -56,6 +56,8 @@ export type SessionDisplayOptions = Required<VulnerabilityDisplayOptions> & {
   cooldown?: CooldownRenderStatus
   /** The packages the run is limited to, if any, for the header. */
   onlyPackages?: string[]
+  /** Called after each frame of the list that has rows in it. */
+  onRowsDrawn?: () => void
 }
 
 export interface InteractiveSessionHandle {
@@ -393,6 +395,7 @@ export async function runInteractiveSession(
 
         writeFrame(lines, terminalHeight)
         focusedState = filteredStates[uiState.currentRow]
+        if (focusedState) options.onRowsDrawn?.()
       }
 
       stateManager.setInitialRender(false)

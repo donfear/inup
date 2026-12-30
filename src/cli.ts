@@ -388,14 +388,23 @@ export async function runCli(options: CliOptions): Promise<void> {
 
   const { UpgradeRunner } = await import('./index')
   let updateCheckPromise: Promise<VersionCheckResult | null> | undefined
+  let showedRows!: () => void
+  const rowsShown = new Promise<void>((resolve) => (showedRows = resolve))
   await new UpgradeRunner(runnerOptions).run(async () => {
     if (gitState && !(await confirmDirtyTree(gitState))) return false
     // Check for updates in the background (non-blocking) once the run goes ahead, so a declined
     // prompt exits at once instead of waiting on the request. Interactive only — keeps headless
     // stdout clean and avoids a lingering fetch handle in CI.
-    updateCheckPromise = checkForUpdateAsync(PACKAGE_NAME, PACKAGE_VERSION)
+    // Loading fetch and TLS would hold up the lookups and the first rows, so it waits for those,
+    // but not for more than a second: a run that is quit early waits for the answer at its end.
+    const aSecond = new Promise<void>((resolve) => setTimeout(resolve, 1000).unref())
+    updateCheckPromise = Promise.race([rowsShown, aSecond]).then(() =>
+      checkForUpdateAsync(PACKAGE_NAME, PACKAGE_VERSION)
+    )
     return true
-  })
+  }, showedRows)
+  // A run that ended without rows asks now.
+  showedRows()
 
   // After the main flow completes, check if there's an update available
   const updateCheck = await updateCheckPromise

@@ -143,7 +143,8 @@ export class InteractiveUI {
   public async selectPackagesToUpgradeProgressive(
     selection: SelectionList,
     progress: PackageLoadProgress,
-    attachSession: (session: InteractiveSessionHandle | undefined) => void
+    attachSession: (session: InteractiveSessionHandle | undefined) => void,
+    onRowsDrawn?: () => void
   ): Promise<PackageUpgradeChoice[]> {
     this.pickerOpened = true
     // Before the rows are queued, so the ones it covers make no request of their own.
@@ -158,7 +159,7 @@ export class InteractiveUI {
       this.renderer,
       this.packageInfoModalController,
       this.vulnerabilityAuditController,
-      this.sessionOptions(),
+      { ...this.sessionOptions(), onRowsDrawn },
       (session) => {
         this.refreshView = session?.refresh
         attachSession(session)
