@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   type LabPackage,
   type LabRegistry,
@@ -165,6 +165,8 @@ describe('the rounds of advisory requests', () => {
 
   it('are one for requests that left together, and one more after an answer', async () => {
     const get = await start()
+    // Or the first could be answered before a slow computer has got the second across.
+    registry?.holdAdvisories(200)
     await Promise.all([ask(get), ask(get)])
     await ask(get)
     await ask(get)
@@ -177,15 +179,17 @@ describe('the rounds of advisory requests', () => {
     registry?.holdAdvisories(1000)
     const answered: string[] = []
     const advisory = ask(get).then(() => answered.push('advisories'))
+    // From before the last request: the quiet time starts later, however slow the computer.
+    let askedLast = 0
     for (const name of ['@acme%2ftool', 'gone']) {
       await sleep(100)
+      askedLast = performance.now()
       await get(name)
       answered.push(name)
     }
-    const quietFrom = performance.now()
     await advisory
     expect(answered).toEqual(['@acme%2ftool', 'gone', 'advisories'])
-    expect(performance.now() - quietFrom).toBeGreaterThan(800)
+    expect(performance.now() - askedLast).toBeGreaterThan(990)
   })
 
   it('holds them while a lookup is still open', async () => {
@@ -204,11 +208,10 @@ describe('the rounds of advisory requests', () => {
     registry?.holdAdvisories(1000)
     const gone = new AbortController()
     const request = ask(get, gone.signal)
-    await sleep(30)
+    await vi.waitFor(() => expect(registry?.advisoryRounds).toHaveLength(1))
     gone.abort()
     await expect(request).rejects.toThrow()
-    await sleep(100)
-    expect(registry?.pending()).toBe(0)
+    await vi.waitFor(() => expect(registry?.pending()).toBe(0))
     expect(registry?.requests).toEqual([])
     // Nobody had its answer, so what comes next did not wait for one.
     await ask(get)
