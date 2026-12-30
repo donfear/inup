@@ -56,8 +56,6 @@ export type SessionDisplayOptions = Required<VulnerabilityDisplayOptions> & {
   cooldown?: CooldownRenderStatus
   /** The packages the run is limited to, if any, for the header. */
   onlyPackages?: string[]
-  /** Called after each frame of the list that has rows in it. */
-  onRowsDrawn?: () => void
 }
 
 export interface InteractiveSessionHandle {
@@ -281,7 +279,11 @@ export async function runInteractiveSession(
     const renderInterface = () => {
       cancelBackgroundRender()
       if (nothingLeftToShow()) {
-        handleCancel()
+        // Only after a look at the keys: what was typed meanwhile, Ctrl-C above all, would be
+        // dropped with the session.
+        void TerminalInput.afterPendingKeys().then(() => {
+          if (!isResolved && nothingLeftToShow()) handleCancel()
+        })
         return
       }
       selectArrivals()
@@ -395,7 +397,6 @@ export async function runInteractiveSession(
 
         writeFrame(lines, terminalHeight)
         focusedState = filteredStates[uiState.currentRow]
-        if (focusedState) options.onRowsDrawn?.()
       }
 
       stateManager.setInitialRender(false)
@@ -454,9 +455,10 @@ export async function runInteractiveSession(
     }
 
     const finalizeSelection = (selectedStates: PackageSelectionState[]) => {
-      // Remember the view filters for next launch (best-effort, never throws).
-      configManager.setFilters(stateManager.getFilterSnapshot())
       teardown()
+      // Remember the view filters for next launch (best-effort, never throws). The terminal is given
+      // back first: a Ctrl-C typed during the write is then a signal, not a key that nobody reads.
+      configManager.setFilters(stateManager.getFilterSnapshot())
       resolve(selectedStates)
     }
 

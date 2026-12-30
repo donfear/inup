@@ -1,3 +1,4 @@
+import { stat } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VulnerabilityAuditController } from '../../../../src/features/audit'
 import type { PackageInfoModalController } from '../../../../src/features/interactive/controllers'
@@ -619,36 +620,46 @@ describe('runInteractiveSession edge paths', () => {
   })
 })
 
-describe('the first rows', () => {
-  it('are reported once a frame has them, not for the loading screen', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const onRowsDrawn = vi.fn()
-    let refresh!: () => void
-    const { promise, selection } = startSession([], {
-      options: { ...displayOptions, onRowsDrawn },
-      attachRefresh: (given) => {
-        refresh = given
-      },
-      loadingProgress: {
-        phase: 'resolving',
-        resolved: 0,
-        total: 1,
-        failed: 0,
-        isLoading: true,
-      },
+describe('a key typed before the picker opened', () => {
+  it('is heard even when there is nothing to show from the start', async () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+    fake.stdin.write('\x03')
+
+    const { promise } = startSession([], {
+      loadingProgress: { phase: 'done', resolved: 0, total: 0, failed: 0, isLoading: false },
     })
-    expect(onRowsDrawn).not.toHaveBeenCalled()
-
-    selection.insert([makeSelectionState({ name: 'react' })])
-    refresh()
-    expect(onRowsDrawn).not.toHaveBeenCalled()
-    vi.advanceTimersByTime(16)
-    expect(onRowsDrawn).toHaveBeenCalled()
-    expect(stripAnsi(stdout.output())).toContain('react')
-
-    vi.useRealTimers()
-    await fake.sendKeys('q')
     await promise
+
+    expect(exit).toHaveBeenCalledWith(130)
+    exit.mockRestore()
+  })
+
+  it('is heard when it arrives while the program is too busy to read it', async () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+    const { promise } = startSession([], {
+      loadingProgress: { phase: 'done', resolved: 0, total: 0, failed: 0, isLoading: false },
+    })
+    // Delivered with the next look at the inputs, which comes after the timers that are due.
+    stat(__filename, () => fake.stdin.write('\x03'))
+    const busyUntil = Date.now() + 40
+    while (Date.now() < busyUntil);
+    await promise
+
+    expect(exit).toHaveBeenCalledWith(130)
+    exit.mockRestore()
+  })
+
+  it('cannot be lost to the saving of the filters: the terminal is given back first', async () => {
+    let rawAtSave: unknown
+    vi.mocked(configManager.setFilters).mockImplementationOnce(() => {
+      rawAtSave = fake.stdin.setRawMode.mock.lastCall?.[0]
+    })
+    const { promise } = startSession([], {
+      loadingProgress: { phase: 'done', resolved: 0, total: 0, failed: 0, isLoading: false },
+    })
+    await promise
+
+    expect(rawAtSave).toBe(false)
   })
 })
 

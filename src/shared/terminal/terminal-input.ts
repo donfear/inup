@@ -37,13 +37,31 @@ export const TerminalInput = {
   },
 
   /**
-   * Raw mode with nobody reading yet: what is typed is neither printed nor lost, and reaches the
-   * keypress session that starts next. Returns what gives the terminal back when none does.
+   * Settles once what has been typed so far has reached the keypress session: after the event loop
+   * has looked at its inputs, however long it was busy. A timer can run before that.
    */
-  holdKeys(): () => void {
-    process.stdin.setRawMode?.(true)
-    return () => {
-      process.stdin.setRawMode?.(false)
+  afterPendingKeys(): Promise<void> {
+    return new Promise((resolve) => setImmediate(() => setImmediate(resolve)))
+  },
+
+  /**
+   * Raw mode with nobody reading yet: what is typed is neither printed nor lost, and reaches the
+   * keypress session that starts next. If none will, call what is returned: it obeys a Ctrl-C that
+   * was typed meanwhile, and gives the terminal back.
+   */
+  holdKeys(): () => Promise<void> {
+    try {
+      process.stdin.setRawMode?.(true)
+    } catch {
+      // The picker asks for raw mode again, and says what to do when the terminal refuses.
+      return async () => {}
+    }
+    return async () => {
+      const session = TerminalInput.startKeypressSession((_str, key) => {
+        if (key?.ctrl && key.name === 'c') process.exit(130)
+      })
+      await TerminalInput.afterPendingKeys()
+      session.close()
     }
   },
 

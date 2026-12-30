@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
   stopSecurityAudit: vi.fn(),
   uiOptions: [] as unknown[],
   holdKeys: vi.fn(),
-  releaseKeys: vi.fn(),
+  releaseKeys: vi.fn(async () => {}),
   performanceTracker: {
     start: vi.fn(),
     setPackageManager: vi.fn(),
@@ -636,6 +636,8 @@ describe('UpgradeRunner terminal handoff', () => {
     }
     const opened = () => mocks.selectPackagesToUpgradeProgressive.mock.calls.length
     const tick = () => vi.advanceTimersByTimeAsync(0)
+    /** Also what waits for the next turn; far less than the cap. */
+    const settle = () => vi.advanceTimersByTimeAsync(1)
 
     beforeEach(() => {
       vi.useFakeTimers()
@@ -658,8 +660,9 @@ describe('UpgradeRunner terminal handoff', () => {
       scan.emit(initial)
       await tick()
       expect(opened()).toBe(1)
-      expect(vi.getTimerCount()).toBe(0)
       await run
+      await settle()
+      expect(vi.getTimerCount()).toBe(0)
       expect(mocks.releaseKeys).not.toHaveBeenCalled()
     })
 
@@ -671,6 +674,7 @@ describe('UpgradeRunner terminal handoff', () => {
       await vi.advanceTimersByTimeAsync(1)
       expect(opened()).toBe(1)
       await run
+      await settle()
       expect(vi.getTimerCount()).toBe(0)
     })
 
@@ -682,6 +686,7 @@ describe('UpgradeRunner terminal handoff', () => {
       await tick()
       expect(opened()).toBe(1)
       await run
+      await settle()
       expect(vi.getTimerCount()).toBe(0)
     })
 
@@ -701,22 +706,24 @@ describe('UpgradeRunner terminal handoff', () => {
       expect(vi.getTimerCount()).toBe(0)
     })
 
-    it('says that no rows will come when the scan is complete without any', async () => {
+    it('says that the screen is drawn one turn after it drew it', async () => {
       const scan = manualScan()
-      const shown = vi.fn()
-      mocks.selectPackagesToUpgradeProgressive.mockReturnValue(new Promise(() => {}))
-      void new UpgradeRunner({ cwd: '/repo' }).run(undefined, shown)
+      const drawn = vi.fn()
+      let toldInTheSameTurn: number | undefined
+      mocks.selectPackagesToUpgradeProgressive.mockImplementation(() => {
+        queueMicrotask(() => {
+          toldInTheSameTurn = drawn.mock.calls.length
+        })
+        return new Promise(() => {})
+      })
+      void new UpgradeRunner({ cwd: '/repo' }).run(undefined, drawn)
       await tick()
+      expect(drawn).not.toHaveBeenCalled()
       scan.emit(initial)
-      await tick()
-      expect(shown).not.toHaveBeenCalled()
-      scan.emit({
-        type: 'complete',
-        payload: { packages: [], progress: { ...progress, isLoading: false } },
-      } as any)
-      expect(shown).toHaveBeenCalledTimes(1)
-      // The picker tells when it has drawn rows.
-      expect(mocks.selectPackagesToUpgradeProgressive.mock.calls[0][3]).toBe(shown)
+      await settle()
+      await settle()
+      expect(toldInTheSameTurn).toBe(0)
+      expect(drawn).toHaveBeenCalledTimes(1)
     })
   })
 

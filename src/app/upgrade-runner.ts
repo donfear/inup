@@ -80,9 +80,12 @@ export class UpgradeRunner {
    * @param confirmStart Awaited once the scan is running, before the picker opens (the CLI's
    *   dirty-tree check and prompt), so packages load meanwhile. Resolving false ends the run
    *   without opening the picker and aborts the scan.
-   * @param onRowsShown Called once the picker has drawn rows, or when there will be none.
+   * @param onScreenDrawn Called one turn after the picker has drawn its first screen.
    */
-  public async run(confirmStart?: () => Promise<boolean>, onRowsShown?: () => void): Promise<void> {
+  public async run(
+    confirmStart?: () => Promise<boolean>,
+    onScreenDrawn?: () => void
+  ): Promise<void> {
     const scanController = new AbortController()
     let scanError: { error: unknown } | undefined
     const warnings: string[] = []
@@ -160,7 +163,6 @@ export class UpgradeRunner {
         if (event.type === 'complete') {
           // Before the progress says loading is over, so the picker never sees it done but short.
           reveal.flush()
-          if (listedPackages === 0) onRowsShown?.()
           latestPackages = event.payload.packages
           syncProgress(event.payload.progress)
           // The detector marks firstResult as packages resolve; this only lands for a
@@ -190,26 +192,23 @@ export class UpgradeRunner {
       const openAnyway = setTimeout(scanned, OPEN_PICKER_AFTER_MS)
       await scanStarted
       clearTimeout(openAnyway)
+      // A scan that has failed opens no picker to read the keys.
+      if (scanError) await releaseKeys()
 
       const selectionPromise = new Promise<PackageUpgradeChoice[]>((resolve, reject) => {
         // A scan that failed while confirmStart waited is reported without opening the picker.
         if (scanError) {
-          releaseKeys()
           reject(scanError.error)
           return
         }
         failSelection = reject
         this.ui
-          .selectPackagesToUpgradeProgressive(
-            selection,
-            progress,
-            (handle) => {
-              session = handle
-            },
-            onRowsShown
-          )
+          .selectPackagesToUpgradeProgressive(selection, progress, (handle) => {
+            session = handle
+          })
           .then(resolve)
           .catch(reject)
+        setImmediate(() => onScreenDrawn?.())
       })
 
       let selectedChoices: PackageUpgradeChoice[] = await selectionPromise

@@ -71,6 +71,8 @@ describe('the start of the picker', () => {
   const until = (what: string) =>
     vi.waitFor(() => expect(happened).toContain(what), { timeout: 10_000, interval: 5 })
   const inOrder = (...what: string[]) => happened.filter((one) => what.includes(one))
+  const write = (dependencies: Record<string, string>) =>
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'root', dependencies }))
   const start = () =>
     runCli({
       dir: root,
@@ -96,10 +98,7 @@ describe('the start of the picker', () => {
     mocks.home = root
     writeFileSync(join(root, '.npmrc'), `registry=${registry.url}\n`)
     writeFileSync(join(root, 'package-lock.json'), '{}\n')
-    writeFileSync(
-      join(root, 'package.json'),
-      JSON.stringify({ name: 'root', dependencies: { alpha: '^1.0.0' } })
-    )
+    write({ alpha: '^1.0.0' })
     restoreNpmConfig = isolateNpmConfig(root)
     vi.stubEnv('CI', '')
     happened = []
@@ -151,23 +150,34 @@ describe('the start of the picker', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it('sends the first lookup before it draws, and asks for a newer inup after the rows', async () => {
-    const run = start()
-    await until('screen')
-    expect(inOrder('lookup', 'screen', 'update check')).toEqual(['lookup', 'screen'])
+  it.each([
+    ['there is something to pick', '^1.0.0', 'Nothing selected'],
+    ['the run ends by itself', '^2.0.0', 'Everything is up to date'],
+  ])(
+    'sends the first lookup, draws, and then asks for a newer inup, when %s',
+    async (_name, range, last) => {
+      write({ alpha: range })
+      const run = start()
+      await until('screen')
+      // The turn after the screen. No answer is in yet: the request travels beside the lookups.
+      for (let turn = 0; turn < 2; turn++) await new Promise((resolve) => setImmediate(resolve))
+      expect(inOrder('lookup', 'screen', 'update check')).toEqual([
+        'lookup',
+        'screen',
+        'update check',
+      ])
 
-    answer()
-    await until('update check')
-    expect(inOrder('lookup', 'screen', 'rows', 'update check')).toEqual([
-      'lookup',
-      'screen',
-      'rows',
-      'update check',
-    ])
-    await stdin.sendKeys('q')
-    await run
-    expect(printed.join('\n')).toContain('Update available!')
-  }, 30_000)
+      answer()
+      if (range === '^1.0.0') {
+        await until('rows')
+        await stdin.sendKeys('q')
+      }
+      await run
+      expect(printed.join('\n')).toContain(last)
+      expect(printed.join('\n')).toContain('Update available!')
+    },
+    30_000
+  )
 
   it.each([
     ['q', 'q'],
@@ -202,5 +212,41 @@ describe('the start of the picker', () => {
       'screen',
       'cooked mode',
     ])
+  }, 30_000)
+
+  it('obeys Ctrl-C typed before a picker that closes by itself at once', async () => {
+    // Nothing to look up: the scan is over before the screen opens.
+    write({})
+    let typed = false
+    stdin.stdin.setRawMode.mockImplementation((raw: boolean) => {
+      if (raw && !typed) typed = stdin.stdin.write('\x03') || true
+      return stdin.stdin
+    })
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    answer()
+
+    await start()
+
+    expect(exit).toHaveBeenCalledWith(130)
+  }, 30_000)
+
+  it('says what to use instead where the terminal refuses raw mode', async () => {
+    // As Node does it: an error on the stream, which nobody listens to yet.
+    stdin.stdin.setRawMode.mockImplementation(() => {
+      stdin.stdin.emit('error', new Error('setRawMode EIO'))
+      return stdin.stdin
+    })
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    answer()
+
+    await start()
+
+    expect(String(errors.mock.calls.at(-1))).toContain(
+      'The package picker needs an interactive terminal (setRawMode EIO). Use --json or --check'
+    )
+    expect(exit).toHaveBeenCalledWith(2)
   }, 30_000)
 })

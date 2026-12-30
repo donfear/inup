@@ -140,13 +140,13 @@ describe('CLI git dirty preflight', () => {
     log.mockRestore()
   })
 
-  it('asks for a newer inup once the picker has drawn rows, not before', async () => {
+  it('asks for a newer inup once the picker has drawn its screen, not before', async () => {
     mocks.upgradeRunnerRun.mockImplementation(
-      async (confirmStart: () => Promise<boolean>, onRowsShown: () => void) => {
+      async (confirmStart: () => Promise<boolean>, onScreenDrawn: () => void) => {
         await confirmStart()
         await new Promise((resolve) => setImmediate(resolve))
         expect(mocks.checkForUpdateAsync).not.toHaveBeenCalled()
-        onRowsShown()
+        onScreenDrawn()
         await new Promise((resolve) => setImmediate(resolve))
         expect(mocks.checkForUpdateAsync).toHaveBeenCalledTimes(1)
       }
@@ -155,28 +155,6 @@ describe('CLI git dirty preflight', () => {
     await runCli(baseOptions)
 
     expect(mocks.checkForUpdateAsync).toHaveBeenCalledTimes(1)
-  })
-
-  it('asks after a second when no rows have come', async () => {
-    vi.useFakeTimers()
-    try {
-      let end!: () => void
-      mocks.upgradeRunnerRun.mockImplementation(async (confirmStart: () => Promise<boolean>) => {
-        await confirmStart()
-        await new Promise<void>((resolve) => {
-          end = resolve
-        })
-      })
-      const run = runCli(baseOptions)
-      await vi.advanceTimersByTimeAsync(999)
-      expect(mocks.checkForUpdateAsync).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(mocks.checkForUpdateAsync).toHaveBeenCalledTimes(1)
-      end()
-      await run
-    } finally {
-      vi.useRealTimers()
-    }
   })
 
   it('continues when repo is dirty and user confirms', async () => {
