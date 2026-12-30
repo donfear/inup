@@ -160,8 +160,8 @@ For a count, the entry names it and `upTo` is how many there may be, 1 for the t
 ```
 
 A change that leaves packages out on purpose is accepted the same way: `"count": "not-asked"`, with
-`upTo` for how many packages of that project it may leave out, and no `mode`. The advisories count
-as one.
+`upTo` for how many packages of that project it may leave out (only the number is kept, so it accepts
+any that many), and no `mode`. The advisories count as one.
 
 To run it here:
 

@@ -36,7 +36,9 @@ export function standIn(
        if (!process.stdout.isTTY) {
          await ask('react')
          await audit()
-         while (process.cpuUsage().user < ${ms * 1000});
+         // From here: what Node's own start took is more on a slower computer.
+         const from = process.cpuUsage().user
+         while (process.cpuUsage().user - from < ${ms * 1000});
          console.log(JSON.stringify({ summary: { total: 1, failed: 0, auditFailed: 0 } }))
          return
        }
