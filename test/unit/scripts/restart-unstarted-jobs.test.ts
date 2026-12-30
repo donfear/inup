@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { decide, gitHub, watch } from '../../../scripts/restart-unstarted-jobs.mjs'
+import { parse } from 'yaml'
+import { decide, gitHub, overLimit, watch } from '../../../scripts/restart-unstarted-jobs.mjs'
 
 const NO_MACHINE = 'The job was not acquired by Runner of type hosted even after multiple attempts'
 const run = (more = {}) => ({
@@ -19,6 +20,50 @@ const run = (more = {}) => ({
 const passed = { id: 1, conclusion: 'success', steps: [{}] }
 const skipped = { id: 2, conclusion: 'skipped', steps: [] }
 const dropped = { id: 3, conclusion: 'cancelled', steps: [], notes: [NO_MACHINE] }
+
+// A job over its `timeout-minutes`, as GitHub's API shows it: `cancelled`, not `timed_out`. When
+// the runner no longer answers, the step that hung keeps `in_progress` and has no end.
+const JOB_LIMIT = 'The job has exceeded the maximum execution time of 30m0s'
+const STEP_LIMIT = "The action 'Run tests' has timed out after 25 minutes."
+const CANCELED = 'The operation was canceled.'
+const BY_HAND = 'The run was canceled by @someone.'
+const hung = {
+  id: 5,
+  run_id: 7,
+  run_attempt: 1,
+  name: 'Test (macos-26-intel, Node 24)',
+  labels: ['macos-26-intel'],
+  conclusion: 'cancelled',
+  started_at: '2026-12-30T12:18:16Z',
+  completed_at: '2026-12-30T12:53:16Z',
+  steps: [
+    { name: 'Set up job', status: 'completed', conclusion: 'success' },
+    {
+      name: 'Run tests',
+      status: 'in_progress',
+      conclusion: null,
+      started_at: '2026-12-30T12:19:03Z',
+      completed_at: null,
+    },
+    { name: 'Setup Bun', status: 'pending', conclusion: null, started_at: null },
+  ],
+  notes: [JOB_LIMIT],
+}
+// The runner ends a step over its own limit itself, and the job fails.
+const slowStep = {
+  ...hung,
+  conclusion: 'failure',
+  steps: [
+    {
+      name: 'Run tests',
+      status: 'completed',
+      conclusion: 'failure',
+      started_at: '2026-12-30T12:19:03Z',
+      completed_at: '2026-12-30T12:44:05Z',
+    },
+  ],
+  notes: [STEP_LIMIT],
+}
 
 describe('decide', () => {
   it('restarts a run whose only problem is a job that no machine took', () => {
@@ -52,6 +97,96 @@ describe('decide', () => {
   })
 })
 
+describe('a job on macOS that ran into its limit', () => {
+  const cancelled = run({ conclusion: 'cancelled' })
+
+  it.each([
+    ['the job, on a runner that stopped answering', cancelled, hung],
+    ['the job, on a runner that answered', cancelled, { ...hung, notes: [JOB_LIMIT, CANCELED] }],
+    ['the job, said to have timed out', run(), { ...hung, conclusion: 'timed_out' }],
+    ['one step', run(), slowStep],
+    ['a step and then the job', cancelled, { ...hung, notes: [STEP_LIMIT, JOB_LIMIT, CANCELED] }],
+  ])('is restarted: %s', (_, state, job) => {
+    expect(decide(state, [passed, skipped, job], true)).toEqual({ restart: true })
+  })
+
+  it('is restarted together with a job that no machine took', () => {
+    expect(decide(cancelled, [hung, dropped], true)).toEqual({ restart: true })
+  })
+
+  it.each([
+    ['it ran out of time before', cancelled, [hung], true, true, 'before'],
+    ['newer code replaced it', cancelled, [hung], false, false, 'newer'],
+    [
+      'it failed on a test too',
+      run(),
+      [{ ...slowStep, notes: [STEP_LIMIT, 'Process completed with exit code 1.'] }],
+      true,
+      false,
+      'failed',
+    ],
+    [
+      'somebody cancelled it by hand',
+      cancelled,
+      [{ ...hung, notes: [BY_HAND, CANCELED] }],
+      true,
+      false,
+      'cancelled',
+    ],
+    [
+      'somebody cancelled it when it was already over its limit',
+      cancelled,
+      [{ ...hung, notes: [JOB_LIMIT, BY_HAND, CANCELED] }],
+      true,
+      false,
+      'cancelled',
+    ],
+    [
+      'somebody cancelled another job by hand',
+      cancelled,
+      [hung, { ...dropped, notes: [BY_HAND] }],
+      true,
+      false,
+      'cancelled',
+    ],
+    [
+      'newer code cancelled it',
+      cancelled,
+      [{ ...hung, notes: ['Canceling since a higher priority waiting request for CI exists'] }],
+      true,
+      false,
+      'cancelled',
+    ],
+    [
+      'another job failed on a test',
+      run(),
+      [hung, { ...passed, conclusion: 'failure' }],
+      true,
+      false,
+      'failed',
+    ],
+    [
+      'it is not on macOS',
+      cancelled,
+      [{ ...hung, labels: ['ubuntu-latest'] }],
+      true,
+      false,
+      'cancelled',
+    ],
+  ])('is left alone when %s', (_, state, jobs, current, before, why) => {
+    const decision = decide(state, jobs, current, before)
+    expect(decision.restart).toBe(false)
+    expect(decision.why).toContain(why)
+  })
+
+  it('is not taken for one when a test only talks about a time limit', () => {
+    const note = 'Error: the request has timed out after 2 minutes.'
+    expect(overLimit({ ...slowStep, notes: [note] })).toBeUndefined()
+    expect(overLimit({ ...slowStep, notes: undefined })).toBeUndefined()
+    expect(overLimit({ ...slowStep, notes: [CANCELED] })).toBeUndefined()
+  })
+})
+
 describe('watch', () => {
   /** GitHub, answering with the given states of the run one after the other. */
   const answers = (states: object[], jobs: object[] = [dropped], current = true) => ({
@@ -63,8 +198,54 @@ describe('watch', () => {
     jobs: vi.fn(async () => jobs),
     isCurrent: vi.fn(async () => current),
     restart: vi.fn(async () => {}),
+    ranOutBefore: vi.fn(async (state: { run_attempt: number }) => state.run_attempt > 1),
   })
-  const options = () => ({ sleep: vi.fn(async () => {}), log: vi.fn(), restarts: 20 })
+  const options = () => ({
+    sleep: vi.fn(async () => {}),
+    log: vi.fn(),
+    summary: vi.fn(),
+    restarts: 20,
+  })
+
+  it('restarts a job over its limit once, and says which, where and how long', async () => {
+    const states = [
+      run({ conclusion: 'cancelled' }),
+      run({ conclusion: 'cancelled', run_attempt: 2 }),
+    ]
+    const api = answers(states, [passed, hung])
+    const settings = options()
+    expect(await watch(api, 7, settings)).toContain('before')
+    expect(api.restart).toHaveBeenCalledTimes(1)
+    const written = settings.summary.mock.calls.flat()
+    expect(written).toHaveLength(2)
+    for (const part of [hung.name, 'step "Run tests" ran 34 min', JOB_LIMIT, 'Restarted']) {
+      expect(written[0]).toContain(part)
+    }
+    expect(written[1]).toContain('Not restarted')
+  })
+
+  it('names the step that ran into its own limit', async () => {
+    const api = answers([run(), run({ conclusion: 'success', run_attempt: 2 })], [slowStep])
+    const settings = options()
+    await watch(api, 7, settings)
+    expect(settings.summary.mock.calls[0][0]).toContain('step "Run tests" ran 25 min')
+  })
+
+  it('names a job that ran out of time between two steps', async () => {
+    const between = { ...hung, steps: [hung.steps[0]] }
+    const api = answers([run(), run({ conclusion: 'success', run_attempt: 2 })], [between])
+    const settings = options()
+    await watch(api, 7, settings)
+    expect(settings.summary.mock.calls[0][0]).toContain(`${hung.name}: ${JOB_LIMIT}`)
+  })
+
+  it('asks for earlier attempts only when a job ran out of time', async () => {
+    const api = answers([run(), run({ conclusion: 'success', run_attempt: 2 })])
+    const settings = options()
+    await watch(api, 7, settings)
+    expect(api.ranOutBefore).not.toHaveBeenCalled()
+    expect(settings.summary).not.toHaveBeenCalled()
+  })
 
   it('restarts until the run passes', async () => {
     const api = answers([
@@ -143,6 +324,50 @@ describe('gitHub', () => {
     expect(asked).toEqual(['GET actions/runs/7/jobs?per_page=100', 'GET check-runs/3/annotations'])
   })
 
+  const annotation = (annotation_level: string, message: string) => ({ annotation_level, message })
+  const onMac = { ...hung, notes: undefined }
+
+  it('reads why a job on macOS failed, without the notices and warnings', async () => {
+    const { api, asked } = web({
+      'actions/runs/7/jobs?per_page=100': { jobs: [passed, onMac] },
+      'check-runs/5/annotations': [
+        annotation('failure', JOB_LIMIT),
+        annotation('notice', 'Due to capacity constraints, jobs may wait longer.'),
+        annotation('warning', 'Node.js 20 actions are deprecated.'),
+      ],
+    })
+    expect(await api.jobs(7)).toEqual([passed, hung])
+    expect(asked).toHaveLength(2)
+  })
+
+  const runs = 'actions/workflows/3/runs?head_sha=abc&per_page=100'
+  const all = (id: number) => `actions/runs/${id}/jobs?per_page=100&filter=all`
+  const limit = { 'check-runs/5/annotations': [annotation('failure', JOB_LIMIT)] }
+  it.each([
+    ['only this attempt ran out of time', [7], { 7: [onMac] }, false],
+    ['the attempt before did', [7], { 7: [{ ...onMac, run_attempt: 0 }, onMac] }, true],
+    ['another run of the commit did', [8, 7], { 8: [{ ...onMac, run_id: 8 }], 7: [] }, true],
+    ['another run of the commit passed', [8, 7], { 8: [passed], 7: [onMac] }, false],
+  ])('knows whether the commit ran out of time before: %s', async (_, ids, jobs, expected) => {
+    const pages: Record<string, unknown> = {
+      ...limit,
+      [runs]: { workflow_runs: ids.map((id) => ({ id })) },
+    }
+    for (const [id, list] of Object.entries(jobs)) pages[all(Number(id))] = { jobs: list }
+    expect(await web(pages).api.ranOutBefore(run())).toBe(expected)
+  })
+
+  it('reads every page of the attempts of a run', async () => {
+    const full = Array.from({ length: 100 }, () => passed)
+    const { api } = web({
+      ...limit,
+      [runs]: { workflow_runs: [{ id: 7 }] },
+      [all(7)]: { jobs: full },
+      [`${all(7)}&page=2`]: { jobs: [{ ...onMac, run_attempt: 0 }] },
+    })
+    expect(await api.ranOutBefore(run())).toBe(true)
+  })
+
   it('restarts only the jobs that did not pass', async () => {
     const { api, asked } = web({ 'actions/runs/7/rerun-failed-jobs': {} })
     await api.restart(7)
@@ -211,6 +436,13 @@ describe('gitHub', () => {
 })
 
 describe('the workflow', () => {
+  it('restarts runs that failed, and runs that GitHub ended for their time', () => {
+    const { jobs } = parse(
+      readFileSync(join(__dirname, '../../../.github/workflows/restart-jobs.yml'), 'utf8')
+    )
+    expect(jobs.restart.if).toBe("github.event.workflow_run.conclusion != 'success'")
+  })
+
   const workflow = (name: string) =>
     readFileSync(join(__dirname, '../../../.github/workflows', name), 'utf8')
 
