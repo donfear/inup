@@ -127,6 +127,9 @@ When npm can't be reached to install the release, the job tries a few times and 
 failing, with a warning and a line in the summary that the speed was not checked
 (`speed-release.mts`).
 
+The Release workflow runs the same job before it releases anything, against the release alone, and
+there a run that could not be measured fails ([releasing](../../docs/releasing.md#the-speed-check-before-a-release)).
+
 Processor time says nothing about waiting, so the job also counts, per project (`speed-counts.mts`):
 
 | Count          | More of it means                                                         |

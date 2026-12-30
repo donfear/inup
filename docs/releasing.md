@@ -113,7 +113,8 @@ them immediately. The symptom is the useful half.
    triggering the release, not after. **This is the only manual step**, and
    nothing downstream will do it for you.
 2. Run the **Release** workflow (`.github/workflows/release.yml`) with the
-   right bump type. It bumps `package.json`, then runs
+   right bump type. It first [checks the speed](#the-speed-check-before-a-release).
+   Then it bumps `package.json`, runs
    `scripts/release-changelog.mjs`, which renames `[Unreleased]` to
    `## [x.y.z] - YYYY-MM-DD`, opens a fresh empty `[Unreleased]` above it,
    and rewrites the link definitions at the bottom:
@@ -148,6 +149,21 @@ them immediately. The symptom is the useful half.
 
    That prints the section's body without its heading — the release page
    already shows the version as its title.
+
+## The speed check before a release
+
+Before anything is bumped, committed, tagged or published, the **Speed** job of the Release run compares the commit with the last release on npm. It is the check of pull requests ([test/lab/README.md](../test/lab/README.md#the-check-on-pull-requests)), against the release alone. It takes about five minutes, and its table is in the summary of the run, for a good release too.
+
+Nothing is released unless that job succeeds:
+
+- **Slower** by more than 10%, or more of something a run waits for. The table says which project, which run and by how much. Make it faster, or list it in `test/lab/accepted-slowdowns.json` with its reason, through a pull request, and start the Release workflow again.
+- **Not measured**: npm out of reach, a failed build, a job that ran out of time or got no machine. Start the workflow again.
+
+To release all the same, tick **ignore_speed_check** when you start it, or run `gh workflow run release.yml -f version_type=patch -f ignore_speed_check=true`. The speed is still measured and shown, but it stops nothing, and the run gets a warning. It is for what cannot wait, such as a security fix.
+
+The release is made from the commit that was measured. If `main` moves while the run waits, the release stops before it changes anything: start it again.
+
+Release candidates are tagged by hand (below), so nothing checks their speed. The `Speed` workflow can be run for a branch from the Actions tab.
 
 ## When GitHub has no machine
 

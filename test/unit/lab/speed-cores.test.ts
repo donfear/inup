@@ -72,10 +72,10 @@ describe('the native cores of the speed check', shell, () => {
     chmodSync(pnpm, 0o755)
   }
 
-  const build = (env: Record<string, string> = {}, script = SCRIPT) =>
+  const build = (env: Record<string, string> = {}, script = SCRIPT, before = 'base') =>
     spawnSync(
       process.execPath,
-      [script, join(home, 'cores'), join(home, 'base'), join(home, 'head')],
+      [script, join(home, 'cores'), join(home, before), join(home, 'head')],
       {
         encoding: 'utf8',
         env: {
@@ -103,6 +103,14 @@ describe('the native cores of the speed check', shell, () => {
     expect([core('base'), core('head'), builds()]).toEqual(['first', 'first', 1])
     rmSync(join(home, 'head', 'native', 'out'), { recursive: true })
     expect(build().status).toBe(0)
+    expect([core('head'), builds()]).toEqual(['first', 1])
+  })
+
+  // A release has no commit before: the job gives this tree twice.
+  it('builds one tree once when it is given twice, and leaves it its core', () => {
+    trees({}, {})
+    const run = build({}, SCRIPT, 'head')
+    expect(run.status, run.stderr).toBe(0)
     expect([core('head'), builds()]).toEqual(['first', 1])
   })
 
