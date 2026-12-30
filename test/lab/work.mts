@@ -24,7 +24,8 @@ export function counting(
 /** The number in a report of `time -l` or `perf stat -x,`, or null when there is none. */
 export function instructionsIn(report: string): number | null {
   const found = /^ *(\d+) +instructions retired|^(\d+),[^,]*,instructions/m.exec(report)
-  return found ? Number(found[1] ?? found[2]) : null
+  // 0 is a counter that does not count.
+  return Number(found?.[1] ?? found?.[2] ?? 0) || null
 }
 
 export const readInstructions = (report: string) =>

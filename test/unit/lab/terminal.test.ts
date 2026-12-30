@@ -1,6 +1,31 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { countsInstructions } from '../../helpers/counters'
 import { checkExit, checkProtocol, checkRedraw } from '../../lab/checks.mts'
 import { findPython, LabTerminal, noTerminal } from '../../lab/terminal.mts'
+
+const HOST = fileURLToPath(new URL('../../lab/pty-host.py', import.meta.url))
+// The host, on a Mac whose system answers every counter with the number it is given.
+const AS_A_MAC = `
+import ctypes, runpy, sys
+
+host, count = sys.argv[1], int(sys.argv[2])
+
+class System:
+    def waitid(self, *_):
+        return 0
+
+    def proc_pid_rusage(self, pid, flavor, usage):
+        usage[31] = count
+        return 0
+
+ctypes.CDLL = lambda *_: System()
+sys.platform = "darwin"
+sys.argv = [host, "20x5", "true"]
+runpy.run_path(host, run_name="__main__")
+`
 
 // Small programs in a real pseudo-terminal, each with one mistake that inup must never make.
 const why = noTerminal()
@@ -56,8 +81,24 @@ describe.skipIf(why)(`LabTerminal${why && `, skipped: ${why}`}`, () => {
   it('reports the instructions the program ran, where the system can tell', async () => {
     const app = await run('for (let i = 0, sum = 0; i < 2e7; i++) sum += i; process.exit(0)')
     const { instructions } = await app.ended()
-    if (process.platform === 'darwin') expect(instructions).toBeGreaterThan(2e7)
+    if (countsInstructions) expect(instructions).toBeGreaterThan(2e7)
+    else if (process.platform === 'darwin') expect(instructions ?? Infinity).toBeGreaterThan(2e7)
     else expect(instructions).toBeNull()
+  })
+
+  it.each([
+    [0, null],
+    [12_345, 12_345],
+  ])('reports a counter that answers %d as %j', async (answers, reported) => {
+    const host = spawn(findPython(), ['-I', '-c', AS_A_MAC, HOST, String(answers)], {
+      stdio: ['pipe', 'ignore', 'inherit', 'ignore', 'pipe'],
+    })
+    let report = ''
+    host.stdio[4]?.on('data', (chunk: Buffer) => {
+      report += chunk
+    })
+    await once(host, 'close')
+    expect(JSON.parse(report)).toMatchObject({ exitCode: 0, instructions: reported })
   })
 
   it('answers null for a key that changes nothing', async () => {

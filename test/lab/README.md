@@ -95,8 +95,8 @@ before with `cp -R dist ../before` next to a link to `node_modules`.
 
 Read `work` first: the instructions the processor ran, in millions. Times and processor time say as
 much about the computer as about inup, `work` stays within a few percent on a busy one. It needs
-macOS (`/usr/bin/time -l`) or Linux with `perf`, where the picker has none. Without them there is
-`cpu`, the processor time.
+macOS (`/usr/bin/time -l`) or Linux with `perf`, where the picker has none. Without them, and on a
+virtual Mac, which has no counter, there is `cpu`, the processor time.
 
 Besides `single`, `monorepo` and `huge`, each preset has something that made a real project slow:
 

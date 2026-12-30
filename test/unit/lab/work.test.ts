@@ -33,6 +33,7 @@ describe('instructionsIn', () => {
     ['', 'an empty file'],
     ['<not counted>,,instructions:u,0,100.00,,\n', 'a counter that perf may not use'],
     ['  0.00 real  0.00 user  0.00 sys\n', 'a time without counters'],
+    ['                   0  instructions retired\n', 'a counter that does not count'],
   ])('answers null for %j: %s', (report) => {
     expect(instructionsIn(report)).toBeNull()
   })
