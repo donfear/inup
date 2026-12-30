@@ -201,7 +201,10 @@ describe('the folders of a project', () => {
       }
 
       expect(mocks.fetchPackageVersions.mock.calls.flatMap(([names]) => names)).toEqual(['b-dep'])
-      expect(vi.mocked(console.warn).mock.calls.map(String)).toEqual(warnings)
+      const unopened = expect.stringContaining(
+        '1 folder(s) could not be opened, so packages in them were not checked'
+      )
+      expect(vi.mocked(console.warn).mock.calls.map(String)).toEqual([unopened, ...warnings])
     }
   )
 })

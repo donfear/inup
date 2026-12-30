@@ -69,6 +69,8 @@ const FIELDS: Record<string, (text: string, root: string) => string | undefined>
   catalog: identity,
   heldByPatch: identity,
   packageJsonPath: (path, root) => identity(relative(root, path).replaceAll('\\', '/')),
+  // Of a folder, which may be the one inup runs in.
+  path: (path, root) => identity(relative(root, path).replaceAll('\\', '/') || '.'),
   enginesNode: range,
   // Empty means every version to semver, so nothing passes for a fix of an unreadable range.
   vulnerableVersions: (text) => range(text) ?? '',

@@ -67,16 +67,36 @@ describe('pnpm-catalogs', () => {
   }
 
   describe('load edge cases', () => {
-    it('returns null for an empty workspace file', () => {
-      writeWorkspaceFile('')
-
-      expect(PnpmCatalogs.load(testDir)).toBeNull()
+    const nothingIn = (catalogs: PnpmCatalogs | null) => ({
+      entries: catalogs?.entriesOf('default'),
+      unusable: catalogs?.unusable,
     })
 
-    it('returns null for a folder with the name of the workspace file', () => {
+    it('has no catalogs for an empty workspace file', () => {
+      writeWorkspaceFile('')
+
+      expect(nothingIn(PnpmCatalogs.load(testDir))).toEqual({ entries: [], unusable: undefined })
+    })
+
+    it('has no catalogs for a folder with the name of the workspace file', () => {
       mkdirSync(join(testDir, 'pnpm-workspace.yaml'))
 
-      expect(PnpmCatalogs.load(testDir)).toBeNull()
+      expect(nothingIn(PnpmCatalogs.load(testDir))).toEqual({ entries: [], unusable: undefined })
+    })
+
+    it('says why a file can not be used', () => {
+      const why = (content: string) => {
+        writeWorkspaceFile(content)
+        return PnpmCatalogs.load(testDir)?.unusable
+      }
+
+      expect(why('catalog:\n  a: ^1.0.0\n b: ^1.0.0\n')).toBe('line 3 is not valid YAML')
+      expect(why('a\0b')).toBe('it is not UTF-8 text')
+      // pnpm stops at this, whatever the two hold.
+      expect(why('catalog: {}\ncatalogs:\n  default:\n    a: ^1.0.0\n')).toBe(
+        'it has the default catalog twice: catalog and catalogs.default'
+      )
+      expect(why('catalog:\ncatalogs:\n  default:\n    a: ^1.0.0\n')).toBeUndefined()
     })
 
     it('drops catalogs whose entries are all non-strings', () => {
@@ -141,14 +161,14 @@ describe('pnpm-catalogs', () => {
       expect(yamlImports.count).toBe(0)
     })
 
-    it('returns null when the workspace file defines no catalogs', () => {
+    it('has no catalogs when the workspace file defines none', () => {
       writeWorkspaceFile('packages:\n  - packages/*\n')
-      expect(PnpmCatalogs.load(testDir)).toBeNull()
+      expect(PnpmCatalogs.load(testDir)?.entriesOf('default')).toEqual([])
     })
 
-    it('returns null instead of throwing on malformed yaml', () => {
+    it('does not throw on malformed yaml', () => {
       writeWorkspaceFile('catalog: [unclosed\n  - {{{')
-      expect(PnpmCatalogs.load(testDir)).toBeNull()
+      expect(PnpmCatalogs.load(testDir)?.unusable).toMatch(/is not valid YAML$/)
     })
   })
 
@@ -414,10 +434,10 @@ describe('pnpm-catalogs', () => {
       expect(catalogs.resolve('lodash', 'catalog:')).toBeNull()
     })
 
-    it('returns null for structurally garbage catalog shapes', () => {
+    it('has no catalogs for structurally garbage catalog shapes', () => {
       writeWorkspaceFile('catalog:\n  - not\n  - a-map\ncatalogs: nope\n')
 
-      expect(PnpmCatalogs.load(testDir)).toBeNull()
+      expect(PnpmCatalogs.load(testDir)?.entriesOf('default')).toEqual([])
     })
   })
 })

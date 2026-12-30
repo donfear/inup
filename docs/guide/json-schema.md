@@ -20,7 +20,9 @@ The same contract as a JSON Schema: [`report-schema.json`](../../report-schema.j
     auditFailed: number   // UNIQUE packages whose registry did not answer the advisory request
     heldByCooldown: number // UNIQUE packages with a withheld version (0 when the cooldown is off)
     failed: number        // UNIQUE packages whose registry lookup failed
-    unreadable: number    // package.json files that could not be read
+    unreadable: number    // package.json files, and the catalogs' pnpm-workspace.yaml, that could not be read
+    unreadableFolders: number // folders that could not be opened
+    skipped: number       // declarations not checked because of what they say (the entries of `skipped`)
     applied: number       // of the outdated, how many --apply wrote (0 without --apply)
   }
   outdated: PackageEntry[]
@@ -29,7 +31,9 @@ The same contract as a JSON Schema: [`report-schema.json`](../../report-schema.j
   vulnerableWithoutUpdate: VulnerableWithoutUpdate[] // every vulnerable package with nothing to upgrade to
   failed: FailedLookup[]          // every dependency inup could not look up
   unaudited: UnauditedRegistry[]  // every registry that did not answer the advisory request
-  unreadable: UnreadableManifest[] // every package.json inup could not read
+  unreadable: UnreadableManifest[] // every package.json inup could not read, and the pnpm-workspace.yaml with the catalogs
+  unreadableFolders: UnreadableFolder[] // every folder inup could not open
+  skipped: Skipped[]              // every declaration inup did not check because of what it says
   ignored: string[]               // declared packages the `ignore` list leaves out: neither updates nor vulnerabilities were looked up
   notInstalled?: NotInstalled[]   // present only with --apply: the files it wrote without running an install
   cooldown?: {                    // present only when a cooldown was configured
@@ -72,7 +76,9 @@ are additions only. So were `summary.auditFailed` and the optional `auditFailed`
 `summary.applied`, `installFailed` and `changelogs`, and then `summary.heldFixes`, `heldFix` on
 `Vulnerability`, and `current`, `vulnerability` and `auditFailed` on the top-level `heldByCooldown`
 entries, and the `vulnerableWithoutUpdate`, `unaudited` and `ignored` arrays, `installed` and
-`advisoriesByVersion`, `fixUnknown` on `Vulnerability`, `notOffered` with `notOfferedFix`, and `notInstalled`. Since those, `summary.vulnerable` and
+`advisoriesByVersion`, `fixUnknown` on `Vulnerability`, `notOffered` with `notOfferedFix`,
+`notInstalled`, and the `skipped` and `unreadableFolders` arrays with their counts in `summary`. Since
+those, `summary.vulnerable` and
 `summary.auditFailed` cover every scanned package, not only the outdated. To count the outdated
 ones that are vulnerable, use `[.outdated[] | select(.vulnerability)] | length`.
 
@@ -130,7 +136,8 @@ could be. inup also writes a warning to stderr naming each registry that failed.
 The first request is about the declared version of every package. When one of them is vulnerable,
 inup asks again, about the installed and the newer versions of those, because a registry only answers
 for the versions it is asked about: `<1.2.0` in an answer doesn't mean that `1.3.0` is safe. When a
-later request fails, the vulnerability is still reported, with `fixUnknown: true`. A registry that
+later request fails, the vulnerability is still reported, with `fixUnknown: true`. An answer with
+status 200 that is no list of advisories, such as `{"error": "…"}`, is a failed request too. A registry that
 closes a kept connection just as a request goes out hasn't failed it: inup asks again, unless a proxy
 variable such as `HTTPS_PROXY` is set.
 
@@ -254,12 +261,51 @@ Any other dependency with the name of one of the repo's own packages (the `name`
 
 ## `UnreadableManifest`
 
-A `package.json` the scan found but could not read. Nothing it declares was checked, so its dependencies are absent from `outdated` just like up-to-date ones. inup also writes a warning to stderr.
+A `package.json` the scan found but could not read, or the `pnpm-workspace.yaml` that the
+`catalog:` references in them point into: broken YAML, no read permission, or a default catalog that
+is defined twice, which pnpm refuses too. Nothing it declares was checked, so those dependencies are
+absent from `outdated` just like up-to-date ones. inup also writes a warning to stderr, and `--check`
+exits `2`.
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `packageJsonPath` | `string` | Absolute path of the file. |
 | `reason` | `string` | Why it could not be read, such as the JSON syntax error. |
+
+## `UnreadableFolder`
+
+A folder the scan could not open, for example one that a container or `sudo` left behind. Whether
+there is a `package.json` in it, nobody can tell. inup also writes a warning to stderr. It does not
+make `--check` fail. A folder that [`exclude`](configuration.md#exclude) leaves out is not opened,
+and not listed.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `path` | `string` | Absolute path of the folder. |
+| `reason` | `string` | The error code, such as `EACCES`. |
+
+## `Skipped`
+
+A dependency that was not checked because of what is declared for it, so nothing is known about its
+updates:
+
+- a range that is not a single version, such as `1.x`, `^1.2`, `^17 || ^18` or `>=1 <2`: inup
+  [leaves these as written](faq.md#what-gets-left-untouched). `*`, tags, `workspace:`, `npm:`, git,
+  URL and path specifiers are not listed.
+- a `catalog:` reference without an entry in `pnpm-workspace.yaml`. inup reads catalogs from that
+  file only, so those of `.yarnrc.yml` and of Bun's `package.json` are listed here too.
+
+Such a declaration is not part of `summary.total`, is never written by `--apply`, and does not make
+`--check` fail. A catalog entry is listed once, however many packages use it.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `name` | `string` | Package name. |
+| `current` | `string` | The specifier as it is written. |
+| `type` | `string` | Dependency type. |
+| `packageJsonPath` | `string` | File it is written in — `pnpm-workspace.yaml` for a range in a catalog. |
+| `catalog` | `string?` | Present only for pnpm catalog entries: the catalog name. |
+| `reason` | `string` | Why it was not checked. |
 
 ## `NotInstalled`
 
@@ -346,6 +392,8 @@ itself: it is free of them when `clears` equals the `count` of the vulnerability
     "heldByCooldown": 1,
     "failed": 0,
     "unreadable": 0,
+    "unreadableFolders": 0,
+    "skipped": 1,
     "applied": 0
   },
   "outdated": [
@@ -465,6 +513,16 @@ itself: it is free of them when `clears` equals the `count` of the vulnerability
   "failed": [],
   "unaudited": [],
   "unreadable": [],
+  "unreadableFolders": [],
+  "skipped": [
+    {
+      "name": "react-dom",
+      "current": "18.x",
+      "type": "dependencies",
+      "packageJsonPath": "/home/me/project/package.json",
+      "reason": "it is not a single version, so inup leaves it as written"
+    }
+  ],
   "ignored": [],
   "cooldown": {
     "minimumReleaseAge": 1440,

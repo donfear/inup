@@ -21,7 +21,12 @@ import {
   type VersionAdvisory,
 } from '../audit'
 import type { ReleaseHistory } from '../changelog'
-import type { UnreadableManifest } from '../upgrade'
+import {
+  type SkippedDependency,
+  type UnreadableFolder,
+  type UnreadableManifest,
+  uncheckedSummary,
+} from '../upgrade'
 import {
   type ApplyTarget,
   HEADLESS_SCHEMA_VERSION,
@@ -54,6 +59,9 @@ export interface HeadlessRunFindings {
   /** Each registry that did not answer about the declared versions it serves. */
   auditFailures?: AuditFailure[]
   unreadable?: UnreadableManifest[]
+  unreadableFolders?: UnreadableFolder[]
+  /** The declarations that were not checked because of what they say. */
+  skipped?: SkippedDependency[]
   /** The names the ignore list left out. */
   ignored?: string[]
   changelogs?: ReleaseHistory[]
@@ -105,6 +113,8 @@ export function buildHeadlessReport(
     cooldown,
     auditFailures = [],
     unreadable = [],
+    unreadableFolders = [],
+    skipped = [],
     ignored = [],
     changelogs,
     notInstalled,
@@ -196,6 +206,8 @@ export function buildHeadlessReport(
       // workspaces declare it.
       failed: failedLookupNames(all).length,
       unreadable: unreadable.length,
+      unreadableFolders: unreadableFolders.length,
+      skipped: skipped.length,
       applied: outdated.filter((pkg) => pkg.applied !== undefined).length,
     },
     outdated: outdated.map((pkg) => {
@@ -242,6 +254,8 @@ export function buildHeadlessReport(
       packages: [...new Set(packages.map(({ name }) => name))].sort(comparePackageNames),
     })),
     unreadable,
+    unreadableFolders,
+    skipped,
     ignored,
     ...(notInstalled ? { notInstalled } : {}),
     ...(cooldown ? { cooldown } : {}),
@@ -283,7 +297,7 @@ export function renderPlainReport(
   all: PackageInfo[] = outdated,
   findings: HeadlessRunFindings = {}
 ): string {
-  const { cooldown, auditFailures = [], unreadable = [], ignored = [] } = findings
+  const { cooldown, auditFailures = [], ignored = [] } = findings
   const failed = failedLookupNames(all).length
   const notices = cooldown
     ? describeCooldownNotices(cooldownNotices(vulnerabilities), cooldown)
@@ -300,15 +314,9 @@ export function renderPlainReport(
 
   if (outdated.length === 0) {
     // "Up to date" would be a lie while there is a vulnerability to do something about or a newer
-    // version that is not on offer, and cannot be known at all for a package whose registry lookup
-    // failed, or in a file that can't be read.
-    const unknown = [
-      ...(failed > 0 ? [`${failed} package(s) could not be checked`] : []),
-      ...(unreadable.length > 0
-        ? [`${unreadable.length} package.json file(s) could not be read`]
-        : []),
-    ]
-    if (unknown.length > 0) blocks.push([`No updates found, but ${unknown.join(' and ')}.`])
+    // version that is not on offer, and cannot be known at all for what was not checked.
+    const unchecked = uncheckedSummary({ ...findings, failed })
+    if (unchecked) blocks.push([`${unchecked}.`])
     else if (open.length > 0 || notOffered.length > 0) blocks.push(['No updates found.'])
     else if (notices.length === 0) {
       blocks.push(['All dependencies are up to date — no upgrades needed.'])

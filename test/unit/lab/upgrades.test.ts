@@ -5,6 +5,7 @@ import {
   changesOf,
   installsOf,
   mainFinding,
+  outdatedButSkipped,
   randomUpgrade,
   render,
   repeatable,
@@ -109,6 +110,30 @@ describe('upgradeOf', () => {
     }
     expect([to(), to('pnpm@10.34.10')]).toEqual([null, null])
     expect([to('pnpm@11.0.0'), to('pnpm@12.21.0')]).toEqual(['1.9.0', '1.9.0'])
+  })
+})
+
+describe('outdatedButSkipped', () => {
+  const left = (more: Partial<UpgradeCase>) =>
+    outdatedButSkipped({
+      manager: 'npm',
+      target: 'minor',
+      how: 'apply',
+      catalogs: [],
+      manifests: [{ dir: '', declares: [{ type: 'dependencies', name: 'pkg', spec: '1.x' }] }],
+      packages: { pkg: { '1.0.0': 400, '2.0.0': 400 } },
+      ...more,
+    })
+
+  it('names a range with newer versions outside of it', () => {
+    expect(left({})).toEqual(['pkg@1.x'])
+    expect(left({ only: ['pkg'] })).toEqual(['pkg@1.x'])
+  })
+
+  // What the run is limited to and what it ignores, nobody asked about.
+  it('leaves what --only and the ignore list leave out', () => {
+    expect(left({ only: ['@acme/*'] })).toEqual([])
+    expect(left({ ignore: ['pkg'] })).toEqual([])
   })
 })
 
@@ -427,10 +452,12 @@ describe('mainFinding', () => {
 
 describe('knownFailure', () => {
   it('goes by the check and by everything the entry names', () => {
-    const missing = KNOWN.find(({ traits }) => traits.includes('catalog'))
-    expect(knownFailure('silent-skip', ['catalog', 'tabs'])).toBe(missing)
-    expect(knownFailure('wrong-version', ['catalog'])).toBeUndefined()
-    expect(knownFailure('silent-skip', ['tabs'])).toBeUndefined()
+    const patched = KNOWN.find(({ check }) => check === 'not-upgraded')
+    const traits = patched?.traits ?? []
+    expect(patched).toBeDefined()
+    expect(knownFailure('not-upgraded', [...traits, 'tabs'])).toBe(patched)
+    expect(knownFailure('silent-skip', traits)).toBeUndefined()
+    expect(knownFailure('not-upgraded', ['tabs'])).toBeUndefined()
   })
 
   it('takes any wrong version for the known one when the whole file is one line', () => {

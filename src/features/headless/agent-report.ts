@@ -1,6 +1,7 @@
 import * as semver from 'semver'
 import { formatAge } from '../../shared/duration'
 import { checkNodeEngineCompatibility } from '../../shared/engines'
+import { inWords } from '../../shared/list-names'
 import { describeNotOffered } from '../../shared/offers'
 import { isPackageName } from '../../shared/package-names'
 import type { RegistryRefusal } from '../../shared/registry/registry-config'
@@ -452,9 +453,9 @@ function noInstallLines({ notInstalled = [] }: HeadlessReport): string[] {
   ]
 }
 
-/** `a, b and c` */
-const inWords = (parts: string[]) =>
-  parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+/** Whether every file that could not be read is a package.json: only those can be left out. */
+const isOnlyManifests = ({ unreadable }: HeadlessReport) =>
+  unreadable.every(({ packageJsonPath }) => !packageJsonPath.endsWith('pnpm-workspace.yaml'))
 
 function headline(
   report: HeadlessReport,
@@ -499,11 +500,20 @@ function headline(
     nothingKnown && !onlyOne
       ? `none of the ${summary.failed} packages could be checked`
       : `${onlyOne ? 'the package' : packages(summary.failed)} could not be checked`
-  const { unreadable } = summary
+  const { unreadable, unreadableFolders, skipped } = summary
+  const file = isOnlyManifests(report) ? 'package.json file' : 'file'
   const gaps = inWords([
     ...(summary.failed > 0 ? [`${unchecked}${own.length > 0 ? ' for updates' : ''}`] : []),
+    ...(skipped > 0
+      ? [
+          `${skipped} declared ${skipped === 1 ? 'dependency was' : 'dependencies were'} not checked`,
+        ]
+      : []),
     ...(unreadable > 0
-      ? [`${unreadable} package.json file${unreadable === 1 ? '' : 's'} could not be read`]
+      ? [`${unreadable} ${file}${unreadable === 1 ? '' : 's'} could not be read`]
+      : []),
+    ...(unreadableFolders > 0
+      ? [`${unreadableFolders} folder${unreadableFolders === 1 ? '' : 's'} could not be opened`]
       : []),
     ...(ignored.length > 0
       ? [`${ignored.length} ignored package${ignored.length === 1 ? ' was' : 's were'} not checked`]
@@ -512,7 +522,7 @@ function headline(
   if (own.length === 0) {
     if (!gaps) {
       lines.push(apply ? `No updates left${scope}.` : `${scanned}${scope}: no updates.`)
-    } else if (nothingKnown) {
+    } else if (nothingKnown || (summary.total === 0 && skipped > 0)) {
       lines.push(
         apply
           ? `Updates${scope} unknown: ${gaps}.`
@@ -680,7 +690,9 @@ function nextSteps(
   }
   if (summary.unreadable > 0) {
     steps.push(
-      '- Fix each package.json that could not be read, then run inup again. One that is broken on purpose, such as a test fixture, can be left out with "exclude" in the config file.'
+      isOnlyManifests(report)
+        ? '- Fix each package.json that could not be read, then run inup again. One that is broken on purpose, such as a test fixture, can be left out with "exclude" in the config file.'
+        : '- Fix each file that could not be read, then run inup again.'
     )
   }
   if (steps.some((step) => step.startsWith('- `inup'))) {
@@ -769,7 +781,7 @@ function notOfferedLines({ notOffered }: HeadlessReport): string[] {
 }
 
 function uncheckedLines(
-  { failed, unaudited, unreadable, ignored }: HeadlessReport,
+  { failed, unaudited, unreadable, unreadableFolders, skipped, ignored }: HeadlessReport,
   rows: Row[],
   refused: RegistryRefusal[] = []
 ): string[] {
@@ -798,9 +810,16 @@ function uncheckedLines(
       'Vulnerabilities of the installed and the newer versions unknown, the advisory request failed',
       halfAudited.map(({ name }) => name)
     ),
+    ...[...new Set(skipped.map(({ reason }) => reason))].flatMap((why) =>
+      line(
+        `Updates unknown, ${why}`,
+        skipped.flatMap(({ name, current, reason }) => (reason === why ? `${name} ${current}` : []))
+      )
+    ),
     ...unreadable.map(
       ({ packageJsonPath, reason }) => `- ${packageJsonPath} could not be read: ${reason}`
     ),
+    ...unreadableFolders.map(({ path, reason }) => `- ${path} could not be opened: ${reason}`),
     ...line(
       'Ignored by the config, so neither updates nor vulnerabilities were looked up',
       ignored

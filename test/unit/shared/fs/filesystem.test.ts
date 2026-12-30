@@ -17,6 +17,7 @@ import {
   findPackageJson,
   readPackageJson,
 } from '../../../../src/shared/fs'
+import { readFolder } from '../../../../src/shared/fs/folders'
 import { shuffleDisk } from '../../../helpers/shuffled-disk.cjs'
 
 describe('filesystem utils', () => {
@@ -655,6 +656,55 @@ describe('filesystem utils', () => {
       } finally {
         chmodSync(join(testDir, 'locked'), 0o755)
       }
+    })
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'names each folder that it cannot list',
+      async () => {
+        mkdirSync(join(testDir, 'sub', 'locked'), { recursive: true })
+        mkdirSync(join(testDir, 'open'))
+        chmodSync(join(testDir, 'sub', 'locked'), 0o000)
+        const unreadable: Array<[string, string]> = []
+        try {
+          await findAllPackageJsonFilesAsync(testDir, [], 10, undefined, {
+            onUnreadableDir: (path, reason) => unreadable.push([path, reason]),
+          })
+        } finally {
+          chmodSync(join(testDir, 'sub', 'locked'), 0o755)
+        }
+
+        expect(unreadable).toEqual([[join(testDir, 'sub', 'locked'), 'EACCES']])
+      }
+    )
+
+    it('says nothing of a folder that is gone when it comes to it', async () => {
+      mkdirSync(join(testDir, 'gone'))
+      const unreadable: string[] = []
+
+      await findAllPackageJsonFilesAsync(testDir, [], 10, undefined, {
+        onUnreadableDir: (path) => unreadable.push(path),
+        readFolder: async (folder) => {
+          if (folder.endsWith('gone')) {
+            rmSync(folder, { recursive: true })
+            return null
+          }
+          return readFolder(folder)
+        },
+      })
+
+      expect(unreadable).toEqual([])
+    })
+
+    it('names a folder whose listing failed once', async () => {
+      mkdirSync(join(testDir, 'busy'))
+      const unreadable: string[] = []
+
+      await findAllPackageJsonFilesAsync(testDir, [], 10, undefined, {
+        onUnreadableDir: (path, reason) => unreadable.push(`${path}: ${reason}`),
+        readFolder: async (folder) => (folder.endsWith('busy') ? null : readFolder(folder)),
+      })
+
+      expect(unreadable).toEqual([`${join(testDir, 'busy')}: the listing failed`])
     })
 
     it('rejects the scan when the progress callback throws mid-run', async () => {

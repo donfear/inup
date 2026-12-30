@@ -29,12 +29,6 @@ function known(check: string, why: string, special: Partial<UpgradeCase>): Known
 }
 
 export const KNOWN: Known[] = [
-  known('silent-skip', 'says "up to date" and nothing of a range it left alone, as 1.x', {
-    ...root('1.x'),
-  }),
-  known('silent-skip', 'says "up to date" and nothing of a catalog that is missing', {
-    ...root('catalog:'),
-  }),
   known('not-upgraded', 'a patch for one version holds back the upgrade of another', {
     ...{ manager: 'pnpm', patches: ['pkg@1.1.0'] },
     manifests: [

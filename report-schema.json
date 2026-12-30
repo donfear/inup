@@ -13,6 +13,8 @@
     "failed",
     "unaudited",
     "unreadable",
+    "unreadableFolders",
+    "skipped",
     "ignored"
   ],
   "properties": {
@@ -33,6 +35,8 @@
         "heldByCooldown",
         "failed",
         "unreadable",
+        "unreadableFolders",
+        "skipped",
         "applied"
       ],
       "properties": {
@@ -85,7 +89,17 @@
         "unreadable": {
           "type": "integer",
           "minimum": 0,
-          "description": "package.json files that could not be read."
+          "description": "Files that could not be read: package.json files, and the pnpm-workspace.yaml with the catalogs. `unreadable` names them."
+        },
+        "unreadableFolders": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Folders that could not be opened. `unreadableFolders` names them."
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Entries in `skipped`: declarations that were not checked because of what they say. They are not part of `total`."
         },
         "applied": {
           "type": "integer",
@@ -164,7 +178,7 @@
     },
     "unreadable": {
       "type": "array",
-      "description": "package.json files that could not be read: nothing they declare was checked.",
+      "description": "package.json files, and the pnpm-workspace.yaml with the catalogs, that could not be read: nothing they declare was checked.",
       "items": {
         "type": "object",
         "description": "One file.",
@@ -180,6 +194,74 @@
           "reason": {
             "type": "string",
             "description": "Why it could not be read."
+          }
+        }
+      }
+    },
+    "unreadableFolders": {
+      "type": "array",
+      "description": "The folders that could not be opened: packages in them were not found. Not a reason for --check to fail.",
+      "items": {
+        "type": "object",
+        "description": "One folder.",
+        "required": [
+          "path",
+          "reason"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the folder."
+          },
+          "reason": {
+            "type": "string",
+            "description": "The error code, such as EACCES."
+          }
+        }
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "description": "The declarations of registry packages that were not checked because of what they say: a range that is not a single version, such as 1.x, or a `catalog:` reference without an entry. Nothing is known about their updates. One entry per file that declares it, a catalog entry once. Not a reason for --check to fail.",
+      "items": {
+        "type": "object",
+        "description": "One declaration.",
+        "required": [
+          "name",
+          "current",
+          "type",
+          "packageJsonPath",
+          "reason"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The package."
+          },
+          "current": {
+            "type": "string",
+            "description": "The specifier as it is written."
+          },
+          "type": {
+            "enum": [
+              "dependencies",
+              "devDependencies",
+              "optionalDependencies",
+              "peerDependencies"
+            ],
+            "description": "The section of package.json that declares it."
+          },
+          "packageJsonPath": {
+            "type": "string",
+            "description": "Absolute path of the file it is written in: a package.json, or pnpm-workspace.yaml for a range in a catalog."
+          },
+          "catalog": {
+            "type": "string",
+            "description": "The pnpm catalog the range is defined in. Absent for one declared in a package.json."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it was not checked."
           }
         }
       }

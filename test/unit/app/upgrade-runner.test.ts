@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   hasPackageJson: vi.fn(),
   getCooldownDiagnostics: vi.fn(() => null),
   getUnreadableManifests: vi.fn(() => []),
+  getUnreadableFolders: vi.fn(() => []),
+  getSkippedDependencies: vi.fn(() => []),
   selectPackagesToUpgradeProgressive: vi.fn(),
   confirmUpgrade: vi.fn(),
   upgradePackages: vi.fn(),
@@ -41,6 +43,8 @@ vi.mock('../../../src/features/upgrade/package-detector', () => ({
     getCooldownDiagnostics = mocks.getCooldownDiagnostics
     installPlaces = 'the places of the scan'
     getUnreadableManifests = mocks.getUnreadableManifests
+    getUnreadableFolders = mocks.getUnreadableFolders
+    getSkippedDependencies = mocks.getSkippedDependencies
   },
 }))
 

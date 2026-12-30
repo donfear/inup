@@ -74,6 +74,8 @@ The [release-age cooldown](configuration.md#minimumreleaseage) comes on top: whi
 
 Dependencies declared as `catalog:` / `catalog:<name>` are resolved from `pnpm-workspace.yaml`; `--apply` writes the new range back into that file (comments and formatting preserved), and in `--json` output such entries carry a `"catalog"` field with their `packageJsonPath` pointing at `pnpm-workspace.yaml`.
 
+When that file can't be used (broken YAML, no read permission, the default catalog defined twice) and a `package.json` refers to a catalog, the file is listed in [`unreadable`](json-schema.md#unreadablemanifest) and `--check` exits `2`. A reference to an entry that isn't there is listed in [`skipped`](json-schema.md#skipped).
+
 ## The JSON report
 
 Each reported package carries its health signals:
@@ -105,7 +107,7 @@ With `--json`, stdout carries **only** the JSON document; all progress and warni
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | Up to date |
+| `0` | Nothing to update among what was checked. What was left out is named, see below |
 | `1` | Updates exist, the cooldown holds back a security fix, or a vulnerable version without a fix is itself inside the cooldown (`--check`) |
 | `2` | Error, including an unknown flag or an invalid flag value, or a registry lookup failed or a `package.json` could not be read (`--check`) |
 | `130` / `143` | Cancelled (Ctrl+C / `SIGTERM`) |
@@ -113,5 +115,7 @@ With `--json`, stdout carries **only** the JSON document; all progress and warni
 A package inup could not look up — registry down, token expired, or not published — is never counted as up to date. It is listed in the report's [`failed`](json-schema.md#failedlookup) array, named in a warning on stderr, and makes `--check` exit `2` even when updates also exist, since the check could not be completed.
 
 The same goes for a `package.json` that can't be read, because of a stray comma for example: it is in the report's [`unreadable`](json-schema.md#unreadablemanifest) array and in a warning on stderr, and `--check` exits `2`. If a file is broken on purpose, such as a test fixture, add its folder to [`exclude`](configuration.md#exclude) in the config file. When it is the `package.json` of the directory inup runs in, every run stops with exit code `2`.
+
+Two things are named without failing `--check`, because both are often there on purpose: a range that is not a single version, such as `1.x`, and a `catalog:` reference without an entry ([`skipped`](json-schema.md#skipped)), and a folder that can't be opened ([`unreadableFolders`](json-schema.md#unreadablefolder)). inup never calls a run with any of them up to date.
 
 For scheduled upgrades with a rolling pull request, use the [GitHub Action](github-action.md).

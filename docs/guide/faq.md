@@ -23,7 +23,9 @@ A few things cause inup to skip something:
 - **Default skip list** — inup does not descend into `node_modules`, `dist`, `build`, `coverage`, `out`, `lib`, `es`, `esm`, or `cjs`, nor into directories whose name starts with `.` or `__` (`.yarn`, `__fixtures__`, `__mocks__`, …). If a real package lives under one of those (e.g. `lib/`), add it to `scanDirs` in the config file.
 - **Links that lead out of the folder** — a linked folder or `package.json` whose real place is outside the folder inup runs in belongs to another project, so inup neither checks nor changes it. A line on stderr names it. Links that stay inside are followed.
 - **Scan depth** — package discovery stops at `--max-depth` (default `10`) directories deep.
-- **Specifiers inup can't bump safely** — only a plain version (`1.2.3`, `^1.2.3`, `~1.2.3`, `>=1.2.3`, `=1.2.3`) is upgraded. Ranges such as `^17.0.0 || ^18.0.0`, `>=1.2.0 <2.0.0` or `1.x`, tags such as `latest`, and `workspace:`, `npm:`, `patch:`, git, URL or path specs are left as written and not listed.
+- **Specifiers inup can't bump safely** — only a plain version (`1.2.3`, `^1.2.3`, `~1.2.3`, `>=1.2.3`, `=1.2.3`) is upgraded. Ranges such as `^17.0.0 || ^18.0.0`, `>=1.2.0 <2.0.0` or `1.x`, tags such as `latest`, and `workspace:`, `npm:`, `patch:`, git, URL or path specs are left as written. A range is named as not checked (a warning, and `skipped` in [the JSON report](json-schema.md#skipped)), so that it doesn't pass for up to date. The others are not listed, and neither is `*`.
+- **A `catalog:` reference without an entry** — inup reads catalogs from `pnpm-workspace.yaml` only. A reference it finds no entry for is named as not checked, also with the catalogs of Yarn or Bun.
+- **A folder that can't be opened** — named in a warning and in `unreadableFolders`. `--check` doesn't fail for it.
 - **Packages of your own workspace** — a dependency by version that your package manager links to one of them. See below.
 
 ## What about dependencies between the packages of my workspace?
