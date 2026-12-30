@@ -7,9 +7,11 @@ import {
   etagCacheDir,
   etagFileFor,
   readEtag,
+  readKept,
   setEtagCacheEnabled,
   setEtagCacheRoot,
   writeEtag,
+  writeKept,
 } from '../../../../src/shared/http/etag-store'
 
 const data = { latestVersion: '2.0.0', allVersions: ['2.0.0', '1.0.0'] }
@@ -177,5 +179,40 @@ describe('etag-store corruption handling', () => {
     }
 
     expect(readEtag('/invalid-pkg')).toBeNull()
+  })
+})
+
+describe('what is kept', () => {
+  it('comes back as it was written', () => {
+    expect(readKept('asked:here')).toBeUndefined()
+    writeKept('asked:here', { rounds: [] })
+    expect(readKept('asked:here')).toEqual({ rounds: [] })
+    expect(readKept('asked:there')).toBeUndefined()
+  })
+
+  it('reads as none when the file is not JSON or too big to be one of ours', () => {
+    const file = etagFileFor('asked:here') as string
+    writeFileSync(file, '{"rounds":')
+    expect(readKept('asked:here')).toBeUndefined()
+    writeFileSync(file, JSON.stringify({ rounds: 'a'.repeat(1024 * 1024) }))
+    expect(readKept('asked:here')).toBeUndefined()
+  })
+
+  it('is neither written nor read when the cache is off', () => {
+    writeKept('asked:here', 1)
+    setEtagCacheEnabled(false)
+    expect(readKept('asked:here')).toBeUndefined()
+    writeKept('asked:there', 2)
+    setEtagCacheEnabled(true)
+    expect(readKept('asked:here')).toBe(1)
+    expect(readKept('asked:there')).toBeUndefined()
+  })
+
+  it('is given up on when the cache cannot be written', () => {
+    const blocker = join(testRoot, 'a-file')
+    writeFileSync(blocker, '')
+    setEtagCacheRoot(blocker)
+    expect(() => writeKept('asked:here', 1)).not.toThrow()
+    expect(readKept('asked:here')).toBeUndefined()
   })
 })

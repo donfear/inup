@@ -1,4 +1,4 @@
-import { dirname } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import chalk from 'chalk'
 import { packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
@@ -11,6 +11,7 @@ import { ConsoleUtils } from '../../shared/terminal'
 import type { PackageInfo, PackageUpgradeChoice, UpgradeOptions } from '../../shared/types'
 import { applyVersionPrefix, findHighestPatchVersion } from '../../shared/versions'
 import {
+  AskedAhead,
   type AuditFailure,
   type AuditPackageInput,
   auditKey,
@@ -87,6 +88,14 @@ export class HeadlessRunner {
       // run warns about it at the end, and the report names the packages it left unchecked.
       let audited: Promise<KnownAdvisories> | undefined
       const auditFailures: AuditFailure[] = []
+      // A second request follows, about versions that only the lookups name. What a run before
+      // had to ask goes out with the first, so it is rarely waited for. Not with --apply, which asks
+      // about what the install left behind.
+      const cwd = this.options?.cwd ?? process.cwd()
+      const ahead =
+        audit && !options.apply
+          ? new AskedAhead(`${options.agent ? 'agent' : 'report'}:${resolve(cwd)}`)
+          : undefined
       let packages: PackageInfo[] = []
       await this.detector.streamOutdatedPackages((event) => {
         if (event.type === 'warning') {
@@ -116,6 +125,7 @@ export class HeadlessRunner {
           }
         } else if (event.type === 'initial' && audit) {
           audited = auditDeclared(event.payload.declaredVersions, auditFailures)
+          ahead?.recall(event.payload.declaredVersions)
         } else if (event.type === 'complete') {
           packages = event.payload.packages
           ConsoleUtils.clearProgress()
@@ -171,7 +181,7 @@ export class HeadlessRunner {
       try {
         if (choices.size > 0) await this.applyUpgrades(choices, options)
       } finally {
-        assessed = await this.assess(known, packages, outdated, options)
+        assessed = await this.assess(known, packages, outdated, options, ahead)
         // Last, below the install's own output, and also when the install failed. The plain report
         // says it on stdout.
         if (!plain) this.warnAboutOpenHoles(assessed.vulnerabilities)
@@ -200,7 +210,6 @@ export class HeadlessRunner {
           audit ? vulnerabilities : null,
           findings
         )
-        const cwd = this.options?.cwd ?? process.cwd()
         console.log(
           options.json
             ? JSON.stringify(report, null, 2)
@@ -258,7 +267,8 @@ export class HeadlessRunner {
     known: KnownAdvisories,
     packages: PackageInfo[],
     outdated: PackageInfo[],
-    { agent }: HeadlessOptions
+    { agent }: HeadlessOptions,
+    ahead: AskedAhead | undefined
   ): Promise<Assessed> {
     const vulnerable = packages.filter((pkg) => known.of(pkg.name, pkg.currentVersion)?.length)
     const shown = agent
@@ -266,17 +276,22 @@ export class HeadlessRunner {
       : vulnerable
     const installed = this.findInstalled(shown)
     const failures: AuditFailure[] = []
-    await known.ask(
+    const first = await known.ask(
       shown.map((pkg) => ({
         name: pkg.name,
         versions: versionsInQuestion(pkg, installed.get(pkg)),
       })),
-      (failure) => failures.push(failure)
+      (failure) => failures.push(failure),
+      { ahead }
     )
     // Rarely any: only when nothing on offer fixes a hole.
-    await known.ask(remainingQuestions(packages, known, installed), (failure) =>
-      failures.push(failure)
+    const second = await known.ask(
+      remainingQuestions(packages, known, installed),
+      (failure) => failures.push(failure),
+      { ahead }
     )
+    ahead?.remember([first, second])
+    ahead?.stop()
     warnAboutFailedAudit(
       'the installed and the newer versions could not be checked for vulnerabilities',
       failures

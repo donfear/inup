@@ -67,6 +67,12 @@ vi.mock('../../../../src/shared/package-manager', () => ({
   },
 }))
 
+// The registry config of this machine has no say: with no registry, nothing is remembered.
+vi.mock('../../../../src/shared/registry/registry-config', async (original) => ({
+  ...(await original<typeof import('../../../../src/shared/registry/registry-config')>()),
+  registryTargetFor: () => null,
+}))
+
 vi.mock('../../../../src/features/audit/vulnerability-checker', () => ({
   fetchVulnerabilities: mocks.fetchVulnerabilities,
 }))
