@@ -130,13 +130,14 @@ could be. inup also writes a warning to stderr naming each registry that failed.
 The first request is about the declared version of every package. When one of them is vulnerable,
 inup asks again, about the installed and the newer versions of those, because a registry only answers
 for the versions it is asked about: `<1.2.0` in an answer doesn't mean that `1.3.0` is safe. When a
-later request fails, the vulnerability is still reported, with `fixUnknown: true`. A first run sends that
-question once it has looked those packages up, and a later run of the same project sends it at the
-start, so that it rarely waits for it. inup keeps the question
-in its cache for this: package names and versions, and a hash that tells their registry from others,
-never an address or an answer. A registry that
+later request fails, the vulnerability is still reported, with `fixUnknown: true`. A registry that
 closes a kept connection just as a request goes out hasn't failed it: inup asks again, unless a proxy
 variable such as `HTTPS_PROXY` is set.
+
+A first run sends the second question once it has looked those packages up. A later run of the same
+project sends it at the start, so that it rarely waits for the answer. For this, inup keeps the
+question in its cache: package names and versions, and a hash that tells their registry from others,
+never an address or an answer.
 
 ## `VulnerableWithoutUpdate`
 
