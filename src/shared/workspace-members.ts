@@ -221,13 +221,19 @@ export class WorkspaceMembers {
 
     const described = (member: Member) =>
       `${shown(this.cwd, member.folder)} ${member.version ? `is ${member.version}` : 'has no version'}`
+    // Of a peer range that isn't a single version nobody is told: it says what a library works
+    // with.
+    const quiet = type === 'peerDependencies' && !isSimpleVersionSpecifier(spec)
+    const withhold = (why: string): MemberUse => {
+      if (!quiet) this.withheld.add(`${where}: ${why}`)
+      return 'withheld'
+    }
     const untold = own.find(({ fits, links }) => fits && links === undefined)
     if (untold) {
-      this.withheld.add(
-        `${where}: ${described(untold.member)}, and only "packageManager" in package.json can say ` +
+      return withhold(
+        `${described(untold.member)}, and only "packageManager" in package.json can say ` +
           `whether this ${untold.packageManager} links it`
       )
-      return 'withheld'
     }
     // A private member that the range fits is kept from the registry for everything in the
     // workspace's folder. For a version it does not have, the package managers ask the registry.
@@ -236,10 +242,7 @@ export class WorkspaceMembers {
       .flatMap(([, { members }]) => members.get(name) ?? [])
       .find((member) => member.private && member.folder !== folder && fits(member))
     const secret = own.find((one) => one.fits && one.member.private)?.member ?? inside
-    if (secret) {
-      this.withheld.add(`${where}: ${described(secret)} and private, and is not linked here`)
-      return 'withheld'
-    }
+    if (secret) return withhold(`${described(secret)} and private, and is not linked here`)
     // A peer range installs nothing, so no other code comes in with it. Of a range that isn't a
     // single version nothing is asked, so there is nothing to say where it comes from.
     if (own.length > 0 && type !== 'peerDependencies' && isSimpleVersionSpecifier(spec)) {

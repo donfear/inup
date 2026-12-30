@@ -494,11 +494,12 @@ export class PackageDetector {
           seenWorkspaceRefs.add(key)
           debugLog.info('PackageDetector', `skipping unsupported specifier: ${key}`)
         }
-        // A range on a member that is linked is taken from its folder, like a plain version.
+        // A range on a member that is linked is taken from its folder, like a plain version. One
+        // whose name is kept from the registry was not checked either.
         if (
           isUncheckedRange(dep.version) &&
           isAskedFor(dep.name) &&
-          members.use(dep.packageJsonPath, dep.name, dep.version, dep.type) === 'registry'
+          members.use(dep.packageJsonPath, dep.name, dep.version, dep.type) !== 'linked'
         ) {
           leftOut.push({ dep, reason: NOT_ONE_VERSION })
         }

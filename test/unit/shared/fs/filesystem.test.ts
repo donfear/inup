@@ -677,6 +677,26 @@ describe('filesystem utils', () => {
       }
     )
 
+    // Such a folder lists what is in it, but nothing below it can be reached. Of a name beyond
+    // ASCII the real path is asked for first, and that already fails.
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each(['inner', 'innér'])(
+      'names a folder below one that it can list but not enter: %s',
+      async (name) => {
+        mkdirSync(join(testDir, 'ro', name), { recursive: true })
+        chmodSync(join(testDir, 'ro'), 0o400)
+        const unreadable: Array<[string, string]> = []
+        try {
+          await findAllPackageJsonFilesAsync(testDir, [], 10, undefined, {
+            onUnreadableDir: (path, reason) => unreadable.push([path, reason]),
+          })
+        } finally {
+          chmodSync(join(testDir, 'ro'), 0o755)
+        }
+
+        expect(unreadable).toEqual([[join(testDir, 'ro', name), 'EACCES']])
+      }
+    )
+
     it('says nothing of a folder that is gone when it comes to it', async () => {
       mkdirSync(join(testDir, 'gone'))
       const unreadable: string[] = []

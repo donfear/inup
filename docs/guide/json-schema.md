@@ -255,7 +255,7 @@ Like `heldByCooldown`, the array carries one entry per location and `summary.fai
 | `packageJsonPath` | `string` | File the range is declared in — `pnpm-workspace.yaml` for catalog entries. |
 | `catalog` | `string?` | Present only for pnpm catalog entries: the catalog name. |
 
-A dependency that your package manager links to a package of the workspace is not looked up and appears nowhere in the report. One whose range fits a private package of the workspace but is not linked, or one where that can't be told, is in `failed`, because its name is not sent to a registry ([which ones are linked](faq.md#what-about-dependencies-between-the-packages-of-my-workspace)).
+A dependency that your package manager links to a package of the workspace is not looked up and appears nowhere in the report. One whose range fits a private package of the workspace but is not linked, or one where that can't be told, is in `failed`, because its name is not sent to a registry (a range that is not a single version is in `skipped`, like any other) ([which ones are linked](faq.md#what-about-dependencies-between-the-packages-of-my-workspace)).
 
 Any other dependency with the name of one of the repo's own packages (the `name` of any `package.json` inup scanned) is looked up. If that fails, it is not listed: such a package is often private and never published, so the registry not having it is expected.
 
@@ -540,5 +540,5 @@ With `--json`, stdout carries **only** the JSON document — all progress, warni
 | --- | --- |
 | `0` | Up to date |
 | `1` | Updates exist, the cooldown holds back a security fix, or a vulnerable version without a fix is itself inside the cooldown (with `--check`) |
-| `2` | Error, including an unknown flag or an invalid flag value, or (with `--check`) a registry lookup failed or a `package.json` could not be read — even when updates also exist |
+| `2` | Error, including an unknown flag or an invalid flag value, or (with `--check`) a registry lookup failed or a `package.json`, or a `pnpm-workspace.yaml` that a `catalog:` reference needs, could not be read — even when updates also exist |
 | `130` / `143` | Cancelled (Ctrl+C / `SIGTERM`) |

@@ -491,6 +491,88 @@ describe('a range that no workspace package of that name fits', () => {
   })
 })
 
+describe('a workspace package of that name that is private and not linked', () => {
+  const NOT_SENT = 'packages/ui is 1.0.0 and private, and is not linked here'
+  const setups: Array<[string, () => void]> = [
+    [
+      'pnpm',
+      () => {
+        write('package.json', { name: 'r', private: true, packageManager: 'pnpm@10.0.0' })
+        write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n")
+      },
+    ],
+    [
+      'no packageManager and no lockfile',
+      () => write('package.json', { name: 'r', private: true }),
+    ],
+  ]
+  const member = (dependencies: Record<string, unknown>) => {
+    write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n')
+    write('packages/ui/package.json', { name: '@acme/ui', private: true, version: '1.0.0' })
+    write('packages/a/package.json', { name: 'a', ...dependencies })
+  }
+
+  beforeEach(() => {
+    rmSync(at('package-lock.json'))
+  })
+
+  describe.each(setups)('with %s', (_, setup) => {
+    beforeEach(setup)
+
+    it.each(['1.x', '^1'])('lists the range %s as not checked', async (range) => {
+      member({ dependencies: { '@acme/ui': range } })
+
+      const run = await report({ check: true })
+      const plain = await inup({ check: true })
+      const agent = await inup({ agent: true })
+
+      expect(
+        run.report.skipped.map(({ name, current, reason }: any) => [name, current, reason])
+      ).toEqual([['@acme/ui', range, RANGE]])
+      expect(plain.stdout).toBe('No updates found, but 1 dependency was not checked.')
+      expect(plain.stderr).toContain(
+        '1 dependency(ies) on a package of this workspace were not looked up'
+      )
+      expect(plain.exitCode).toBe(0)
+      expect(agent.stdout).toContain('updates unknown, 1 dependency was not checked.')
+      expect(agent.stdout).toContain(`## Not checked\n\n- Updates unknown, \`${RANGE}\`: @acme/ui`)
+      expect(asked).toEqual([])
+    })
+
+    // A plain version there is one inup would look up, so --check could not finish.
+    it('counts a plain version as a lookup that did not happen', async () => {
+      member({ dependencies: { '@acme/ui': '^1.0.0' } })
+
+      const run = await report({ check: true })
+
+      expect(run.report.summary).toMatchObject({ failed: 1, skipped: 0 })
+      expect(run.exitCode).toBe(2)
+    })
+
+    it('says nothing in the terminal about such a range under peerDependencies', async () => {
+      member({ peerDependencies: { '@acme/ui': '^1 || ^2' } })
+
+      const plain = await inup({ check: true })
+      const run = await report()
+
+      expect(plain.stderr).not.toContain('@acme/ui')
+      expect(plain.stdout).toBe('All dependencies are up to date — no upgrades needed.')
+      expect(run.report.skipped.map(({ name, type }: any) => [name, type])).toEqual([
+        ['@acme/ui', 'peerDependencies'],
+      ])
+    })
+  })
+
+  it('says why on stderr', async () => {
+    setups[0][1]()
+    member({ dependencies: { '@acme/ui': '1.x' } })
+
+    const run = await inup({ check: true })
+
+    expect(run.stderr).toContain(NOT_SENT)
+  })
+})
+
 describe.skipIf(CANNOT_LOCK)('a folder that cannot be opened', () => {
   beforeEach(() => {
     write('package.json', { name: 'r', workspaces: ['packages/*'] })

@@ -109,7 +109,7 @@ With `--json`, stdout carries **only** the JSON document; all progress and warni
 | --- | --- |
 | `0` | Nothing to update among what was checked. What was left out is named, see below |
 | `1` | Updates exist, the cooldown holds back a security fix, or a vulnerable version without a fix is itself inside the cooldown (`--check`) |
-| `2` | Error, including an unknown flag or an invalid flag value, or a registry lookup failed or a `package.json` could not be read (`--check`) |
+| `2` | Error, including an unknown flag or an invalid flag value, or a registry lookup failed or a `package.json`, or a `pnpm-workspace.yaml` that a `catalog:` reference needs, could not be read (`--check`) |
 | `130` / `143` | Cancelled (Ctrl+C / `SIGTERM`) |
 
 A package inup could not look up — registry down, token expired, or not published — is never counted as up to date. It is listed in the report's [`failed`](json-schema.md#failedlookup) array, named in a warning on stderr, and makes `--check` exit `2` even when updates also exist, since the check could not be completed.
