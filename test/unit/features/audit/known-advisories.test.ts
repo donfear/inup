@@ -5,6 +5,10 @@ import {
   KnownAdvisories,
 } from '../../../../src/features/audit'
 import {
+  type AdvisoryRequests,
+  fetchVulnerabilities,
+} from '../../../../src/features/audit/vulnerability-checker'
+import {
   type AdvisoryEndpointOptions,
   advisoryEndpoint,
   type Hole,
@@ -87,6 +91,36 @@ describe('KnownAdvisories', () => {
     expect(known.of('vite', '^8.2.4')?.[0].vulnerable_versions).toBe(ranges)
     await known.ask([{ name: 'vite', versions: ['8.3.5'] }])
     expect(known.of('vite', '8.3.5')?.[0].vulnerable_versions).toBe(ranges)
+  })
+
+  it('does not make a request again that was made before, whatever came of it', async () => {
+    const { asked, known } = await audit(
+      { vite: '^8.2.4' },
+      { vite: [VITE] },
+      { status: (request) => (request === 0 ? 200 : 503) }
+    )
+    const requests: AdvisoryRequests = new Map()
+    const questions = [{ name: 'vite', versions: ['8.3.6'] }]
+    await fetchVulnerabilities(known.question(questions), { requests })
+    const failures: AuditFailure[] = []
+
+    await known.ask(questions, (failure) => failures.push(failure), { requests })
+
+    expect(asked).toHaveLength(2)
+    expect(failures.map(({ message }) => message)).toEqual(['API returned HTTP 503'])
+    expect(known.of('vite', '8.3.6')).toBeUndefined()
+  })
+
+  it('says what it would ask, without taking it for known', async () => {
+    const { asked, known } = await audit({ vite: '^8.2.4' }, { vite: [VITE] })
+    const questions = [{ name: 'vite', versions: ['8.3.6', '8.4.6'] }]
+
+    const question = known.question(questions)
+
+    expect(asked).toHaveLength(1)
+    expect(known.of('vite', '8.3.6')).toBeUndefined()
+    await known.ask(questions)
+    expect(Object.fromEntries(question)).toEqual(asked[1])
   })
 
   it('asks for nothing it knows already', async () => {

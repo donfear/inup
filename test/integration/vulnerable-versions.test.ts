@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -218,6 +219,8 @@ describe('what is said about the vulnerabilities of a version', () => {
       'is one request, and only asked when there is something to say',
       async () => {
         const all = { vite: '^8.2.4', swiper: '^6.5.0', fine: '^1.0.0', current: '^1.0.0' }
+        // A project that no run remembers: see asked-ahead.test.ts for the ones that are.
+        rmSync(join(project.dir, 'home'), { recursive: true, force: true })
         const { asked } = await json(all)
         expect(asked).toHaveLength(2)
         expect(Object.keys(asked[1]).sort()).toEqual(['swiper', 'vite'])

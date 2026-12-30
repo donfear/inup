@@ -1,4 +1,4 @@
-import { dirname } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import chalk from 'chalk'
 import { packagesWithHolds } from '../../shared/cooldown'
 import { formatAge } from '../../shared/duration'
@@ -11,6 +11,7 @@ import { ConsoleUtils } from '../../shared/terminal'
 import type { PackageInfo, PackageUpgradeChoice, UpgradeOptions } from '../../shared/types'
 import { applyVersionPrefix, findHighestPatchVersion } from '../../shared/versions'
 import {
+  AskedAhead,
   type AuditFailure,
   type AuditPackageInput,
   auditKey,
@@ -86,7 +87,19 @@ export class HeadlessRunner {
       // A registry that fails costs only its own packages' advisories: each failure is kept, the
       // run warns about it at the end, and the report names the packages it left unchecked.
       let audited: Promise<KnownAdvisories> | undefined
+      let soon: ReturnType<HeadlessRunner['askWhenKnown']> | undefined
       const auditFailures: AuditFailure[] = []
+      // A second request follows, about versions that only the lookups name. It goes out early: what
+      // a run before had to ask with the first, and on a first run about the vulnerable packages as
+      // soon as their lookups are in. Neither with --apply, which asks about what the install left
+      // behind.
+      const cwd = this.options?.cwd ?? process.cwd()
+      const ahead =
+        audit && !options.apply
+          ? new AskedAhead(`${options.agent ? 'agent' : 'report'}:${resolve(cwd)}`)
+          : undefined
+      // Not for --agent, which has something to say about every update, so about every lookup.
+      if (ahead && !options.agent) soon = this.askWhenKnown(ahead)
       let packages: PackageInfo[] = []
       await this.detector.streamOutdatedPackages((event) => {
         if (event.type === 'warning') {
@@ -115,8 +128,16 @@ export class HeadlessRunner {
               break
           }
         } else if (event.type === 'initial' && audit) {
-          audited = auditDeclared(event.payload.declaredVersions, auditFailures)
+          const { declaredVersions } = event.payload
+          audited = auditDeclared(declaredVersions, auditFailures).then((known) => {
+            soon?.answered(known, declaredVersions)
+            return known
+          })
+          ahead?.optionally(() => ahead.recall(declaredVersions))
+        } else if (event.type === 'package') {
+          soon?.lookedUp(event.payload.packageName, event.payload.packageInfo)
         } else if (event.type === 'complete') {
+          soon?.stop()
           packages = event.payload.packages
           ConsoleUtils.clearProgress()
         }
@@ -171,7 +192,7 @@ export class HeadlessRunner {
       try {
         if (choices.size > 0) await this.applyUpgrades(choices, options)
       } finally {
-        assessed = await this.assess(known, packages, outdated, options)
+        assessed = await this.assess(known, packages, outdated, options, ahead)
         // Last, below the install's own output, and also when the install failed. The plain report
         // says it on stdout.
         if (!plain) this.warnAboutOpenHoles(assessed.vulnerabilities)
@@ -200,7 +221,6 @@ export class HeadlessRunner {
           audit ? vulnerabilities : null,
           findings
         )
-        const cwd = this.options?.cwd ?? process.cwd()
         console.log(
           options.json
             ? JSON.stringify(report, null, 2)
@@ -258,30 +278,68 @@ export class HeadlessRunner {
     known: KnownAdvisories,
     packages: PackageInfo[],
     outdated: PackageInfo[],
-    { agent }: HeadlessOptions
+    { agent }: HeadlessOptions,
+    ahead: AskedAhead | undefined
   ): Promise<Assessed> {
-    const vulnerable = packages.filter((pkg) => known.of(pkg.name, pkg.currentVersion)?.length)
+    const vulnerable = vulnerableAmong(packages, known)
     const shown = agent
       ? [...new Set([...outdated, ...packagesWithHolds(packages), ...vulnerable])]
       : vulnerable
     const installed = this.findInstalled(shown)
     const failures: AuditFailure[] = []
-    await known.ask(
-      shown.map((pkg) => ({
-        name: pkg.name,
-        versions: versionsInQuestion(pkg, installed.get(pkg)),
-      })),
-      (failure) => failures.push(failure)
+    const first = await known.ask(
+      questionsAbout(shown, installed),
+      (failure) => failures.push(failure),
+      { requests: ahead?.requests }
     )
     // Rarely any: only when nothing on offer fixes a hole.
-    await known.ask(remainingQuestions(packages, known, installed), (failure) =>
-      failures.push(failure)
+    const second = await known.ask(
+      remainingQuestions(packages, known, installed),
+      (failure) => failures.push(failure),
+      { requests: ahead?.requests }
     )
+    ahead?.remember([first, second])
+    ahead?.stop()
     warnAboutFailedAudit(
       'the installed and the newer versions could not be checked for vulnerabilities',
       failures
     )
     return { installed, vulnerabilities: summarizeVulnerabilities(packages, known, installed) }
+  }
+
+  /**
+   * Sends what `assess` asks first about the vulnerable packages once their lookups and the first
+   * answer are in, while the other lookups go on. `assess` then finds the answer on its way.
+   */
+  private askWhenKnown(ahead: AskedAhead) {
+    const lookups = new Map<string, PackageInfo[]>()
+    let pending: { known: KnownAdvisories; names: string[] } | undefined
+    // Once sent, or once every lookup is in and `assess` is about to ask by itself.
+    let over = false
+    const send = () => {
+      if (over || !pending?.names.every((name) => lookups.has(name))) return
+      over = true
+      const { known, names } = pending
+      ahead.optionally(() => {
+        const packages = names.flatMap((name) => lookups.get(name) as PackageInfo[])
+        const vulnerable = vulnerableAmong(packages, known)
+        ahead.send(known.question(questionsAbout(vulnerable, this.findInstalled(vulnerable))))
+      })
+    }
+    return {
+      answered: (known: KnownAdvisories, declared: AuditPackageInput[]) => {
+        const holes = declared.filter(({ name, version }) => known.of(name, version)?.length)
+        pending = { known, names: [...new Set(holes.map(({ name }) => name))] }
+        send()
+      },
+      lookedUp: (name: string, packages: PackageInfo[]) => {
+        lookups.set(name, packages)
+        send()
+      },
+      stop: () => {
+        over = true
+      },
+    }
   }
 
   /**
@@ -492,6 +550,21 @@ async function auditDeclared(
   )
   const checked = declared.filter(({ name, version }) => !failed.has(auditKey(name, version)))
   return new KnownAdvisories(checked, found)
+}
+
+function vulnerableAmong(packages: PackageInfo[], known: KnownAdvisories): PackageInfo[] {
+  return packages.filter((pkg) => known.of(pkg.name, pkg.currentVersion)?.length)
+}
+
+/** What the report has to know about these packages. */
+function questionsAbout(
+  packages: PackageInfo[],
+  installed: Map<PackageInfo, string | undefined>
+): { name: string; versions: string[] }[] {
+  return packages.map((pkg) => ({
+    name: pkg.name,
+    versions: versionsInQuestion(pkg, installed.get(pkg)),
+  }))
 }
 
 /** Warn on stderr about each registry whose advisory request failed. Up to five names, then a count. */

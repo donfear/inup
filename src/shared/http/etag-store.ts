@@ -186,6 +186,34 @@ export function dropEtag(key: string): boolean {
   }
 }
 
+/** No entry of `writeKept` comes near this: a bigger file is not one. */
+const MAX_KEPT_BYTES = 1024 * 1024
+
+/**
+ * What `writeKept` stored for `key`, for something that is worth remembering but never needed: it
+ * comes and goes with the entries above, swept and switched off like them. Undefined when there is
+ * none or it can't be read. Whoever reads it checks its shape.
+ */
+export function readKept(key: string): unknown {
+  if (!enabled) return undefined
+  try {
+    const file = fileFor(key)
+    if (statSync(file).size > MAX_KEPT_BYTES) return undefined
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+export function writeKept(key: string, value: unknown): void {
+  if (!enabled) return
+  try {
+    writeFileSync(fileFor(key), JSON.stringify(value))
+  } catch {
+    /* best-effort */
+  }
+}
+
 /** Test/maintenance helper: the resolved cache directory. */
 export function etagCacheDir(): string {
   return cacheDir()
