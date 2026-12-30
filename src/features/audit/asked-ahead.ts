@@ -39,10 +39,10 @@ function questionsIn(entry: unknown): Kept[][] {
 }
 
 /**
- * Questions that go out before anybody knows that they are needed: what a run of this project asked
- * last time. Only the question is kept, never an answer. An answer counts for a package only when
- * this run comes to ask exactly the same about it, so a wrong guess costs a request and changes
- * nothing.
+ * Questions that go out before the run has come to them: what a run of this project asked last time,
+ * and what this one will ask as soon as that can be told. Only the question is kept, never an answer.
+ * An answer counts for a package only when the run comes to ask exactly the same about it, so a wrong
+ * guess costs a request and changes nothing.
  */
 export class AskedAhead {
   private readonly stopped = new AbortController()
@@ -70,7 +70,11 @@ export class AskedAhead {
     }
   }
 
-  private send(question: Question): void {
+  /** Sends a question, without the packages that the same was already sent about. */
+  send(asked: Question): void {
+    const question = new Map(
+      [...asked].filter(([name, versions]) => !this.sentOf(name, versions).length)
+    )
     if (question.size === 0) return
     debugLog.info('asked-ahead', `asking ahead about ${question.size} packages`)
     const failed = new Set<string>()
@@ -92,13 +96,16 @@ export class AskedAhead {
     name: string,
     versions: string[]
   ): Promise<{ found: PackageVulnerabilities | undefined } | undefined> {
-    for (const { question, answers } of this.sent) {
-      const asked = question.get(name)
-      if (asked?.join(' ') !== versions.join(' ')) continue
+    for (const { answers } of this.sentOf(name, versions)) {
       const { found, failed } = await answers
       if (!failed.has(name)) return { found: found.get(name) }
     }
     return undefined
+  }
+
+  /** What went out about exactly these versions of a package. */
+  private sentOf(name: string, versions: string[]): Sent[] {
+    return this.sent.filter(({ question }) => question.get(name)?.join(' ') === versions.join(' '))
   }
 
   /** Keeps what this run had to ask, for the next one. */

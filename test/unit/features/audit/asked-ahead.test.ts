@@ -115,6 +115,21 @@ describe('AskedAhead', () => {
     expect(sent()).toEqual([])
   })
 
+  it('sends nothing twice about the same versions of a package', () => {
+    const ahead = later([{ vite: ['8.4.6'] }])
+
+    ahead.send(new Map([['vite', ['8.4.6']]]))
+    ahead.send(
+      new Map([
+        ['vite', ['8.4.6']],
+        ['ws', ['8.0.0']],
+      ])
+    )
+    ahead.send(new Map([['vite', ['8.3.6']]]))
+
+    expect(sent()).toEqual([{ vite: ['8.4.6'] }, { ws: ['8.0.0'] }, { vite: ['8.3.6'] }])
+  })
+
   describe('its answer', () => {
     it('is what the registry said to exactly this question', async () => {
       mocks.fetchVulnerabilities.mockResolvedValue(new Map([['vite', found('vite')]]))

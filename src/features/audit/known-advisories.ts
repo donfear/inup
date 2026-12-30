@@ -88,17 +88,8 @@ export class KnownAdvisories {
     onFailure: (failure: AuditFailure) => void = () => undefined,
     { signal, ahead }: { signal?: AbortSignal; ahead?: AskedAhead } = {}
   ): Promise<Question> {
-    const open = new Map<string, Set<string>>()
-    for (const { name, versions } of questions) {
-      const known = this.packages.get(name)
-      if (!known) continue
-      for (const version of versions) {
-        const concrete = auditVersionFor(version)
-        if (!concrete || known.versions.has(concrete)) continue
-        open.set(name, (open.get(name) ?? new Set()).add(concrete))
-      }
-    }
-    const packages = new Map(Array.from(open, ([name, asked]) => [name, this.body(name, asked)]))
+    const open = this.open(questions)
+    const packages = this.bodies(open)
     if (open.size === 0) return packages
 
     const expected = new Map(
@@ -129,6 +120,32 @@ export class KnownAdvisories {
       learn(known, found.get(name)?.vulnerabilities ?? [])
     }
     return packages
+  }
+
+  /** What `ask` would send for these questions, as things are known now. */
+  question(questions: Iterable<{ name: string; versions: string[] }>): Question {
+    return this.bodies(this.open(questions))
+  }
+
+  /** The versions in these questions that nobody was asked about, by package. */
+  private open(
+    questions: Iterable<{ name: string; versions: string[] }>
+  ): Map<string, Set<string>> {
+    const open = new Map<string, Set<string>>()
+    for (const { name, versions } of questions) {
+      const known = this.packages.get(name)
+      if (!known) continue
+      for (const version of versions) {
+        const concrete = auditVersionFor(version)
+        if (!concrete || known.versions.has(concrete)) continue
+        open.set(name, (open.get(name) ?? new Set()).add(concrete))
+      }
+    }
+    return open
+  }
+
+  private bodies(open: ReadonlyMap<string, Set<string>>): Question {
+    return new Map(Array.from(open, ([name, asked]) => [name, this.body(name, asked)]))
   }
 
   /**

@@ -50,10 +50,13 @@ async function registry() {
     status: (_body: Bodies) => 200,
     /** Lookups wait for this many advisory requests, or for two seconds. */
     hold: 0,
+    /** The one package whose lookup waits, or every lookup. */
+    held: undefined as string | undefined,
   }
   const posts: Bodies[] = []
   /** How many advisory requests had arrived when each lookup was answered. */
   const arrived: number[] = []
+  const arrivedFor: Record<string, number> = {}
   let waiting: (() => void)[] = []
 
   const server = createServer((incoming, response) => {
@@ -70,14 +73,15 @@ async function registry() {
         const answer = await endpoint.fetch('', { body: JSON.stringify(body) })
         return void response.writeHead(200).end(await answer.text())
       }
-      if (posts.length < state.hold) {
+      const name = String(incoming.url).slice(1)
+      if (posts.length < state.hold && (state.held ?? name) === name) {
         await Promise.race([
           new Promise<void>((resolve) => waiting.push(resolve)),
           new Promise((resolve) => setTimeout(resolve, 2000)),
         ])
       }
       arrived.push(posts.length)
-      const name = String(incoming.url).slice(1)
+      arrivedFor[name] = posts.length
       const versions = state.versions[name]
       if (!versions) return void response.writeHead(404).end('{}')
       response.writeHead(200, { 'content-type': 'application/json' })
@@ -95,6 +99,7 @@ async function registry() {
     state,
     posts,
     arrived,
+    arrivedFor,
     host: `127.0.0.1:${(server.address() as AddressInfo).port}`,
     close: () => {
       server.closeAllConnections()
@@ -373,5 +378,80 @@ describe('a run that follows another', { timeout: 10_000 }, () => {
     const applied = await run({ apply: true })
 
     expect(applied.early).toBe(1)
+  })
+})
+
+describe('a first run', { timeout: 10_000 }, () => {
+  /**
+   * Runs while the lookup of the package without a hole is held until one request more than those
+   * about the declared versions is in.
+   */
+  const slowly = async (options: Record<string, unknown> = {}, declared = 1) => {
+    const from = npm.posts.length
+    npm.state.hold = from + declared + 1
+    npm.state.held = 'clean'
+    const result = await runAnew(options)
+    npm.state.hold = 0
+    return { ...result, before: npm.arrivedFor.clean - from }
+  }
+
+  it.each([
+    ['--json', {}],
+    ['--check', { check: true, json: false }],
+    ['the text report', { json: false }],
+  ])(
+    'does not wait for the other lookups to ask about the vulnerable packages: %s',
+    async (_what, options) => {
+      const quick = await runAnew(options)
+
+      const slow = await slowly(options)
+
+      expect(slow.before).toBe(2)
+      expect(slow.printed).toBe(quick.printed)
+      expect(slow.warned).toBe(quick.warned)
+      expect(slow.exitCode).toBe(quick.exitCode)
+      expect(sorted(slow.posts)).toEqual(sorted(quick.posts))
+    }
+  )
+
+  it('asks it just once of a package that is declared twice and installed twice', async () => {
+    write('package.json', {
+      name: 'p',
+      workspaces: ['packages/*'],
+      dependencies: { vuln: '1.0.0', clean: '1.0.0' },
+    })
+    write('packages/a/package.json', { name: 'a', dependencies: { vuln: '^1.0.0' } })
+    write('node_modules/vuln/package.json', { name: 'vuln', version: '1.0.0' })
+    write('packages/a/node_modules/vuln/package.json', { name: 'vuln', version: '1.1.0' })
+    const quick = await runAnew()
+
+    // The two specifiers of vuln are audited one by one.
+    const slow = await slowly({}, 2)
+
+    expect(slow.before).toBe(3)
+    expect(slow.posts).toHaveLength(quick.posts.length)
+    expect(slow.printed).toBe(quick.printed)
+  })
+
+  it('asks as before when the registry refuses what was asked early', async () => {
+    const quick = await runAnew()
+    let refused = 0
+    npm.state.status = (body) =>
+      Object.values(body).some((versions) => versions.length > 1) && refused++ === 0 ? 413 : 200
+
+    const slow = await slowly()
+
+    expect(refused).toBeGreaterThan(0)
+    expect(slow.printed).toBe(quick.printed)
+    expect(slow.warned).toBe(quick.warned)
+  })
+
+  it('asks --agent about everything at once, as it says something on every update', async () => {
+    const quick = await runAnew({ agent: true, json: false })
+
+    const slow = await slowly({ agent: true, json: false })
+
+    expect(slow.before).toBe(1)
+    expect(sorted(slow.posts)).toEqual(sorted(quick.posts))
   })
 })

@@ -135,6 +135,18 @@ describe('KnownAdvisories', () => {
     })
   })
 
+  it('says what it would ask, without taking it for known', async () => {
+    const { asked, known } = await audit({ vite: '^8.2.4' }, { vite: [VITE] })
+    const questions = [{ name: 'vite', versions: ['8.3.6', '8.4.6'] }]
+
+    const question = known.question(questions)
+
+    expect(asked).toHaveLength(1)
+    expect(known.of('vite', '8.3.6')).toBeUndefined()
+    await known.ask(questions)
+    expect(Object.fromEntries(question)).toEqual(asked[1])
+  })
+
   it('asks for nothing it knows already', async () => {
     const { asked, known } = await audit({ vite: '^8.2.4' }, { vite: [VITE] })
     await known.ask([{ name: 'vite', versions: ['8.2.4', '^8.2.4'] }])
