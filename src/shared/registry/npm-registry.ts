@@ -9,7 +9,7 @@ const brotliDecompressAsync = promisify(brotliDecompress)
 
 import { NPM_REGISTRY_URL, POOL_CONNECTIONS } from '../config'
 import { debugLog } from '../debug-logger'
-import { dropEtag, etagFileFor, readEtag, writeEtag } from '../http/etag-store'
+import { dropEtag, etagFileFor, readEtag, renewEtag, writeEtag } from '../http/etag-store'
 import { type ControlTick, HillClimbController } from '../http/hill-climb-controller'
 import { InflightMap } from '../http/inflight'
 import { httpRequestFollowing } from '../http/redirect'
@@ -170,10 +170,14 @@ async function withPublishTimes(
   // back. Those few are kept apart.
   const recentKey = `${target.origin}${path}#recent`
   const recent = recentTimes(readEtag(recentKey), data.modified, versions, cutoff)
-  if (recent) return { ...data, publishTimes: recent }
+  if (recent) {
+    renewEtag(recentKey)
+    return { ...data, publishTimes: recent }
+  }
   // The time a version came out never changes, so one of an earlier run is as good as a new one.
   const kept = timesOf(readEtag(cacheKey)?.data.publishTimes, versions)
   if (kept) {
+    renewEtag(cacheKey)
     // Kept apart by the first run that reads them back, so that a first run pays nothing for it.
     keepRecentTimes(recentKey, data.modified, kept, versions, cutoff)
     return { ...data, publishTimes: kept }
@@ -523,11 +527,13 @@ async function attemptRegistryFetch(
   signal?: AbortSignal
 ): Promise<RegistryAttemptOutcome> {
   const transport = nativeTransportFor(target.origin)
-  if (transport) {
-    const outcome = await attemptNative(transport, target, path, fullMetadata, signal)
-    if (outcome) return outcome
+  const outcome =
+    (transport && (await attemptNative(transport, target, path, fullMetadata, signal))) ||
+    (await attemptWithNodeHttp(target, path, fullMetadata, onChunk, signal))
+  if (outcome.kind === 'success' && outcome.revalidated) {
+    renewEtag(cacheKeyOf(target.origin, path, fullMetadata))
   }
-  return attemptWithNodeHttp(target, path, fullMetadata, onChunk, signal)
+  return outcome
 }
 
 async function attemptWithNodeHttp(

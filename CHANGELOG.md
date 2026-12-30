@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A project that you check often no longer has a slow run every two weeks. inup threw out a cached package 14 days after downloading it, even when the registry had just confirmed it, so many were downloaded again at once. Now a package stays cached as long as you check it at least once a week. What no run has used for 14 days still goes.
+
 ## [1.9.3] - 2026-12-30
 
 1.9.2 made inup slower than 1.9.1. This release wins nearly all of that back.
