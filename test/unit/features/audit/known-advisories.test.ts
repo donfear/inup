@@ -97,7 +97,7 @@ describe('KnownAdvisories', () => {
     const { asked, known } = await audit(
       { vite: '^8.2.4' },
       { vite: [VITE] },
-      { status: (request) => (request === 0 ? 200 : 503) }
+      { status: (request) => (request === 0 ? 200 : 404) }
     )
     const requests: AdvisoryRequests = new Map()
     const questions = [{ name: 'vite', versions: ['8.3.6'] }]
@@ -107,7 +107,7 @@ describe('KnownAdvisories', () => {
     await known.ask(questions, (failure) => failures.push(failure), { requests })
 
     expect(asked).toHaveLength(2)
-    expect(failures.map(({ message }) => message)).toEqual(['API returned HTTP 503'])
+    expect(failures.map(({ message }) => message)).toEqual(['API returned HTTP 404'])
     expect(known.of('vite', '8.3.6')).toBeUndefined()
   })
 

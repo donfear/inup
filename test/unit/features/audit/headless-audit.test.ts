@@ -368,7 +368,7 @@ describe('summarizeVulnerabilities', () => {
       const holes = { stuck: [hole('A', 'high', { 1: '<1.1.0', 2: '>=1.2.0' })] }
       for (const failing of [1, 2]) {
         const pkg = stuck('1.1.0', '1.2.0')
-        const status = (request: number) => (request === failing ? 500 : 200)
+        const status = (request: number) => (request === failing ? 404 : 200)
         const result = await summarize([pkg], holes, undefined, { status })
         // A registry that has just failed is not asked again.
         expect(asked).toHaveLength(failing + 1)

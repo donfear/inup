@@ -89,4 +89,34 @@ describe('sleep', () => {
     await promise
     expect(resolved).toHaveBeenCalledOnce()
   })
+
+  it('ends the wait at once when its signal does, and leaves no timer behind', async () => {
+    vi.useFakeTimers()
+    const stopped = new AbortController()
+    const waiting = expect(sleep(1000, stopped.signal)).rejects.toBe('stopped')
+
+    stopped.abort('stopped')
+
+    await waiting
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not wait on a signal that has ended already', async () => {
+    vi.useFakeTimers()
+
+    await expect(sleep(1000, AbortSignal.abort('stopped'))).rejects.toBe('stopped')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('stops listening to the signal once the time is up', async () => {
+    vi.useFakeTimers()
+    const stopped = new AbortController()
+    const remove = vi.spyOn(stopped.signal, 'removeEventListener')
+    const waiting = sleep(1000, stopped.signal)
+
+    await vi.advanceTimersByTimeAsync(1000)
+
+    await expect(waiting).resolves.toBeUndefined()
+    expect(remove).toHaveBeenCalledOnce()
+  })
 })

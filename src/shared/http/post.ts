@@ -168,9 +168,12 @@ export async function post(url: URL, options: PostOptions): Promise<PostResponse
   if (PROXY_VARIABLES.some((name) => process.env[name])) return postWithFetch(url, options)
 
   const { status, headers, body } = await send(url, options)
-  const plain = await decompress(body, headers['content-encoding']).catch((cause) => {
-    throw new TypeError('terminated', { cause })
-  })
+  // Another answer's body was not read, whatever the headers say it is packed in.
+  const plain = isOk(status)
+    ? await decompress(body, headers['content-encoding']).catch((cause) => {
+        throw new TypeError('terminated', { cause })
+      })
+    : body
   const get = (name: string) => {
     const value = headers[name]
     return value === undefined ? null : String(value)

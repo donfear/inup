@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- One lost connection no longer ends a run with "vulnerabilities could not be checked". When the security check gets no answer because the connection failed, or the registry answers with a server error (500 or higher), inup now waits half a second and asks once more. A registry that stays silent for 10 seconds, refuses the request or sends an unreadable answer is not asked again, and the security check still gives up after 10 seconds without an answer.
+- A registry that refused the security check with a compressed answer was reported as `terminated`. It is now reported with its HTTP status.
+
 - A project that you check often no longer has a slow run every two weeks. inup threw out a cached package 14 days after downloading it, even when the registry had just confirmed it, so many were downloaded again at once. Now a package stays cached as long as you check it at least once a week. What no run has used for 14 days still goes.
 
 inup no longer says that everything is up to date about something it did not check.

@@ -124,6 +124,21 @@ describe('the lab registry', () => {
     expect(registry?.requests.map((one) => one.status)).toEqual([200, 206, 206])
   })
 
+  it('loses the connection of the first advisory request when the network is flaky', async () => {
+    const get = await start('flaky')
+    const ask = () =>
+      get('-/npm/v1/security/advisories/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ '@acme/tool': ['1.0.0'] }),
+      })
+
+    await expect(ask()).rejects.toThrow('fetch failed')
+
+    expect(Object.keys(await (await ask()).json())).toEqual(['@acme/tool'])
+    expect(registry?.requests.map((one) => one.status)).toEqual([0, 200])
+    expect(registry?.pending()).toBe(0)
+  })
+
   it('sends the whole document to a range when the network has no ranges', async () => {
     const get = await start('no-ranges')
     const answer = await get('@acme%2ftool', { headers: { range: 'bytes=-20' } })

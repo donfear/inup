@@ -82,7 +82,7 @@ Each reported package carries its health signals:
 
 - `deprecated` — the npm deprecation message, if any
 - `enginesNode` — the package's declared `engines.node`
-- `vulnerability` — known advisories on the version that entry declares, from the same bulk advisory endpoint `npm audit` uses, on the registry that serves each package (a package declared at two versions in a monorepo is checked at both)
+- `vulnerability` — known advisories on the version that entry declares, from the same bulk advisory endpoint `npm audit` uses, on the registry that serves each package (a package declared at two versions in a monorepo is checked at both). When the connection for this request is lost, or the registry answers with status 500 or higher, inup asks once more before it says that the packages could not be checked. It waits half a second first, or as long as a `503` asks with `Retry-After`. Both tries share the 10 seconds that an answer has to begin
 
 Every advisory is **cross-referenced against the upgrade targets**, so you know whether the upgrade actually fixes it:
 
