@@ -1,8 +1,10 @@
+import type { Question } from './asked-ahead'
 import { auditVersionFor } from './audit-version'
 import { type AuditFailure, type AuditPackageInput, auditKey } from './per-version-audit'
 import { worstFirst } from './severity'
 import { isAffected } from './upgrade-clears'
 import {
+  type AdvisoryRequests,
   fetchVulnerabilities,
   type PackageVulnerabilities,
   type VulnerabilityInfo,
@@ -80,30 +82,25 @@ export class KnownAdvisories {
    * Asks about the versions that are not known yet, in one request for each registry, and in none
    * when there is nothing to ask. Packages whose registry already failed are not asked about again.
    * Never rejects: what a registry didn't answer stays unknown and is reported through `onFailure`.
+   * A request that is among `requests` is not made again. Returns what had to be known.
    */
   async ask(
     questions: Iterable<{ name: string; versions: string[] }>,
-    onFailure: (failure: AuditFailure) => void = () => undefined
-  ): Promise<void> {
-    const open = new Map<string, Set<string>>()
-    for (const { name, versions } of questions) {
-      const known = this.packages.get(name)
-      if (!known) continue
-      for (const version of versions) {
-        const concrete = auditVersionFor(version)
-        if (!concrete || known.versions.has(concrete)) continue
-        open.set(name, (open.get(name) ?? new Set()).add(concrete))
-      }
-    }
-    if (open.size === 0) return
+    onFailure: (failure: AuditFailure) => void = () => undefined,
+    { signal, requests }: { signal?: AbortSignal; requests?: AdvisoryRequests } = {}
+  ): Promise<Question> {
+    const open = this.open(questions)
+    const packages = this.bodies(open)
+    if (open.size === 0) return packages
 
-    const packages = new Map(Array.from(open, ([name, asked]) => [name, this.body(name, asked)]))
     const expected = new Map(
       Array.from(open.keys(), (name) => [name, (this.packages.get(name) as KnownPackage).ids])
     )
     const failed = new Set<string>()
     const found = await fetchVulnerabilities(packages, {
       expected,
+      signal,
+      requests,
       onFailure: ({ registry, packages: names, message }) => {
         for (const name of names) failed.add(name)
         const versionsOf = (name: string) =>
@@ -118,6 +115,33 @@ export class KnownAdvisories {
       for (const version of asked) known.versions.add(version)
       learn(known, found.get(name)?.vulnerabilities ?? [])
     }
+    return packages
+  }
+
+  /** What `ask` would send for these questions, as things are known now. */
+  question(questions: Iterable<{ name: string; versions: string[] }>): Question {
+    return this.bodies(this.open(questions))
+  }
+
+  /** The versions in these questions that nobody was asked about, by package. */
+  private open(
+    questions: Iterable<{ name: string; versions: string[] }>
+  ): Map<string, Set<string>> {
+    const open = new Map<string, Set<string>>()
+    for (const { name, versions } of questions) {
+      const known = this.packages.get(name)
+      if (!known) continue
+      for (const version of versions) {
+        const concrete = auditVersionFor(version)
+        if (!concrete || known.versions.has(concrete)) continue
+        open.set(name, (open.get(name) ?? new Set()).add(concrete))
+      }
+    }
+    return open
+  }
+
+  private bodies(open: ReadonlyMap<string, Set<string>>): Question {
+    return new Map(Array.from(open, ([name, asked]) => [name, this.body(name, asked)]))
   }
 
   /**

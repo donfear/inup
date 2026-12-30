@@ -1,3 +1,4 @@
+export { AskedAhead } from './asked-ahead'
 export { type AuditBatch, BackgroundAuditTracker } from './background-audit'
 export {
   describeAdvisory,

@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   setCooldownUnsupported: vi.fn(),
   getUnauditedCount: vi.fn(() => 0),
   getDeclaredAudit: vi.fn<() => Promise<unknown>>(async () => null),
+  stopSecurityAudit: vi.fn(),
   uiOptions: [] as unknown[],
   performanceTracker: {
     start: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock('../../../src/app/interactive-ui', () => ({
     setCooldownUnsupported = mocks.setCooldownUnsupported
     getUnauditedCount = mocks.getUnauditedCount
     getDeclaredAudit = mocks.getDeclaredAudit
+    stopSecurityAudit = mocks.stopSecurityAudit
   },
 }))
 
@@ -644,6 +646,7 @@ describe('UpgradeRunner terminal handoff', () => {
       await new UpgradeRunner({ cwd: '/repo' }).run()
       await Promise.resolve()
       expect(signal.aborted).toBe(true)
+      expect(mocks.stopSecurityAudit).toHaveBeenCalled()
       expect(log).toHaveBeenCalledWith(expect.stringContaining('Nothing selected'))
       expect(log).not.toHaveBeenCalledWith(expect.stringContaining('Everything is up to date'))
       expect(error).not.toHaveBeenCalled()

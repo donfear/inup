@@ -185,8 +185,10 @@ export async function createCliProject(
         stdio: ['ignore', 'pipe', 'pipe'],
       })
       const printed = { stdout: '', stderr: '' }
+      let printedAt = Date.now()
       child.stdout.setEncoding('utf-8').on('data', (text) => {
         printed.stdout += text
+        printedAt = Date.now()
       })
       child.stderr.setEncoding('utf-8').on('data', (text) => {
         printed.stderr += text
@@ -194,7 +196,9 @@ export async function createCliProject(
       const exitCode = await new Promise<number | null>((resolve, reject) => {
         child.on('error', reject).on('close', resolve)
       })
-      return { ...printed, exitCode, asked: advisories.asked }
+      // How long the process stayed after the last of its report.
+      const lingered = Date.now() - printedAt
+      return { ...printed, exitCode, lingered, asked: advisories.asked }
     },
 
     async close() {

@@ -67,6 +67,12 @@ vi.mock('../../../../src/shared/package-manager', () => ({
   },
 }))
 
+// The registry config of this machine has no say: with no registry, nothing is remembered.
+vi.mock('../../../../src/shared/registry/registry-config', async (original) => ({
+  ...(await original<typeof import('../../../../src/shared/registry/registry-config')>()),
+  registryTargetFor: () => null,
+}))
+
 vi.mock('../../../../src/features/audit/vulnerability-checker', () => ({
   fetchVulnerabilities: mocks.fetchVulnerabilities,
 }))
@@ -355,7 +361,11 @@ describe('HeadlessRunner.run', () => {
     expect(mocks.fetchVulnerabilities).toHaveBeenNthCalledWith(
       2,
       new Map([['axios', ['0.27.2', '1.16.1', '0.27.0', '0.27.2']]]),
-      { expected: new Map([['axios', new Set([1])]]), onFailure: expect.any(Function) }
+      {
+        expected: new Map([['axios', new Set([1])]]),
+        onFailure: expect.any(Function),
+        requests: expect.any(Map),
+      }
     )
     expect(mocks.fetchVulnerabilities).toHaveBeenCalledTimes(2)
 

@@ -50,6 +50,7 @@ vi.mock('../../src/app/interactive-ui', () => ({
       mocks.pickerOnly = options.onlyPackages
     }
     prefetchSecurityAudit() {}
+    stopSecurityAudit() {}
     setCooldownHeldCount() {}
     setCooldownUnsupported() {}
     insertResolvedPackages(_selection: unknown, packages: PackageInfo[]) {
