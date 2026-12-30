@@ -19,6 +19,7 @@ import {
   nativeTransport,
   setRustCoreEnvironment,
 } from '../../../src/shared/registry/rust-core'
+import { standIn } from '../../helpers/inup-stand-in'
 import { LabApp } from '../../lab/app.mts'
 import {
   type Accepted,
@@ -65,7 +66,8 @@ describe('the accepted slowdowns', () => {
   })
 
   it('are read with their reasons', () => {
-    const both = [entry, { ...entry, preset: 'monorepo', mode: 'repeated' }]
+    const counted = { ...entry, count: 'in-a-row', mode: 'picker first', upTo: 2 }
+    const both = [entry, { ...entry, preset: 'monorepo', mode: 'repeated' }, counted]
     expect(parseAccepted(JSON.stringify(both))).toEqual(both)
     expect(parseAccepted('[]')).toEqual([])
   })
@@ -80,6 +82,10 @@ describe('the accepted slowdowns', () => {
     ['reason', [{ ...entry, reason: '  ' }]],
     ['upto', [{ ...entry, upto: 30 }]],
     ['entry 1', [null]],
+    ['count', [{ ...entry, count: 'lookups' }]],
+    ['upTo', [{ ...entry, count: 'requests', upTo: 2.5 }]],
+    ['upTo', [{ ...entry, count: 'requests', upTo: 0 }]],
+    ['mode', [{ ...entry, mode: 'picker first' }]],
   ])('are refused, not ignored, when %s is wrong', (what, content) => {
     expect(() => parseAccepted(JSON.stringify(content))).toThrow(what)
   })
@@ -91,6 +97,18 @@ describe('the accepted slowdowns', () => {
     expect(limit('1.9.3')).toBe(10)
     expect(limit('1.9.2', [{ ...entry, preset: 'monorepo' }])).toBe(10)
     expect(limit('1.9.2', [{ ...entry, mode: 'repeated' }])).toBe(10)
+    // One for a count says nothing about the time.
+    expect(limit('1.9.2', [{ ...entry, count: 'requests' }])).toBe(10)
+  })
+
+  it('are for one count, and for every run of it unless they name one', () => {
+    const counted: Accepted = { ...entry, count: 'in-a-row', upTo: 2 }
+    const limit = (row: Parameters<typeof limitFor>[0], accepted = [counted]) =>
+      limitFor(row, 'release', '1.9.2', accepted, []).reason
+    expect(limit({ preset: 'huge', mode: 'first', count: 'in-a-row' })).toBe(entry.reason)
+    expect(limit({ preset: 'huge', mode: 'picker repeated', count: 'in-a-row' })).toBe(entry.reason)
+    expect(limit({ preset: 'huge', mode: 'first', count: 'requests' })).toBeUndefined()
+    expect(limit({ preset: 'huge', mode: 'first' })).toBeUndefined()
   })
 
   it('count against the commit before only while it does not have them yet', () => {
@@ -246,22 +264,23 @@ describe.skipIf(why)(`the speed check${why && `, skipped: ${why}`}`, () => {
       const root = join(home, name)
       mkdirSync(join(root, 'dist'), { recursive: true })
       writeFileSync(join(root, 'package.json'), '{ "version": "1.9.2" }')
-      return program(join(name, 'dist', 'cli.js'), readFileSync(busy(ms), 'utf8'))
+      return standIn(join(root, 'dist', 'cli.js'), { ms })
     }
     const [fast, slow] = [installed('fast', 100), installed('slow', 250)]
     const job = join(home, 'job.md')
     const check = (head: string) =>
       spawnSync(
         process.execPath,
-        [SCRIPT, '--release', fast, '--base', fast, '--head', head, '--runs', '1'],
+        [SCRIPT, '--release', fast, '--base', fast, '--head', head, '--runs', '1', '--quiet', '50'],
         { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: job } }
       )
 
     expect(check(slow).status).toBe(1)
     expect(readFileSync(job, 'utf8')).toContain('| release-age | repeated |')
+    expect(readFileSync(job, 'utf8')).toContain('| release-age | picker first |')
     rmSync(job)
     expect(check(fast).status).toBe(0)
-  })
+  }, 180_000)
 
   it('ends with 2 and says what is missing without the builds', () => {
     const link = join(home, 'linked')
@@ -349,6 +368,21 @@ describe('the probe', () => {
       configureNativeCore({ enabled: false })
       setRustCoreEnvironment(null)
     }
+  })
+
+  it('hears each fetch that the core is asked for', async () => {
+    const { throughTheLab } = createRequire(import.meta.url)(PROBE)
+    let asked = 0
+    const core = { fetchPackument: async () => ({ kind: 'success' }) }
+    const taken = throughTheLab(
+      core,
+      'http://127.0.0.1:1',
+      () => {},
+      () => asked++
+    )
+    await taken.fetchPackument({ url: 'http://127.0.0.1:1/react' })
+    await taken.fetchPackument({ url: 'https://registry.npmjs.org/react' })
+    expect(asked).toBe(2)
   })
 
   it('points what the core is asked to fetch from a public host at the lab', () => {

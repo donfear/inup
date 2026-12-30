@@ -101,6 +101,32 @@ describe.skipIf(why)(`the lab${why && `, skipped: ${why}`}`, () => {
     expect(() => process.kill(Number(pid), 0)).toThrow('ESRCH')
   })
 
+  it.each([
+    ['looks up first', ['lookup', 'screen', 'check'], ['lookup', 'screen', 'check']],
+    ['draws and checks first', ['screen', 'check', 'lookup'], ['screen', 'check', 'lookup']],
+  ])('writes down the order in which a picker that %s starts', async (_, does, order) => {
+    const cli = program(`
+      const { request } = require('node:http')
+      const registry = /registry=(\\S+)\\//.exec(require('node:fs').readFileSync('.npmrc', 'utf8'))[1]
+      const steps = {
+        // As inup asks for a package: not through fetch.
+        lookup: () => new Promise((done) =>
+          require('node:http').request(registry + '/react', (answer) => answer.resume().on('end', done)).end()),
+        // Escapes alone draw nothing.
+        screen: () => process.stdout.write('\\x1b[?25l\\x1b]0;title\\x07\\n') && process.stdout.write('list'),
+        check: () => fetch('https://registry.npmjs.org/inup/latest').then((answer) => answer.text()),
+      }
+      ;(async () => {
+        for (const step of ${JSON.stringify(does)}) await steps[step]()
+        process.exit(0)
+      })()`)
+    const app = await LabApp.prepare({ preset: 'current', cli })
+    app.start()
+    await app.terminal.ended(10_000)
+    expect(app.startOrder()).toEqual(order)
+    await app.close()
+  })
+
   it('counts the work of a run without a terminal', async () => {
     const cli = program('for (let i = 0, sum = 0; i < 2e7; i++) sum += i')
     const app = await LabApp.prepare({ preset: 'current', cli })

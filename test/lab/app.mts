@@ -326,13 +326,24 @@ export class LabApp {
   }
 
   /** What probe.cjs wrote down, once the program has ended. */
-  private probed(): { blocked?: Block[]; cpuMs?: number; memoryMb?: number; isNative?: boolean } {
+  private probed(): {
+    blocked?: Block[]
+    cpuMs?: number
+    memoryMb?: number
+    isNative?: boolean
+    startOrder?: string[]
+  } {
     const file = join(this.root, 'probe.json')
     return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
   }
 
   blocks(): Block[] {
     return this.probed().blocked ?? []
+  }
+
+  /** `lookup`, `screen` and `check` (for a newer inup), in the order this start began them. */
+  startOrder(): string[] {
+    return this.probed().startOrder ?? []
   }
 
   /** Hosts inup tried to reach past the lab. */

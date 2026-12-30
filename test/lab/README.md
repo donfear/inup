@@ -122,6 +122,20 @@ taking turns. A row over the limit is measured again and fails when it still is.
 summary of the job, with the release against itself as "Noise". A build that does not ask about
 every package the others ask about, or whose audit fails, is not measured: it would read as faster.
 
+Processor time says nothing about waiting, so the job also counts, per project (`speed-counts.mts`):
+
+| Count          | More of it means                                                         |
+| -------------- | ------------------------------------------------------------------------ |
+| `requests`     | Requests to the advisory endpoint                                        |
+| `in-a-row`     | Those that wait for the answer to an earlier one: a round trip each      |
+| `screen-first` | The picker draws its first screen before it asks about the first package |
+| `check-first`  | The picker asks for a newer inup before it asks about the first package  |
+
+The first two are counted for `--json` and the picker, the other two for the picker, each on a first
+and a repeated run. An advisory answer is held until everything else has been asked for, so what
+comes after it has waited for it. A build that has more of one than the release or `main` is counted
+again, and fails when it still has.
+
 A slowdown that is meant to be there goes into `accepted-slowdowns.json`, which is reviewed with the
 change that brings it:
 
@@ -131,7 +145,14 @@ change that brings it:
 
 `upTo` is in percent, `mode` (`first` or `repeated`) is optional. The entry counts while `release` is
 the last one. Against `main`, it counts while `main` has no entry with the same `preset`, `mode`,
-`release` and `upTo`.
+`count`, `release` and `upTo`.
+
+For a count, the entry names it and `upTo` is how many there may be, 1 for the two that are yes or no.
+`mode` may then also be `picker first` or `picker repeated`:
+
+```json
+[{ "preset": "huge", "count": "in-a-row", "upTo": 2, "release": "1.9.3", "reason": "..." }]
+```
 
 To run it here:
 
@@ -141,7 +162,8 @@ node test/lab/speed-check.mts --release <release>/dist/cli.js --head dist/cli.js
 
 `--native` also has every build load its native core, from `native/out`. The job takes the release's
 core for both while `native/` is as released, and builds it from source otherwise
-(`speed-cores.mts`).
+(`speed-cores.mts`). `--quiet` is how long, in milliseconds, nothing else may have been asked for
+before an advisory request is answered.
 
 ## Using it yourself
 
@@ -211,7 +233,7 @@ For upgrades:
 
 - That every update got a little slower, or that a run is more work than it was: `pnpm lab speed
   --against` a build from before shows it. No scenario compares two builds; on pull requests the
-  `Speed` job does, for `--json`.
+  `Speed` job does, for `--json`, and by its counts for the picker.
 - What the boxes say. They have to be drawn right, scroll and close; nobody compares their text.
 - A color that is wrong but readable.
 - What a real package manager makes of the result, and anything on Windows. The package managers are

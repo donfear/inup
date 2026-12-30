@@ -1,9 +1,11 @@
 name: Speed
 
 # Fails a pull request that makes `--json` take clearly more processor time than the last release on
-# npm does, or than the tip of main that it is merged into. All of them are built or installed here
-# and take turns on this one machine, against the lab's registry (test/lab/speed-check.mts). A slowdown that
-# is meant to be there goes into test/lab/accepted-slowdowns.json, with its reason.
+# npm does, or than the tip of main that it is merged into, or that makes a run wait for more: more
+# advisory requests, more of them one after the other, or a picker that draws or asks for a newer inup
+# before it asks about its packages. All builds are built or installed here and take turns on this one
+# machine, against the lab's registry (test/lab/speed-check.mts). A slowdown that is meant to be there
+# goes into test/lab/accepted-slowdowns.json, with its reason.
 
 on:
   pull_request:
@@ -47,7 +49,7 @@ jobs:
   speed:
     name: Speed
     runs-on: ubuntu-latest
-    # Five minutes as a rule. Longer only when a changed native core is built for the first time.
+    # About five minutes as a rule. Longer only when a changed native core is built for the first time.
     timeout-minutes: 20
     env:
       RELEASE: ${{ inputs.release }}
