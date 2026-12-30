@@ -5,17 +5,17 @@
  * doesn't matter.
  *
  *   node test/lab/speed-check.mts --release <cli.js> --head <cli.js> [--base <cli.js>]
- *                                 [--native] [--runs 9] [--quiet 1000]
+ *                                 [--native] [--runs 9] [--quiet 1000] [--preset <name>]...
  *
  * Exit code 0: no slower. 1: slower, or more of a count. 2: it could not be measured, which includes
- * a build that does less than the others do.
+ * a build that asks about fewer packages than the others do, unless that was accepted.
  */
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { LabApp } from './app.mts'
-import { isMain } from './main.mts'
+import { isMain, notMeasured } from './main.mts'
 import type { LoggedRequest } from './registry.mts'
 import {
   COUNTS,
@@ -36,6 +36,10 @@ export const PRESETS = ['huge', 'monorepo', 'release-age']
 export const LIMIT = 10
 
 const ACCEPTED_FILE = 'test/lab/accepted-slowdowns.json'
+/** What an entry may name: a count, or how many packages a build may leave out. */
+const NAMED = [...COUNTS, 'not-asked'] as const
+type Named = (typeof NAMED)[number]
+const OTHERS = { release: 'the release', base: 'the commit before' } as const
 const MODES = HEADLESS_RUNS
 type Mode = (typeof MODES)[number]
 type Against = 'release' | 'base'
@@ -44,10 +48,10 @@ type Against = 'release' | 'base'
 export interface Accepted {
   preset: string
   /** Left out, the processor time. */
-  count?: Count
+  count?: Named
   /** Every run when left out. */
   mode?: CountedRun
-  /** The percent it may be slower by, in place of the limit. For a count, how many it may be. */
+  /** The percent it may be slower by, in place of the limit. Else how many there may be. */
   upTo: number
   /** The release it is compared with. Once another one is out, the entry counts no more. */
   release: string
@@ -68,11 +72,14 @@ export function parseAccepted(text: string): Accepted[] {
     if (unknown) wrong(`knows no "${unknown}"`)
     const { preset, count, mode, upTo, release, reason } = entry
     if (!PRESETS.includes(preset as string)) wrong(`"preset" is one of ${PRESETS.join(', ')}`)
-    if (count !== undefined && !COUNTS.includes(count as Count)) {
-      wrong(`"count" is one of ${COUNTS.join(', ')}`)
+    if (count !== undefined && !NAMED.includes(count as Named)) {
+      wrong(`"count" is one of ${NAMED.join(', ')}`)
     }
-    const modes: readonly unknown[] = count === undefined ? MODES : [...MODES, ...PICKER_RUNS]
-    if (mode !== undefined && !modes.includes(mode)) wrong(`"mode" is one of ${modes.join(', ')}`)
+    if (mode !== undefined) {
+      if (count === 'not-asked') wrong('"mode" means nothing for not-asked')
+      const modes: readonly unknown[] = count === undefined ? MODES : [...MODES, ...PICKER_RUNS]
+      if (!modes.includes(mode)) wrong(`"mode" is one of ${modes.join(', ')}`)
+    }
     if (count !== undefined) {
       if (!Number.isInteger(upTo) || (upTo as number) < 1) wrong('"upTo" is a whole number above 0')
     } else if (typeof upTo !== 'number' || upTo <= LIMIT) wrong(`"upTo" is a number above ${LIMIT}`)
@@ -84,8 +91,9 @@ export function parseAccepted(text: string): Accepted[] {
 
 interface Row {
   preset: string
-  mode: CountedRun
-  count?: Count
+  /** Left out for what is not one run's. */
+  mode?: CountedRun
+  count?: Named
 }
 
 export function limitFor(
@@ -140,10 +148,25 @@ export interface CheckOptions {
 }
 
 /** `again` is the release a second time: what it differs by from itself is noise. */
-type Label = 'release' | 'again' | 'base' | 'head'
+export type Label = 'release' | 'again' | 'base' | 'head'
 type Times = Record<Mode, Partial<Record<Label, number[]>>>
+/** The packages that each build asked about in one run with nothing cached. */
+type Asked = Partial<Record<Label, Set<string>>>
 
-async function measure(preset: string, options: CheckOptions): Promise<Times> {
+/** How the builds are measured. The tests make measurements up to judge them. */
+export interface Measurer {
+  times(preset: string, options: CheckOptions): Promise<{ times: Times; asked: Asked[] }>
+  counts(
+    preset: string,
+    builds: [Label, string][],
+    options: CountOptions
+  ): Promise<Counted<Label>[]>
+}
+
+async function measure(
+  preset: string,
+  options: CheckOptions
+): Promise<{ times: Times; asked: Asked[] }> {
   const { builds, runs, native } = options
   const all: [Label, string][] = [
     ['release', builds.release],
@@ -152,29 +175,30 @@ async function measure(preset: string, options: CheckOptions): Promise<Times> {
     ['head', builds.head],
   ]
   const times: Times = { first: {}, repeated: {} }
-  /** What each asked the registry with nothing cached, in the run at hand. */
-  const asked: Partial<Record<Label, Set<string>>> = {}
+  const asked: Asked[] = []
   const app = await LabApp.prepare({ preset, native })
   try {
     for (let run = 0; run < runs; run++) {
+      asked.push({})
       // Who goes first changes, so that none always has the computer as another left it.
       for (const [label, cli] of run % 2 ? all.toReversed() : all) {
         app.fresh(cli)
         for (const mode of MODES) {
           const before = app.registry.requests.length
           const cpu = (await report(app, `${preset}, ${label}`, native)).cpuMs as number
-          if (mode === 'first') asked[label] = askedOf(app.registry.requests.slice(before))
+          if (mode === 'first') asked[run][label] = askedOf(app.registry.requests.slice(before))
           times[mode][label] ??= []
           times[mode][label]?.push(cpu)
         }
       }
-      mustAskAll(preset, asked)
     }
   } finally {
     await app.close()
   }
-  return times
+  return { times, asked }
 }
+
+const ON_BUILDS: Measurer = { times: measure, counts: countPreset }
 
 /** The packages that a run asked a registry about, and `the advisories`. */
 function askedOf(requests: LoggedRequest[]): Set<string> {
@@ -193,17 +217,46 @@ function askedOf(requests: LoggedRequest[]): Set<string> {
   return asked
 }
 
-/** A build that asks less reads as faster, so it can't be measured against one that asks it all. */
-function mustAskAll(preset: string, asked: Partial<Record<Label, Set<string>>>): void {
-  const others = { release: 'the release', base: 'the commit before' } as const
-  for (const [other, called] of Object.entries(others)) {
-    const missed = [...(asked[other as Label] ?? [])].filter((name) => !asked.head?.has(name))
+/** The packages that another build asks about and this one does not, in any run. */
+function missedBy(asked: Asked[], other: Against): string[] {
+  const missed = asked.flatMap((run) =>
+    [...(run[other] ?? [])].filter((name) => !run.head?.has(name))
+  )
+  return [...new Set(missed)]
+}
+
+/**
+ * A build that asks less reads as faster, so it is not judged against one that asks it all, unless
+ * that many were accepted.
+ */
+function judgeAsked(
+  preset: string,
+  asked: Asked[],
+  { release, accepted, acceptedBefore }: CheckOptions
+): { notes: string[]; refused?: string } {
+  const notes: string[] = []
+  const refused: string[] = []
+  let most = 0
+  for (const against of Object.keys(OTHERS) as Against[]) {
+    const missed = missedBy(asked, against)
     if (missed.length === 0) continue
+    most = Math.max(most, missed.length)
     const more = missed.length > 3 ? ` and ${missed.length - 3} more` : ''
-    throw new Error(
+    const said =
       `${preset}: this build does not ask about ${missed.slice(0, 3).join(', ')}${more}, ` +
-        `as ${called} does`
-    )
+      `as ${OTHERS[against]} does`
+    const row = { preset, count: 'not-asked' } as const
+    const { limit, reason } = limitFor(row, against, release, accepted, acceptedBefore)
+    if (reason && missed.length <= limit) notes.push(`${said}. Accepted: ${reason}`)
+    else refused.push(said)
+  }
+  if (refused.length === 0) return { notes }
+  const entry = { preset, count: 'not-asked', upTo: most, release, reason: '' }
+  return {
+    notes,
+    refused:
+      `${refused.join('\n')}\nIf that is meant to be, add this to the list in ${ACCEPTED_FILE}, ` +
+      `with its reason: ${JSON.stringify(entry)}`,
   }
 }
 
@@ -227,10 +280,24 @@ const isOver = (comparison: Comparison) => comparison.percent > comparison.limit
 const isSlower = (comparison: Comparison) =>
   isOver(comparison) && (comparison.second ?? Number.POSITIVE_INFINITY) > comparison.limit
 
-async function measurePreset(preset: string, options: CheckOptions): Promise<Result[]> {
-  const times = await measure(preset, options)
+interface Judged {
+  results: Result[]
+  /** What was accepted about packages that are not asked about. */
+  notes: string[]
+  /** Why this project is not judged. */
+  refused?: string
+}
+
+async function judgePreset(
+  preset: string,
+  options: CheckOptions,
+  measurer: Measurer
+): Promise<Judged> {
+  const first = await measurer.times(preset, options)
+  const { notes, refused } = judgeAsked(preset, first.asked, options)
+  if (refused) return { results: [], notes, refused }
   const results = MODES.map((mode): Result => {
-    const of = times[mode]
+    const of = first.times[mode]
     const compared = (against: Against): Comparison => ({
       percent: difference(of.head as number[], of[against] as number[]),
       ...limitFor(
@@ -251,16 +318,18 @@ async function measurePreset(preset: string, options: CheckOptions): Promise<Res
     }
   })
   const over = results.filter(({ release, base }) => isOver(release) || (base && isOver(base)))
-  if (over.length === 0) return results
-  const second = await measure(preset, options)
+  if (over.length === 0) return { results, notes }
+  const second = await measurer.times(preset, options)
+  const again = judgeAsked(preset, second.asked, options)
+  if (again.refused) return { results: [], notes, refused: again.refused }
   for (const result of over) {
-    const of = second[result.mode]
+    const of = second.times[result.mode]
     result.release.second = difference(of.head as number[], of.release as number[])
     if (result.base) {
       result.base.second = difference(of.head as number[], of.base as number[])
     }
   }
-  return results
+  return { results, notes }
 }
 
 /** One count of this build beside that of another. */
@@ -274,7 +343,10 @@ interface Tally {
   second?: { here: number; allowed: number }
 }
 
-interface CountResult extends Required<Row> {
+interface CountResult {
+  preset: string
+  mode: CountedRun
+  count: Count
   release: Tally
   base?: Tally
 }
@@ -283,7 +355,11 @@ const isMore = (tally: Tally) => tally.here > tally.allowed
 const staysMore = (tally: Tally) =>
   isMore(tally) && (!tally.second || tally.second.here > tally.second.allowed)
 
-async function compareCounts(preset: string, options: CheckOptions): Promise<CountResult[]> {
+async function compareCounts(
+  preset: string,
+  options: CheckOptions,
+  measurer: Measurer
+): Promise<CountResult[]> {
   const { builds, native, release, accepted, acceptedBefore, counts } = options
   if (!counts) return []
   const all: [Label, string][] = [
@@ -291,7 +367,7 @@ async function compareCounts(preset: string, options: CheckOptions): Promise<Cou
     ...(builds.base ? [['base', builds.base] as [Label, string]] : []),
     ['head', builds.head],
   ]
-  const count = () => countPreset(preset, all, { native, ...counts })
+  const count = () => measurer.counts(preset, all, { native, ...counts })
   const tally = (row: Counted<Label>, against: Against): Tally => {
     const key = { preset, mode: row.mode, count: row.count }
     const { limit, reason } = limitFor(key, against, release, accepted, acceptedBefore)
@@ -322,10 +398,36 @@ const HEADINGS: Record<Count, string> = {
   'check-first': 'Newer-inup check before the first lookup',
 }
 
-function countVerdict({ release, base }: CountResult): string {
-  const both = [release, ...(base ? [base] : [])]
-  if (both.some(staysMore)) return '**more**'
-  const accepted = both.find((one) => one.here > one.there && one.reason)
+/** Whether a row is over against the release, and against the commit before where there is one. */
+interface Over {
+  release: boolean
+  base?: boolean
+}
+
+const fails = ({ release, base }: Over) => release || base === true
+
+/** Over what, for a verdict: what came with an earlier merge is not to be read as this change's. */
+function than({ release, base }: Over, version: string): string {
+  if (base === undefined) return `than ${version}`
+  if (release && base) return `than ${version} and the commit before`
+  return release ? `than ${version}, not than the commit before` : 'than the commit before'
+}
+
+const countOver = ({ release, base }: CountResult): Over => ({
+  release: staysMore(release),
+  ...(base && { base: staysMore(base) }),
+})
+
+function countVerdict(of: CountResult[], version: string): string {
+  const over = of.map(countOver)
+  const any: Over = {
+    release: over.some((one) => one.release),
+    ...(over[0].base !== undefined && { base: over.some((one) => one.base) }),
+  }
+  if (fails(any)) return `**more** ${than(any, version)}`
+  const accepted = of
+    .flatMap(({ release, base }) => [release, ...(base ? [base] : [])])
+    .find((one) => one.here > one.there && one.reason)
   return accepted ? `accepted: ${accepted.reason}` : 'ok'
 }
 
@@ -361,10 +463,7 @@ function countLines(results: CountResult[], options: CheckOptions): string[] {
         const found = of.find((result) => result.count === count)
         return found ? countCell(found) : ''
       })
-      const verdicts = of.map(countVerdict)
-      const worst =
-        verdicts.find((one) => one === '**more**') ?? verdicts.find((one) => one !== 'ok') ?? 'ok'
-      return line([name, ...cells, worst])
+      return line([name, ...cells, countVerdict(of, options.release)])
     }),
   ]
 }
@@ -381,14 +480,55 @@ function cell(comparison: Comparison): string {
   return `${percent(comparison.percent)}${again}`
 }
 
-function verdict({ release, base }: Result): string {
-  const both = [release, ...(base ? [base] : [])]
-  if (both.some(isSlower)) return '**slower**'
-  const accepted = both.find((one) => one.percent > LIMIT && one.reason)
+const timeOver = ({ release, base }: Result): Over => ({
+  release: isSlower(release),
+  ...(base && { base: isSlower(base) }),
+})
+
+function verdict(result: Result, version: string): string {
+  const over = timeOver(result)
+  if (fails(over)) return `**slower** ${than(over, version)}`
+  const { release, base } = result
+  const accepted = [release, ...(base ? [base] : [])].find(
+    (one) => one.percent > LIMIT && one.reason
+  )
   return accepted ? `accepted: ${accepted.reason}` : 'ok'
 }
 
-function summaryOf(results: Result[], counted: CountResult[], options: CheckOptions): string {
+/** One row that is over, and how many an entry has to allow for it. */
+interface Excess {
+  preset: string
+  mode: CountedRun
+  count?: Count
+  upTo: number
+}
+
+/** The fewest entries that cover it: one for a project and what is counted, whichever its runs. */
+function entriesFor(excess: Excess[], release: string): Accepted[] {
+  const groups = new Map<string, Excess[]>()
+  for (const one of excess) {
+    const key = `${one.preset} ${one.count}`
+    groups.set(key, [...(groups.get(key) ?? []), one])
+  }
+  return [...groups.values()].map((group) => {
+    const [{ preset, mode, count }] = group
+    return {
+      preset,
+      ...(group.length === 1 && { mode }),
+      ...(count && { count }),
+      upTo: Math.max(...group.map((one) => one.upTo)),
+      release,
+      reason: '',
+    }
+  })
+}
+
+function summaryOf(
+  results: Result[],
+  counted: CountResult[],
+  notes: string[],
+  options: CheckOptions
+): string {
   const { release, runs, builds } = options
   const before = builds.base !== undefined
   const columns = [
@@ -405,28 +545,26 @@ function summaryOf(results: Result[], counted: CountResult[], options: CheckOpti
     cell(result.release),
     ...(result.base ? [cell(result.base)] : []),
     percent(result.noise),
-    verdict(result),
+    verdict(result, release),
   ])
   const line = (cells: string[]) => `| ${cells.join(' | ')} |`
-  const slower = results.filter((result) => verdict(result) === '**slower**')
-  const times = slower.map(({ preset, mode, release: one, base }) => ({
-    preset,
-    mode,
-    upTo: Math.ceil(Math.max(...[one, base].flatMap(measured)) + 5),
-    release,
-    reason: '',
-  }))
-  const counts = counted
-    .filter((result) => countVerdict(result) === '**more**')
-    .map(({ preset, mode, count, release: one, base }) => ({
+  const slower = results.filter((result) => fails(timeOver(result)))
+  const more = counted.filter((result) => fails(countOver(result)))
+  const excess: Excess[] = [
+    ...slower.map(({ preset, mode, release: one, base }) => ({
+      preset,
+      mode,
+      upTo: Math.ceil(Math.max(...[one, base].flatMap(measured)) + 5),
+    })),
+    ...more.map(({ preset, mode, count, release: one, base }) => ({
       preset,
       mode,
       count,
       upTo: Math.max(one.here, one.second?.here ?? 0, base?.second?.here ?? 0),
-      release,
-      reason: '',
-    }))
-  const example = [...times, ...counts]
+    })),
+  ]
+  const over = [...slower.map(timeOver), ...more.map(countOver)]
+  const earlierOnly = before && over.every((one) => !one.base)
   return [
     '## Speed',
     '',
@@ -438,13 +576,20 @@ function summaryOf(results: Result[], counted: CountResult[], options: CheckOpti
     line(columns.map(() => '---')),
     ...rows.map(line),
     ...countLines(counted, options),
-    ...(example.length > 0
+    ...(notes.length > 0 ? ['', ...notes.map((note) => `- ${note}`)] : []),
+    ...(excess.length > 0
       ? [
           '',
-          `This build is slower, or does more. If that is meant to be, say why in \`${ACCEPTED_FILE}\`:`,
+          'This build is slower, or does more, than what it is compared with.' +
+            (earlierOnly
+              ? ` Against the commit before nothing is over: what is above ${release} was merged ` +
+                'earlier, and is not from this change.'
+              : ''),
+          `If that is meant to be, add these entries to the list in \`${ACCEPTED_FILE}\`, each ` +
+            'with its reason, and keep the ones it has:',
           '',
           '```json',
-          JSON.stringify(example, null, 2),
+          JSON.stringify(entriesFor(excess, release), null, 2),
           '```',
         ]
       : []),
@@ -452,18 +597,31 @@ function summaryOf(results: Result[], counted: CountResult[], options: CheckOpti
   ].join('\n')
 }
 
-export async function check(options: CheckOptions): Promise<{ failed: boolean; summary: string }> {
+export async function check(
+  options: CheckOptions,
+  measurer: Measurer = ON_BUILDS
+): Promise<{ failed: boolean; summary: string }> {
   const results: Result[] = []
   const counted: CountResult[] = []
+  const notes: string[] = []
+  const refused: string[] = []
   for (const preset of options.presets) {
-    results.push(...(await measurePreset(preset, options)))
-    counted.push(...(await compareCounts(preset, options)))
+    const judged = await judgePreset(preset, options, measurer)
+    notes.push(...judged.notes)
+    // The other projects are still measured, to name every entry that is needed at once.
+    if (judged.refused) {
+      refused.push(judged.refused)
+      continue
+    }
+    results.push(...judged.results)
+    counted.push(...(await compareCounts(preset, options, measurer)))
   }
+  if (refused.length > 0) throw new Error(refused.join('\n'))
   return {
     failed:
-      results.some((result) => verdict(result) === '**slower**') ||
-      counted.some((result) => countVerdict(result) === '**more**'),
-    summary: summaryOf(results, counted, options),
+      results.some((result) => fails(timeOver(result))) ||
+      counted.some((result) => fails(countOver(result))),
+    summary: summaryOf(results, counted, notes, options),
   }
 }
 
@@ -480,6 +638,7 @@ async function main(args: string[]): Promise<void> {
       native: { type: 'boolean', default: false },
       runs: { type: 'string', default: '9' },
       quiet: { type: 'string', default: '1000' },
+      preset: { type: 'string', multiple: true },
     },
   })
   if (!values.release || !values.head)
@@ -492,7 +651,7 @@ async function main(args: string[]): Promise<void> {
   const { failed, summary } = await check({
     builds: { release, base, head },
     release: version,
-    presets: PRESETS,
+    presets: values.preset ?? PRESETS,
     runs: Number(values.runs),
     accepted: acceptedIn(fileURLToPath(new URL('./accepted-slowdowns.json', import.meta.url))),
     acceptedBefore: base ? acceptedIn(join(rootOf(base), ACCEPTED_FILE)) : [],
@@ -505,8 +664,5 @@ async function main(args: string[]): Promise<void> {
 }
 
 if (isMain(import.meta.url)) {
-  main(process.argv.slice(2)).catch((error) => {
-    console.error(error instanceof Error ? error.message : error)
-    process.exitCode = 2
-  })
+  main(process.argv.slice(2)).catch(notMeasured)
 }

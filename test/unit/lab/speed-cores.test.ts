@@ -26,8 +26,9 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true })
 })
 
-// The stand-in for pnpm is a shell script.
-describe.skipIf(process.platform === 'win32')('the native cores of the speed check', () => {
+// The stand-in for pnpm is a shell script. Git, Node and the shell take longer on a slow computer.
+const shell = { timeout: 60_000, skip: process.platform === 'win32' }
+describe('the native cores of the speed check', shell, () => {
   const git = (...args: string[]) =>
     execFileSync('git', args, {
       cwd: join(home, 'head'),
@@ -103,6 +104,15 @@ describe.skipIf(process.platform === 'win32')('the native cores of the speed che
     rmSync(join(home, 'head', 'native', 'out'), { recursive: true })
     expect(build().status).toBe(0)
     expect([core('head'), builds()]).toEqual(['first', 1])
+  })
+
+  it('says in the summary of the job why it could not build', () => {
+    const summary = join(home, 'summary')
+    const env = { ...process.env, GITHUB_STEP_SUMMARY: summary }
+    const run = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', env })
+    expect(run.status).toBe(2)
+    expect(readFileSync(summary, 'utf8')).toContain('NOT measured')
+    expect(readFileSync(summary, 'utf8')).toContain('speed-cores.mts <')
   })
 
   it('ends with 2 and says how it is used, also through a linked folder', () => {

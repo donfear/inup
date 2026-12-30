@@ -77,24 +77,14 @@ jobs:
       - name: Build this commit
         run: pnpm build
 
-      # As somebody who installs it gets it, with the native core that the first run downloads.
+      # As somebody who installs it gets it, with the native core that the first run downloads. When
+      # npm can't be reached, the job ends here without failing, and says that nothing was checked.
       - name: Get the release from npm
-        run: |
-          published() {
-            npm install --prefix "$2" --ignore-scripts --no-audit --no-fund \
-              "inup@$1" "inup-linux-x64-gnu@$1"
-            mkdir -p "$2/node_modules/inup/native/out"
-            cp "$2/node_modules/inup-linux-x64-gnu/inup.linux-x64-gnu.node" \
-              "$2/node_modules/inup/native/out/"
-          }
-          release="${RELEASE:-$(npm view inup version)}"
-          published "$release" "$RUNNER_TEMP/release"
-          if [ -n "$HEAD_VERSION" ]; then published "$HEAD_VERSION" "$RUNNER_TEMP/head"; fi
-          echo "RELEASE=$release" >> "$GITHUB_ENV"
+        run: node test/lab/speed-release.mts "$RUNNER_TEMP"
 
       # On a pull request HEAD is it merged into main, so HEAD^1 is main without it.
       - name: Build the commit before
-        if: env.HEAD_VERSION == ''
+        if: env.SPEED_SKIPPED != 'true' && env.HEAD_VERSION == ''
         run: |
           git worktree add "$RUNNER_TEMP/base" HEAD^1
           cd "$RUNNER_TEMP/base"
@@ -105,7 +95,7 @@ jobs:
       # by the same compiler.
       - name: See which native cores to use
         id: core
-        if: env.HEAD_VERSION == ''
+        if: env.SPEED_SKIPPED != 'true' && env.HEAD_VERSION == ''
         run: |
           if git diff --quiet "v$RELEASE" HEAD^1 -- native &&
              git diff --quiet "v$RELEASE" HEAD -- native; then
@@ -122,17 +112,17 @@ jobs:
           fi
 
       - name: Set up Rust
-        if: steps.core.outputs.build == 'true'
+        if: env.SPEED_SKIPPED != 'true' && steps.core.outputs.build == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Name the compiler
         id: rust
-        if: steps.core.outputs.build == 'true'
+        if: env.SPEED_SKIPPED != 'true' && steps.core.outputs.build == 'true'
         run: echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
 
       # One entry for each native/ tree, so that what main built serves every pull request.
       - name: Cached native core of the commit before
-        if: steps.core.outputs.build == 'true'
+        if: env.SPEED_SKIPPED != 'true' && steps.core.outputs.build == 'true'
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/cores/${{ steps.core.outputs.base }}
@@ -140,6 +130,7 @@ jobs:
 
       - name: Cached native core of this commit
         if: >-
+          env.SPEED_SKIPPED != 'true' &&
           steps.core.outputs.build == 'true' &&
           steps.core.outputs.head != steps.core.outputs.base
         uses: actions/cache@v6
@@ -149,10 +140,11 @@ jobs:
 
       # Builds what the cache didn't bring, each tree in a target folder of its own.
       - name: Build the native cores
-        if: steps.core.outputs.build == 'true'
+        if: env.SPEED_SKIPPED != 'true' && steps.core.outputs.build == 'true'
         run: node test/lab/speed-cores.mts "$RUNNER_TEMP/cores" "$RUNNER_TEMP/base" .
 
       - name: Measure
+        if: env.SPEED_SKIPPED != 'true'
         run: |
           if [ -n "$HEAD_VERSION" ]; then
             builds=(--head "$RUNNER_TEMP/head/node_modules/inup/dist/cli.js")

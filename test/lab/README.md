@@ -119,8 +119,13 @@ the last release on npm, or than the tip of `main` that it is merged into. The r
 let a pull request use up whatever `main` has gained since, and `main` alone would let many small
 slips add up. It runs `huge`, `monorepo` and `release-age` with the native core, first and repeated, the builds
 taking turns. A row over the limit is measured again and fails when it still is. The table is in the
-summary of the job, with the release against itself as "Noise". A build that does not ask about
-every package the others ask about, or whose audit fails, is not measured: it would read as faster.
+summary of the job, with the release against itself as "Noise", and the verdict says which of the
+two a row is above. A build that does not ask about every package the others ask about, or whose
+audit fails, is not measured: it would read as faster.
+
+When npm can't be reached to install the release, the job tries a few times and then ends without
+failing, with a warning and a line in the summary that the speed was not checked
+(`speed-release.mts`).
 
 Processor time says nothing about waiting, so the job also counts, per project (`speed-counts.mts`):
 
@@ -153,6 +158,10 @@ For a count, the entry names it and `upTo` is how many there may be, 1 for the t
 ```json
 [{ "preset": "huge", "count": "in-a-row", "upTo": 2, "release": "1.9.3", "reason": "..." }]
 ```
+
+A change that leaves packages out on purpose is accepted the same way: `"count": "not-asked"`, with
+`upTo` for how many packages of that project it may leave out, and no `mode`. The advisories count
+as one.
 
 To run it here:
 

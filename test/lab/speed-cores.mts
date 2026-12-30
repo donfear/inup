@@ -9,7 +9,7 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { isMain } from './main.mts'
+import { isMain, notMeasured } from './main.mts'
 
 const addonsIn = (folder: string) =>
   existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith('.node')) : []
@@ -51,7 +51,6 @@ if (isMain(import.meta.url)) {
       throw new Error('node speed-cores.mts <folder for the cores> <tree before> <this tree>')
     buildCores(cores, before, after)
   } catch (error) {
-    console.error(error instanceof Error ? error.message : error)
-    process.exitCode = 2
+    notMeasured(error)
   }
 }
