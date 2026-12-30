@@ -315,8 +315,8 @@ describe('the picker', () => {
   it('asks a registry that stays away three times for a row, not four', async () => {
     npm.state.fate = (_n, { socket }) => drop(socket)
 
-    await rows((shown) => shown.includes('vuln') && npm.posts.length >= 3)
-    await new Promise((resolve) => setTimeout(resolve, 800))
+    // The row says so once every try for it has ended, a fourth one too.
+    await rows((shown) => shown.includes('Audit failed'))
 
     expect(npm.posts).toHaveLength(3)
   })
