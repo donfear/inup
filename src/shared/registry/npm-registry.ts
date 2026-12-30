@@ -1044,10 +1044,6 @@ export function startPackageVersionFetch(
     // A worker can fail (cancellation) before finish() awaits it; it is marked
     // handled here and still fails the run there.
     const dispatch = (packageName: string) => {
-      if (controller && goesElsewhere(packageName)) {
-        const next = controller.leaveQuickStart()
-        if (next !== null) semaphore.setLimit(next)
-      }
       insertInListOrder(waiting, packageName)
       const worker = runOne()
       worker.catch(() => undefined)

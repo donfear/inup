@@ -9,7 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- A scripted run (`--json`, `--agent`, `--check`, `--apply`) on a computer where inup has not yet learned how fast the network is, as every CI run is, starts with 8 lookups at once instead of 4 when the packages, 30 or more, come from npm's public registry. On a home connection such a run was about 6 to 20 % faster on expressjs/express and vuejs/core; larger projects showed no measurable gain. The picker starts as before, and so does a run that already knows of a package from another registry when it starts. A package from another registry that is found later lowers the number again while it is still being raised, but up to 8 lookups may be out by then.
+- A scripted run (`--json`, `--agent`, `--check`, `--apply`) on a computer where inup has not yet learned how fast the network is, as every CI run is, starts with 8 lookups at once instead of 4 when the packages, 30 or more, come from npm's public registry. On a home connection such a run was about 6 to 20 % faster on expressjs/express and vuejs/core; larger projects showed no measurable gain. The picker, and a run that knows of a package from another registry when it starts, begin with 4 as before.
 
 ### Fixed
 

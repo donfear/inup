@@ -192,8 +192,6 @@ export class HillClimbController {
   private limit: number
   private phase: ConcurrencyControllerState
   private frozen = false
-  /** Started at `quickStartLimit`, and no lookup has gone elsewhere since. */
-  private quickStarted = false
 
   // Latency EWMA over ALL successes: instrumentation only (perf modal / logs).
   private readonly latencyEwma: Ewma
@@ -258,8 +256,7 @@ export class HillClimbController {
       this.profileBaselineMs = profile.baselineLatencyMs
       this.validationRemaining = t.validateAfterCompletions
     } else {
-      this.quickStarted = options.quickStart === true
-      this.limit = clamp(this.quickStarted ? t.quickStartLimit : t.coldStart, t.floor, t.ceil)
+      this.limit = clamp(options.quickStart ? t.quickStartLimit : t.coldStart, t.floor, t.ceil)
       this.phase = 'slow-start'
       this.blindDoubleArmed = true
     }
@@ -294,21 +291,6 @@ export class HillClimbController {
    * without a decision. */
   noteStarved(): void {
     this.windowStarved = true
-  }
-
-  /**
-   * A lookup goes to another registry after all, which may limit how often it is asked: a run that
-   * is still in its quick start goes on from no more than a cold start. It opens no way up: a limit
-   * that was lowered, or found, stays. Returns the limit to apply, or null when nothing changes.
-   */
-  leaveQuickStart(): number | null {
-    if (!this.quickStarted) return null
-    this.quickStarted = false
-    if (this.phase !== 'slow-start' || this.limit <= this.tuning.coldStart) return null
-    this.limit = this.tuning.coldStart
-    // Measured with more lookups out: nothing to compare the next window with.
-    this.prevGoodput = null
-    return this.limit
   }
 
   /**
