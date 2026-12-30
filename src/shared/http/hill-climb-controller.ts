@@ -28,6 +28,10 @@
  * immediately; retryable errors in a window soft-decrease (×0.7) at the tick
  * and suppress any increase.
  *
+ * While only npm's public registry is asked, a clean window of mostly 304s doubles the limit up to
+ * the ceiling and compares nothing, until the run has seen its first error. A limit raised that way
+ * is remembered only once something has lowered it again.
+ *
  * Windows with a very different ETag-304 share are not compared: a 304 is
  * header-sized and fast even on a slow pipe, so a cache-mix shift would fake a
  * goodput change. The comparison baseline still rolls forward so decisions
@@ -178,6 +182,8 @@ export interface HillClimbOptions {
   onTick?: (tick: ControlTick) => void
   /** Timestamp the run started; anchors the first goodput window. */
   startedAt?: number
+  /** Every lookup goes to npm's public registry, which takes many at once. */
+  publicOnly?: boolean
   /**
    * Nothing is shown before the last answer is in, and every lookup goes to npm's public registry,
    * which takes many at once.
@@ -192,6 +198,11 @@ export class HillClimbController {
   private limit: number
   private phase: ConcurrencyControllerState
   private frozen = false
+  private readonly publicOnly: boolean
+  /** An error or a 429 was seen: from then on only the goodput raises the limit. */
+  private troubled = false
+  /** What 304s raised the limit to, if they did. */
+  private raisedTo = Number.POSITIVE_INFINITY
 
   // Latency EWMA over ALL successes: instrumentation only (perf modal / logs).
   private readonly latencyEwma: Ewma
@@ -250,6 +261,7 @@ export class HillClimbController {
     this.latencyEwma = new Ewma(t.ewmaAlpha)
     this.fullLatencyEwma = new Ewma(t.ewmaAlpha)
     const profile = options.profile ?? null
+    this.publicOnly = options.publicOnly === true
     if (profile) {
       this.limit = clamp(Math.round(profile.learnedLimit), t.floor, t.ceil)
       this.phase = 'validating'
@@ -318,6 +330,7 @@ export class HillClimbController {
     }
 
     this.retriesSinceTick++
+    this.troubled = true
     if (kind === 'congested') {
       return this.applyHardDecrease()
     }
@@ -351,7 +364,8 @@ export class HillClimbController {
    * end — a mid-back-off limit is not a profile).
    */
   getSettledProfile(now: number = Date.now()): NetworkProfile | null {
-    if (!this.reachedHold) return null
+    // A limit that 304s raised says nothing about the line, unless something has lowered it since.
+    if (!this.reachedHold || this.limit >= this.raisedTo) return null
     if (this.totalCompletions < MIN_CONTROLLED_TOTAL) return null
     if (this.windowIndex - this.lastHardDownWindow < 2) return null
     // No trustworthy latency baseline (all-304 warm run): persist nothing —
@@ -523,6 +537,14 @@ export class HillClimbController {
       this.prevGoodput = goodput
       this.prevRatio = ratio
       reason = 'hold'
+    } else if (this.publicOnly && ratio >= 0.5 && !this.troubled) {
+      // Mostly 304s: header-sized answers that come in unevenly and say nothing about what the
+      // line can carry. Their goodput never lowers the limit, so it goes on up to the ceiling.
+      const raised = this.limit < t.ceil
+      reason = this.increase(this.limit * 2, raised ? 'double' : 'hold', goodput)
+      if (raised) this.raisedTo = this.limit
+      this.prevGoodput = goodput
+      this.prevRatio = ratio
     } else if (
       this.prevRatio !== null &&
       (metricChanged || Math.abs(ratio - this.prevRatio) > t.revalidatedComparableDelta)

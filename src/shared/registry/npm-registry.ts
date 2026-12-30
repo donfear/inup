@@ -859,10 +859,10 @@ export interface PackageVersionFetch {
  *   (scoped first, then by name), so results arrive roughly in the order the
  *   picker shows them.
  * - A hill-climb controller moves the limit at run time: it slow-starts — with a
- *   higher limit for a `quickStart` that only asks npm's public registry — and
- *   climbs to the goodput knee — adapting DOWN on slow-but-healthy links — and
- *   backs off on congestion (429/503) or errors. `concurrency` pins the limit
- *   outright and disables the controller.
+ *   higher limit for a `quickStart` that only asks npm's public registry, where
+ *   mostly-304 answers also raise it — and climbs to the goodput knee — adapting
+ *   DOWN on slow-but-healthy links — and backs off on congestion (429/503) or
+ *   errors. `concurrency` pins the limit outright and disables the controller.
  * - Tiny runs skip the controller and run at a fixed `min(learned ?? ceil, count)`
  *   so they never crawl up from the floor and lose to fixed — while still
  *   honoring a persisted slow-link profile.
@@ -922,13 +922,15 @@ export function startPackageVersionFetch(
   const networkProfile = options.networkProfile ?? null
 
   const start = () => {
+    const publicOnly = namesOnlyNpmRegistry()
     const controller =
       pinned === undefined && HillClimbController.shouldControl(total)
         ? new HillClimbController(total, {
             profile: networkProfile,
             onTick: options.onControlTick,
+            publicOnly,
             // Another registry may limit how often it is asked.
-            quickStart: options.quickStart === true && namesOnlyNpmRegistry(),
+            quickStart: options.quickStart === true && publicOnly,
           })
         : null
     const initialLimit =
