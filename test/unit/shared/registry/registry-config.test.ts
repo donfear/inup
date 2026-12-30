@@ -71,6 +71,28 @@ describe('registry-config', () => {
     ])('is not so with another registry %s', (_, line) => {
       expect(inProject(line)).toBe(false)
     })
+
+    it.each([
+      [
+        'a file that Yarn reads after its own',
+        'yarn@4.1.0',
+        '.npmrc',
+        'registry=https://registry.example.com/\n',
+      ],
+      [
+        'a file that only another version of Yarn reads',
+        undefined,
+        '.yarnrc',
+        'registry "https://registry.example.com/"\n',
+      ],
+    ])('is not so with another registry in %s', (_, packageManager, file, line) => {
+      const project = mkdtempSync(join(root, 'project-'))
+      writeFileSync(join(project, 'package.json'), JSON.stringify({ packageManager }))
+      writeFileSync(join(project, 'yarn.lock'), '')
+      writeFileSync(join(project, file), line)
+      useNpmConfigFrom(project)
+      expect(namesOnlyNpmRegistry()).toBe(false)
+    })
   })
 
   describe('registryTargetFor', () => {
