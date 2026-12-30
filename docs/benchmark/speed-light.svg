@@ -1,91 +1,91 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="850" viewBox="0 0 720 850" role="img" aria-labelledby="title desc">
 <title id="title">How long each tool takes to list outdated dependencies</title>
-<desc id="desc">First-run times in seconds. expressjs/express: inup 0.25 s, npm-check-updates 0.61 s, taze 0.49 s, syncpack 0.26 s, npm-check 0.96 s, npm outdated 0.74 s; vuejs/core: inup 0.57 s, npm-check-updates 3.23 s, taze 1.17 s, syncpack 0.86 s, pnpm outdated 1.42 s; TanStack/query: inup 1.25 s, npm-check-updates 9.78 s, taze 10.2 s, syncpack 3.05 s, pnpm outdated 3.18 s; vendurehq/vendure: inup 0.86 s, npm-check-updates 2.81 s, taze 4.94 s, syncpack 2.80 s, bun outdated 1.33 s; backstage/backstage: inup 1.09 s, npm-check-updates 10.4 s, taze 8.82 s, syncpack 3.22 s</desc>
+<desc id="desc">First-run times in seconds. expressjs/express: inup 0.23 s, npm-check-updates 0.46 s, taze 0.31 s, syncpack 0.32 s, npm-check 0.75 s, npm outdated 0.60 s; vuejs/core: inup 0.48 s, npm-check-updates 1.93 s, taze 0.68 s, syncpack 1.01 s, pnpm outdated 0.83 s; TanStack/query: inup 0.79 s, npm-check-updates 7.45 s, taze 2.18 s, syncpack 2.80 s, pnpm outdated 2.79 s; vendurehq/vendure: inup 0.99 s, npm-check-updates 2.51 s, taze 2.45 s, syncpack 3.20 s, bun outdated 1.05 s; backstage/backstage: inup 1.21 s, npm-check-updates 8.60 s, taze 2.18 s, syncpack 3.26 s</desc>
 <style>text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}</style>
 <text x="0" y="14" fill="#52514e">Listing outdated dependencies, first run (empty caches) · seconds, lower is better</text>
 <text x="0" y="50" fill="#0b0b0b" font-weight="600">expressjs/express</text>
 <text x="0" y="67" fill="#52514e">1 package.json · 44 dependencies</text>
 <text x="0" y="87" fill="#0b0b0b" dominant-baseline="central" font-weight="600">inup</text>
-<path d="M150 80h130.44460800143338a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-130.44460800143338z" fill="#2a78d6"/>
-<text x="290.4446080014334" y="87" fill="#0b0b0b" dominant-baseline="central" font-weight="600">0.25 s</text>
-<text x="0" y="109" fill="#0b0b0b" dominant-baseline="central">syncpack</text>
-<path d="M150 102h131.52603844030003a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-131.52603844030003z" fill="#898781"/>
-<text x="291.5260384403" y="109" fill="#0b0b0b" dominant-baseline="central">0.26 s</text>
-<text x="0" y="131" fill="#0b0b0b" dominant-baseline="central">taze</text>
-<path d="M150 124h253.5013515449353a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-253.5013515449353z" fill="#898781"/>
-<text x="413.5013515449353" y="131" fill="#0b0b0b" dominant-baseline="central">0.49 s</text>
+<path d="M150 80h151.9613567822189a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-151.9613567822189z" fill="#2a78d6"/>
+<text x="311.9613567822189" y="87" fill="#0b0b0b" dominant-baseline="central" font-weight="600">0.23 s</text>
+<text x="0" y="109" fill="#0b0b0b" dominant-baseline="central">taze</text>
+<path d="M150 102h208.89848885363452a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-208.89848885363452z" fill="#898781"/>
+<text x="368.8984888536345" y="109" fill="#0b0b0b" dominant-baseline="central">0.31 s</text>
+<text x="0" y="131" fill="#0b0b0b" dominant-baseline="central">syncpack</text>
+<path d="M150 124h215.68104285340195a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-215.68104285340195z" fill="#898781"/>
+<text x="375.68104285340195" y="131" fill="#0b0b0b" dominant-baseline="central">0.32 s</text>
 <text x="0" y="153" fill="#0b0b0b" dominant-baseline="central">npm-check-updates</text>
-<path d="M150 146h317.79662294943364a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-317.79662294943364z" fill="#898781"/>
-<text x="477.79662294943364" y="153" fill="#0b0b0b" dominant-baseline="central">0.61 s</text>
+<path d="M150 146h308.9159811455371a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-308.9159811455371z" fill="#898781"/>
+<text x="468.9159811455371" y="153" fill="#0b0b0b" dominant-baseline="central">0.46 s</text>
 <text x="0" y="175" fill="#0b0b0b" dominant-baseline="central">npm outdated</text>
-<path d="M150 168h389.38238658537375a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-389.38238658537375z" fill="#898781"/>
-<text x="549.3823865853738" y="175" fill="#0b0b0b" dominant-baseline="central">0.74 s</text>
+<path d="M150 168h402.183254714454a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-402.183254714454z" fill="#898781"/>
+<text x="562.183254714454" y="175" fill="#0b0b0b" dominant-baseline="central">0.60 s</text>
 <text x="0" y="197" fill="#0b0b0b" dominant-baseline="central">npm-check</text>
 <path d="M150 190h502a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-502z" fill="#898781"/>
-<text x="662" y="197" fill="#0b0b0b" dominant-baseline="central">0.96 s</text>
+<text x="662" y="197" fill="#0b0b0b" dominant-baseline="central">0.75 s</text>
 <text x="0" y="238" fill="#0b0b0b" font-weight="600">vuejs/core</text>
 <text x="0" y="255" fill="#52514e">22 package.json files · 69 dependencies</text>
 <text x="0" y="275" fill="#0b0b0b" dominant-baseline="central" font-weight="600">inup</text>
-<path d="M150 268h85.1315680726841a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-85.1315680726841z" fill="#2a78d6"/>
-<text x="245.1315680726841" y="275" fill="#0b0b0b" dominant-baseline="central" font-weight="600">0.57 s</text>
-<text x="0" y="297" fill="#0b0b0b" dominant-baseline="central">syncpack</text>
-<path d="M150 290h129.9169203484257a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-129.9169203484257z" fill="#898781"/>
-<text x="289.9169203484257" y="297" fill="#0b0b0b" dominant-baseline="central">0.86 s</text>
-<text x="0" y="319" fill="#0b0b0b" dominant-baseline="central">taze</text>
-<path d="M150 312h178.66265110436046a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-178.66265110436046z" fill="#898781"/>
-<text x="338.66265110436046" y="319" fill="#0b0b0b" dominant-baseline="central">1.17 s</text>
-<text x="0" y="341" fill="#0b0b0b" dominant-baseline="central">pnpm outdated</text>
-<path d="M150 334h218.10280129127005a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-218.10280129127005z" fill="#898781"/>
-<text x="378.10280129127005" y="341" fill="#0b0b0b" dominant-baseline="central">1.42 s</text>
+<path d="M150 268h122.33042148910748a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-122.33042148910748z" fill="#2a78d6"/>
+<text x="282.3304214891075" y="275" fill="#0b0b0b" dominant-baseline="central" font-weight="600">0.48 s</text>
+<text x="0" y="297" fill="#0b0b0b" dominant-baseline="central">taze</text>
+<path d="M150 290h174.62102193858573a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-174.62102193858573z" fill="#898781"/>
+<text x="334.6210219385857" y="297" fill="#0b0b0b" dominant-baseline="central">0.68 s</text>
+<text x="0" y="319" fill="#0b0b0b" dominant-baseline="central">pnpm outdated</text>
+<path d="M150 312h213.89784479461997a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-213.89784479461997z" fill="#898781"/>
+<text x="373.89784479461997" y="319" fill="#0b0b0b" dominant-baseline="central">0.83 s</text>
+<text x="0" y="341" fill="#0b0b0b" dominant-baseline="central">syncpack</text>
+<path d="M150 334h260.85418000081097a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-260.85418000081097z" fill="#898781"/>
+<text x="420.85418000081097" y="341" fill="#0b0b0b" dominant-baseline="central">1.01 s</text>
 <text x="0" y="363" fill="#0b0b0b" dominant-baseline="central">npm-check-updates</text>
 <path d="M150 356h502a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-502z" fill="#898781"/>
-<text x="662" y="363" fill="#0b0b0b" dominant-baseline="central">3.23 s</text>
+<text x="662" y="363" fill="#0b0b0b" dominant-baseline="central">1.93 s</text>
 <text x="0" y="404" fill="#0b0b0b" font-weight="600">TanStack/query</text>
 <text x="0" y="421" fill="#52514e">105 package.json files · 190 dependencies</text>
 <text x="0" y="441" fill="#0b0b0b" dominant-baseline="central" font-weight="600">inup</text>
-<path d="M150 434h58.18004470626091a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-58.18004470626091z" fill="#2a78d6"/>
-<text x="218.1800447062609" y="441" fill="#0b0b0b" dominant-baseline="central" font-weight="600">1.25 s</text>
-<text x="0" y="463" fill="#0b0b0b" dominant-baseline="central">syncpack</text>
-<path d="M150 456h147.83333924888538a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-147.83333924888538z" fill="#898781"/>
-<text x="307.8333392488854" y="463" fill="#0b0b0b" dominant-baseline="central">3.05 s</text>
+<path d="M150 434h49.71996289925703a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-49.71996289925703z" fill="#2a78d6"/>
+<text x="209.71996289925704" y="441" fill="#0b0b0b" dominant-baseline="central" font-weight="600">0.79 s</text>
+<text x="0" y="463" fill="#0b0b0b" dominant-baseline="central">taze</text>
+<path d="M150 456h144.1037116452106a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-144.1037116452106z" fill="#898781"/>
+<text x="304.10371164521064" y="463" fill="#0b0b0b" dominant-baseline="central">2.18 s</text>
 <text x="0" y="485" fill="#0b0b0b" dominant-baseline="central">pnpm outdated</text>
-<path d="M150 478h154.40160231118963a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-154.40160231118963z" fill="#898781"/>
-<text x="314.40160231118966" y="485" fill="#0b0b0b" dominant-baseline="central">3.18 s</text>
-<text x="0" y="507" fill="#0b0b0b" dominant-baseline="central">npm-check-updates</text>
-<path d="M150 500h482.37986710592014a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-482.37986710592014z" fill="#898781"/>
-<text x="642.3798671059201" y="507" fill="#0b0b0b" dominant-baseline="central">9.78 s</text>
-<text x="0" y="529" fill="#0b0b0b" dominant-baseline="central">taze</text>
+<path d="M150 478h185.25363409763574a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-185.25363409763574z" fill="#898781"/>
+<text x="345.25363409763577" y="485" fill="#0b0b0b" dominant-baseline="central">2.79 s</text>
+<text x="0" y="507" fill="#0b0b0b" dominant-baseline="central">syncpack</text>
+<path d="M150 500h186.32459479202078a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-186.32459479202078z" fill="#898781"/>
+<text x="346.3245947920208" y="507" fill="#0b0b0b" dominant-baseline="central">2.80 s</text>
+<text x="0" y="529" fill="#0b0b0b" dominant-baseline="central">npm-check-updates</text>
 <path d="M150 522h502a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-502z" fill="#898781"/>
-<text x="662" y="529" fill="#0b0b0b" dominant-baseline="central">10.2 s</text>
+<text x="662" y="529" fill="#0b0b0b" dominant-baseline="central">7.45 s</text>
 <text x="0" y="570" fill="#0b0b0b" font-weight="600">vendurehq/vendure</text>
 <text x="0" y="587" fill="#52514e">54 package.json files · 323 dependencies</text>
 <text x="0" y="607" fill="#0b0b0b" dominant-baseline="central" font-weight="600">inup</text>
-<path d="M150 600h84.48681771220153a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-84.48681771220153z" fill="#2a78d6"/>
-<text x="244.4868177122015" y="607" fill="#0b0b0b" dominant-baseline="central" font-weight="600">0.86 s</text>
+<path d="M150 600h153.0922037681321a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-153.0922037681321z" fill="#2a78d6"/>
+<text x="313.0922037681321" y="607" fill="#0b0b0b" dominant-baseline="central" font-weight="600">0.99 s</text>
 <text x="0" y="629" fill="#0b0b0b" dominant-baseline="central">bun outdated</text>
-<path d="M150 622h132.57486408683172a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-132.57486408683172z" fill="#898781"/>
-<text x="292.5748640868317" y="629" fill="#0b0b0b" dominant-baseline="central">1.33 s</text>
-<text x="0" y="651" fill="#0b0b0b" dominant-baseline="central">syncpack</text>
-<path d="M150 644h282.19112845102495a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-282.19112845102495z" fill="#898781"/>
-<text x="442.19112845102495" y="651" fill="#0b0b0b" dominant-baseline="central">2.80 s</text>
+<path d="M150 622h161.88180972288495a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-161.88180972288495z" fill="#898781"/>
+<text x="321.88180972288495" y="629" fill="#0b0b0b" dominant-baseline="central">1.05 s</text>
+<text x="0" y="651" fill="#0b0b0b" dominant-baseline="central">taze</text>
+<path d="M150 644h382.3104480631201a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-382.3104480631201z" fill="#898781"/>
+<text x="542.31044806312" y="651" fill="#0b0b0b" dominant-baseline="central">2.45 s</text>
 <text x="0" y="673" fill="#0b0b0b" dominant-baseline="central">npm-check-updates</text>
-<path d="M150 666h283.2170438164936a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-283.2170438164936z" fill="#898781"/>
-<text x="443.2170438164936" y="673" fill="#0b0b0b" dominant-baseline="central">2.81 s</text>
-<text x="0" y="695" fill="#0b0b0b" dominant-baseline="central">taze</text>
+<path d="M150 666h393.1074277244587a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-393.1074277244587z" fill="#898781"/>
+<text x="553.1074277244587" y="673" fill="#0b0b0b" dominant-baseline="central">2.51 s</text>
+<text x="0" y="695" fill="#0b0b0b" dominant-baseline="central">syncpack</text>
 <path d="M150 688h502a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-502z" fill="#898781"/>
-<text x="662" y="695" fill="#0b0b0b" dominant-baseline="central">4.94 s</text>
+<text x="662" y="695" fill="#0b0b0b" dominant-baseline="central">3.20 s</text>
 <text x="0" y="736" fill="#0b0b0b" font-weight="600">backstage/backstage</text>
 <text x="0" y="753" fill="#52514e">269 package.json files · 591 dependencies</text>
 <text x="0" y="773" fill="#0b0b0b" dominant-baseline="central" font-weight="600">inup</text>
-<path d="M150 766h48.80744864081827a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-48.80744864081827z" fill="#2a78d6"/>
-<text x="208.80744864081828" y="773" fill="#0b0b0b" dominant-baseline="central" font-weight="600">1.09 s</text>
-<text x="0" y="795" fill="#0b0b0b" dominant-baseline="central">syncpack</text>
-<path d="M150 788h152.56277323871038a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-152.56277323871038z" fill="#898781"/>
-<text x="312.5627732387104" y="795" fill="#0b0b0b" dominant-baseline="central">3.22 s</text>
-<text x="0" y="817" fill="#0b0b0b" dominant-baseline="central">taze</text>
-<path d="M150 810h424.3743836044188a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-424.3743836044188z" fill="#898781"/>
-<text x="584.3743836044189" y="817" fill="#0b0b0b" dominant-baseline="central">8.82 s</text>
+<path d="M150 766h67.14085443524323a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-67.14085443524323z" fill="#2a78d6"/>
+<text x="227.14085443524323" y="773" fill="#0b0b0b" dominant-baseline="central" font-weight="600">1.21 s</text>
+<text x="0" y="795" fill="#0b0b0b" dominant-baseline="central">taze</text>
+<path d="M150 788h124.16525296159324a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-124.16525296159324z" fill="#898781"/>
+<text x="284.16525296159324" y="795" fill="#0b0b0b" dominant-baseline="central">2.18 s</text>
+<text x="0" y="817" fill="#0b0b0b" dominant-baseline="central">syncpack</text>
+<path d="M150 810h188.00995495789172a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-188.00995495789172z" fill="#898781"/>
+<text x="348.00995495789175" y="817" fill="#0b0b0b" dominant-baseline="central">3.26 s</text>
 <text x="0" y="839" fill="#0b0b0b" dominant-baseline="central">npm-check-updates</text>
 <path d="M150 832h502a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-502z" fill="#898781"/>
-<text x="662" y="839" fill="#0b0b0b" dominant-baseline="central">10.4 s</text>
+<text x="662" y="839" fill="#0b0b0b" dominant-baseline="central">8.60 s</text>
 </svg>
