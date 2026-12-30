@@ -2,9 +2,10 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  auditFailed,
   benchmark,
   compareReleases,
   countManifests,
@@ -566,6 +567,177 @@ describe('timePickers', () => {
     ])
     expect(results.inup.times).toEqual([3, 6, 7])
     expect(results['inup@1.9.1'].times).toEqual([4, 5, 8])
+  })
+})
+
+describe('auditFailed', () => {
+  const answered = JSON.stringify({ unaudited: [] })
+
+  it.each([
+    'Warning: vulnerabilities could not be checked — the advisory request failed: timeout.',
+    'Warning: vulnerabilities could not be checked — timeout. 2 package(s) not audited: a, b',
+    'Warning: the installed and the newer versions could not be checked for vulnerabilities — x',
+  ])('sees it in what inup warns: %s', (stderr) => {
+    expect(auditFailed({ stdout: '{}', stderr })).toBe(true)
+  })
+
+  it('sees it in the report, and nothing in a run that was answered', () => {
+    const unaudited = JSON.stringify({ unaudited: [{ packages: ['a'] }] })
+    expect(auditFailed({ stdout: unaudited, stderr: '' })).toBe(true)
+    expect(auditFailed({ stdout: answered, stderr: 'Release-age cooldown: 1d' })).toBe(false)
+    // 1.9.1 has no `unaudited`.
+    expect(auditFailed({ stdout: '{}', stderr: '' })).toBe(false)
+  })
+})
+
+describe('runs that do not count', () => {
+  let workdir = ''
+  afterEach(() => rmSync(workdir, { recursive: true, force: true }))
+  const tools = ['inup', 'inup@1.9.1'].map((id) => ({ id, name: id, argv: [id] }))
+
+  it('are left out of the figures, and counted', () => {
+    let clock = 0
+    const measure = ({ tools }: any) => tools.map(() => ({ times: [++clock] }))
+    let asked = 0
+    const counts = ({ id }: { id: string }) => id === 'inup' && ++asked !== 2
+    const results = timeInTurns(tools, {
+      ...{ cwd: '/', runs: 3, mode: 'warm', out: '/x' },
+      ...{ measure, counts },
+    })
+    expect(results.inup).toMatchObject({ times: [1, 5], median: 3, failed: 1 })
+    expect(results['inup@1.9.1']).toEqual({ failed: 3 })
+  })
+
+  it('are left out of the picker figures too', async () => {
+    workdir = mkdtempSync(join(tmpdir(), 'inup-bench-rounds-'))
+    let clock = 0
+    const measure = async (argv: string[], { voidIf }: { voidIf?: RegExp }) => {
+      clock++
+      return voidIf && argv[0] === 'inup@1.9.1' ? null : clock
+    }
+    const results = await timePickers(tools, {
+      ...{ cwd: '/', runs: 2, mode: 'cold', workdir },
+      ...{ measure, voidIf: /Audit failed/ },
+    })
+    expect(results.inup.times).toEqual([3, 6])
+    expect(results.inup).not.toHaveProperty('failed')
+    expect(results['inup@1.9.1']).toEqual({ failed: 2 })
+  })
+
+  it.skipIf(process.platform === 'win32')('is what a picker that says so is timed as', async () => {
+    workdir = mkdtempSync(join(tmpdir(), 'inup-bench-picker-'))
+    const time = (text: string) =>
+      timePicker(['sh', '-c', `printf '\\033[33m${text}\\033[0m'; sleep 30`], {
+        ...{ cwd: workdir, box: workdir, idleMs: 300 },
+        voidIf: /Audit failed/,
+      })
+    expect(await time('Audit failed for 2 of 40')).toBeNull()
+    expect(await time('Audit 40/40')).toEqual(expect.any(Number))
+  })
+})
+
+describe('compareReleases, with the audit on', () => {
+  let workdir = ''
+  afterEach(() => rmSync(workdir, { recursive: true, force: true }))
+  const described = { id: 'express', repo: 'expressjs/express', pm: 'npm', workspaces: false }
+
+  /** Runs the real rounds, with stand-ins that write what a run of inup would. */
+  function compare(broken = false) {
+    workdir = mkdtempSync(join(tmpdir(), 'inup-bench-audit-'))
+    const listed: string[][] = []
+    const opened: string[] = []
+    let clock = 0
+    const measure = ({ tools, out }: any) => {
+      const audited = basename(out).startsWith('hyperfine-express-audit-')
+      if (audited && broken) throw new Error('Command failed: hyperfine')
+      listed.push(tools.map((tool: any) => tool.command))
+      return tools.map((tool: any) => {
+        const failed = audited && tool.id === 'inup@1.9.1'
+        writeFileSync(join(tool.box, 'stdout'), '{}')
+        writeFileSync(
+          join(tool.box, 'stderr'),
+          failed ? 'Warning: vulnerabilities could not be checked — x' : ''
+        )
+        return { times: [++clock] }
+      })
+    }
+    const result = compareReleases(
+      ['1.9.1'],
+      {
+        described,
+        dir: workdir,
+        bins: { inup: { argv: ['node', 'build.js'], version: 'now' } },
+        runs: 2,
+        workdir,
+      },
+      {
+        install: (version: string) => ({ argv: ['node', `${version}.js`], version }),
+        trial: () => 3,
+        tryPicker: async () => 1,
+        inTurns: (tools: any, options: any) => timeInTurns(tools, { ...options, measure }),
+        pickers: (tools: any, options: any) =>
+          timePickers(tools, {
+            ...options,
+            measure: async (argv: string[]) => {
+              opened.push(argv.join(' '))
+              return 1
+            },
+          }),
+      }
+    )
+    return { result, listed, opened }
+  }
+
+  it('times inup as it runs by default too, the builds taking turns', async () => {
+    const { result, listed, opened } = compare()
+    const { audit, results, picker } = await result
+    const commands = listed.map((round) =>
+      round.map((command) => [command.includes('--no-audit'), /(\w[\w.]*)\.js/.exec(command)?.[1]])
+    )
+    // First run and repeat run, two rounds each: without the audit, then with it.
+    expect(commands).toEqual([
+      ...Array(2)
+        .fill([
+          [
+            [true, 'build'],
+            [true, '1.9.1'],
+          ],
+          [
+            [true, '1.9.1'],
+            [true, 'build'],
+          ],
+        ])
+        .flat(),
+      ...Array(2)
+        .fill([
+          [
+            [false, 'build'],
+            [false, '1.9.1'],
+          ],
+          [
+            [false, '1.9.1'],
+            [false, 'build'],
+          ],
+        ])
+        .flat(),
+    ])
+    expect(opened.slice(opened.length / 2)).toContain('node build.js')
+    expect(opened.slice(opened.length / 2).join()).not.toContain('--no-audit')
+    expect(opened.slice(0, opened.length / 2).every((one) => one.endsWith('--no-audit'))).toBe(true)
+    for (const timings of [audit.results.cold, audit.results.warm]) {
+      expect(timings.inup.times).toHaveLength(2)
+      expect(timings['inup@1.9.1']).toEqual({ failed: 2 })
+    }
+    expect(Object.keys(audit.picker.warm)).toEqual(['inup', 'inup@1.9.1'])
+    // Without the audit, what a run warns about does not matter.
+    expect(results.cold['inup@1.9.1'].times).toHaveLength(2)
+    expect(picker.cold['inup@1.9.1'].times).toHaveLength(2)
+  })
+
+  it('keeps the rows without the audit when those with it fail, and says why', async () => {
+    const { audit, results } = await compare(true).result
+    expect(audit).toEqual({ reason: 'Command failed: hyperfine' })
+    expect(Object.keys(results.cold)).toEqual(['inup', 'inup@1.9.1'])
   })
 })
 

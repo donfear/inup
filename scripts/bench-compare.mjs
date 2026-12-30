@@ -27,6 +27,8 @@
 // --against also times those releases of inup beside this build, each with its
 // own native core, in turns. That is for one machine to compare them: it goes to
 // `releases` in the JSON and to the job summary, never into what is published.
+// The builds are then timed once more with the security audit on, as people run
+// inup. Only they are: the other tools have no audit.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -261,15 +263,21 @@ export function pickerEnv(box, env = process.env) {
  * each into its cache. Quiet only counts once it has drawn something: until
  * then python, the terminal and the picker are still starting, however long
  * that takes. One that exits first never opened; one that draws nothing or is
- * still busy within `limitMs` fails too.
+ * still busy within `limitMs` fails too. A run that draws what `voidIf` matches
+ * is no time to take: null.
  */
-export function timePicker(argv, { cwd, box, idleMs = PICKER_IDLE_MS, limitMs = PICKER_LIMIT_MS }) {
+export function timePicker(
+  argv,
+  { cwd, box, idleMs = PICKER_IDLE_MS, limitMs = PICKER_LIMIT_MS, voidIf }
+) {
   return new Promise((resolve, reject) => {
     const start = Date.now()
     let lastDrawn = 0
     let lastEvent = 0
     let lastWritten = 0
     let drawn = 0
+    let tail = ''
+    let voided = false
     let stderr = ''
     let exit = null
     const watcher = watch(box, { recursive: true }, (_event, file) => {
@@ -290,6 +298,11 @@ export function timePicker(argv, { cwd, box, idleMs = PICKER_IDLE_MS, limitMs = 
     child.stdout.on('data', (data) => {
       drawn += data.length
       lastDrawn = Date.now()
+      if (voidIf && !voided) {
+        const text = `${tail}${data}`
+        voided = voidIf.test(text)
+        tail = text.slice(-256)
+      }
     })
     child.stderr.on('data', (data) => {
       stderr += data
@@ -328,7 +341,7 @@ export function timePicker(argv, { cwd, box, idleMs = PICKER_IDLE_MS, limitMs = 
       } else if (quiet < idleMs) {
         outcome = new Error(`${command} was still busy after ${limitMs / 1000} s`)
       } else {
-        outcome = (Math.max(lastDrawn, lastWritten) - start) / 1000
+        outcome = voided ? null : (Math.max(lastDrawn, lastWritten) - start) / 1000
       }
       child.kill('SIGTERM')
       settle()
@@ -357,6 +370,12 @@ export function summarize(times) {
     times,
   }
 }
+
+/** The figures of the runs that count, and how many of `runs` did not. */
+const counted = (times, runs) => ({
+  ...(times.length > 0 && summarize(times)),
+  ...(times.length < runs && { failed: runs - times.length }),
+})
 
 /** Empty `box` and recreate it, ready for a run. */
 export const resetBoxCommand = (box) =>
@@ -648,17 +667,68 @@ function hyperfine({ tools, cwd, runs, warmup = 1, mode, out }) {
 /**
  * Time every command once a round, the order turning around each time, so that a
  * slow spell lands on all of them alike. Only the first round warms up: the
- * caches of a repeat run are kept from then on.
+ * caches of a repeat run are kept from then on. `counts` says afterwards whether
+ * the run a command just had is one to take the time of.
  */
-export function timeInTurns(tools, { cwd, runs, mode, out, measure = hyperfine }) {
+export function timeInTurns(
+  tools,
+  { cwd, runs, mode, out, measure = hyperfine, counts = () => true }
+) {
   const times = new Map(tools.map((tool) => [tool.id, []]))
   for (let round = 0; round < runs; round++) {
     const order = round % 2 ? [...tools].reverse() : tools
     const warmup = round === 0 ? 1 : 0
     const measured = measure({ tools: order, cwd, runs: 1, warmup, mode, out })
-    order.forEach((tool, i) => times.get(tool.id).push(...measured[i].times))
+    order.forEach((tool, i) => {
+      if (counts(tool)) times.get(tool.id).push(...measured[i].times)
+    })
   }
-  return Object.fromEntries(tools.map((tool) => [tool.id, summarize(times.get(tool.id))]))
+  return Object.fromEntries(tools.map((tool) => [tool.id, counted(times.get(tool.id), runs)]))
+}
+
+/** The picker's status line, when the advisory service did not answer it. */
+const PICKER_AUDIT_FAILED = /Audit failed/
+
+/** Whether a headless run says that the advisory service did not answer it. */
+export function auditFailed({ stdout, stderr }) {
+  if (/vulnerabilities could not be checked|could not be checked for vulnerabilities/.test(stderr)) {
+    return true
+  }
+  return (JSON.parse(stdout).unaudited?.length ?? 0) > 0
+}
+
+/** A command of inup's as people run it, with the security audit. */
+const withAudit = (argv) => argv.filter((arg) => arg !== '--no-audit')
+
+/**
+ * The builds in `ready` once more, with the audit on: listing and picker, first
+ * and repeated, in turns. A run that the advisory service failed does not count.
+ */
+async function compareAudit(ready, { described, dir, runs, workdir, boxFor, inTurns, inRounds }) {
+  const results = {}
+  for (const mode of ['cold', 'warm']) {
+    log(`Timing ${mode} runs with the audit on (${runs} each, in turns)`)
+    const timed = ready.map(({ tool }) => {
+      const box = boxFor(`audit-${mode}`, tool.id)
+      const into = (file) => quote(join(box, file))
+      const command = `${shellCommand(withAudit(tool.argv), box)} >${into('stdout')} 2>${into('stderr')}`
+      return { ...tool, box, command }
+    })
+    const said = (box, file) => readFileSync(join(box, file), 'utf8')
+    const counts = ({ box }) =>
+      !auditFailed({ stdout: said(box, 'stdout'), stderr: said(box, 'stderr') })
+    const out = join(workdir, `hyperfine-${described.id}-audit-${mode}.json`)
+    results[mode] = inTurns(timed, { cwd: dir, runs, mode, out, counts })
+  }
+
+  const pickers = ready.map((one) => ({ ...one.picker, argv: withAudit(one.picker.argv) }))
+  const picker = {}
+  for (const mode of ['cold', 'warm']) {
+    log(`Timing ${mode} picker runs with the audit on (${runs} each, in turns)`)
+    const options = { cwd: dir, runs, mode, workdir: join(workdir, 'audit') }
+    picker[mode] = await inRounds(pickers, { ...options, voidIf: PICKER_AUDIT_FAILED })
+  }
+  return { results, picker }
 }
 
 const releaseRow = (version) => ({ id: `inup@${version}`, name: `inup ${version}` })
@@ -755,7 +825,16 @@ export async function compareReleases(
     picker[mode] = await inRounds(pickers, options)
   }
 
-  return { tools: tools.map(({ argv, ...tool }) => tool), skipped, results, picker }
+  // What goes wrong with the audit on leaves the rows without it as they are.
+  const audit = await compareAudit(ready, {
+    ...{ described, dir, runs, workdir },
+    ...{ boxFor, inTurns, inRounds },
+  }).catch((error) => {
+    log(`Could not compare with the audit on: ${error.message}`)
+    return { reason: reasonOf(error) }
+  })
+
+  return { tools: tools.map(({ argv, ...tool }) => tool), skipped, results, picker, audit }
 }
 
 const stats = ({ median, mean, stddev, min, max, times }) => ({
@@ -803,7 +882,10 @@ function hideFromGit(dir) {
  * alike. An untimed first run proves each one opens and, for warm runs, fills
  * its caches.
  */
-export async function timePickers(tools, { cwd, runs, mode, workdir, measure = timePicker }) {
+export async function timePickers(
+  tools,
+  { cwd, runs, mode, workdir, measure = timePicker, voidIf }
+) {
   const boxes = tools.map((tool) => join(workdir, 'boxes', `picker-${mode}`, tool.id))
   const reset = (box) => {
     rmSync(box, { recursive: true, force: true })
@@ -811,8 +893,9 @@ export async function timePickers(tools, { cwd, runs, mode, workdir, measure = t
   }
   const time = async (i) => {
     if (mode === 'cold') reset(boxes[i])
-    const seconds = await measure(tools[i].argv, { cwd, box: boxes[i] })
-    console.error(`  ${tools[i].name}: ${seconds.toFixed(2)} s`)
+    const seconds = await measure(tools[i].argv, { cwd, box: boxes[i], voidIf })
+    const took = seconds === null ? 'audit failed, not counted' : `${seconds.toFixed(2)} s`
+    console.error(`  ${tools[i].name}: ${took}`)
     return seconds
   }
   boxes.forEach(reset)
@@ -820,9 +903,12 @@ export async function timePickers(tools, { cwd, runs, mode, workdir, measure = t
   const times = tools.map(() => [])
   for (let round = 0; round < runs; round++) {
     const order = round % 2 ? [...tools.keys()].reverse() : tools.keys()
-    for (const i of order) times[i].push(await time(i))
+    for (const i of order) {
+      const seconds = await time(i)
+      if (seconds !== null) times[i].push(seconds)
+    }
   }
-  return Object.fromEntries(tools.map((tool, i) => [tool.id, summarize(times[i])]))
+  return Object.fromEntries(tools.map((tool, i) => [tool.id, counted(times[i], runs)]))
 }
 
 /** Sets the fixture up and times every tool on it: the report, and what a comparison needs. */

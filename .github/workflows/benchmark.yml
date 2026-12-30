@@ -6,8 +6,9 @@ name: Benchmark
 # (scripts/bench-compare.mjs). Then it opens a pull request that updates the
 # README's speed section, docs/guide/benchmarks.md and the chart
 # (scripts/bench-report.mjs). Pull requests that change the benchmark get a
-# short run, with the tables in the job summary only, and one more table there:
-# the build against the last two releases of inup.
+# short run, with the tables in the job summary only, and more tables there:
+# the build against the last two releases of inup, without the security audit as
+# the other tools run, and with it on as people run inup.
 
 on:
   workflow_dispatch:

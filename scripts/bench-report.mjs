@@ -417,13 +417,18 @@ export function renderReleases(results) {
         return `| ${row.id === 'inup' ? 'this build' : row.name} | ${cells.join(' | ')} |`
       }),
     ].join('\n')
-  const seconds = (timings) => (releases, id) => {
-    const measured = timings(releases)
-    if (!measured?.[id]) return null
-    const text = formatSeconds(measured[id].median)
-    if (id === 'inup') return text
-    return `${text} (build ${difference(measured.inup.median, measured[id].median)})`
-  }
+  const seconds =
+    (timings, { spread = false } = {}) =>
+    (releases, id) => {
+      const measured = timings(releases)
+      const own = measured?.[id]
+      if (own?.median === undefined) return null
+      const range = spread ? ` [${own.min.toFixed(2)}–${own.max.toFixed(2)}]` : ''
+      const text = `${formatSeconds(own.median)}${range}`
+      const build = measured.inup?.median
+      if (id === 'inup' || build === undefined) return text
+      return `${text} (build ${difference(build, own.median)})`
+    }
   const gaps = compared.flatMap(({ fixture, releases }) =>
     rows
       .filter((row) => row.id !== 'inup' && !releases.tools.some((tool) => tool.id === row.id))
@@ -453,7 +458,44 @@ export function renderReleases(results) {
     ),
     table('Updates found', (releases, id) => releases.tools.find((tool) => tool.id === id)?.updates),
     ...(gaps.length > 0 ? ['Not timed:', gaps.join('\n')] : []),
+    ...renderAudit(compared, { rows, table, seconds }),
   ].join('\n\n')
+}
+
+const AUDIT_TIMINGS = [
+  ['listing, first run', (audit) => audit?.results?.cold],
+  ['listing, repeat run', (audit) => audit?.results?.warm],
+  ['picker, first run', (audit) => audit?.picker?.cold],
+  ['picker, repeat run', (audit) => audit?.picker?.warm],
+]
+
+/** The part of renderReleases about the runs with the audit on: inup's builds only. */
+function renderAudit(compared, { rows, table, seconds }) {
+  if (!compared.some(({ releases }) => releases.audit)) return []
+  const notes = compared.flatMap(({ fixture, releases }) => {
+    const { reason } = releases.audit ?? {}
+    if (reason) return [`- with the audit on, ${fixture.repo}: \`${reason.replaceAll('`', "'")}\``]
+    return AUDIT_TIMINGS.flatMap(([title, of]) =>
+      rows.flatMap((row) => {
+        const failed = of(releases.audit)?.[row.id]?.failed
+        if (!failed) return []
+        const name = row.id === 'inup' ? 'this build' : row.name
+        const runs = plural(failed, 'run', 'runs')
+        return [`- ${name} on ${fixture.repo}, ${title}: ${runs} left out, the advisory request failed`]
+      })
+    )
+  })
+  return [
+    '### With the security audit on, inup against inup',
+    'inup as it runs by default, this build and the releases only: no other tool has an audit, so none of this compares with the tables of the tools. npm\'s advisory service answers in these runs and is not always as quick: the median, and in brackets the fastest and the slowest run, in seconds.',
+    ...AUDIT_TIMINGS.map(([title, of]) =>
+      table(
+        `Audit on: ${title}`,
+        seconds(({ audit }) => of(audit), { spread: true })
+      )
+    ),
+    ...(notes.length > 0 ? [notes.join('\n')] : []),
+  ]
 }
 
 function main(files) {

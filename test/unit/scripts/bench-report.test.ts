@@ -441,6 +441,56 @@ describe('renderReleases', () => {
     expect(summary).toContain('| inup 1.9.1 | 31 |')
   })
 
+  const audited = {
+    ...compared,
+    releases: {
+      ...releases,
+      audit: {
+        results: {
+          cold: { inup: timing(1.5), 'inup@1.9.1': timing(1) },
+          warm: { inup: { ...timing(0.9), failed: 2 }, 'inup@1.9.1': { failed: 10 } },
+        },
+        picker: {
+          cold: { inup: timing(3), 'inup@1.9.1': timing(3) },
+          warm: { inup: timing(2), 'inup@1.9.1': timing(2) },
+        },
+      },
+    },
+  }
+
+  it('has rows of their own for the runs with the audit on, with the spread', () => {
+    const summary = renderReleases([audited])
+    const [without, withIt] = summary.split('### With the security audit on')
+    expect(without).not.toContain('Audit on')
+    expect(withIt).toContain('no other tool has an audit')
+    for (const title of ['listing, first run', 'listing, repeat run', 'picker, first run']) {
+      expect(withIt).toContain(`| Audit on: ${title} |`)
+    }
+    expect(withIt).toContain('| Audit on: picker, repeat run |')
+    expect(withIt).toContain('| this build | 1.50 s [1.48–1.53] |')
+    expect(withIt).toContain('| inup 1.9.1 | 1.00 s [0.98–1.03] (build +50 %) |')
+    expect(withIt).toContain('| inup 1.9.1 | – |')
+  })
+
+  it('says which runs do not count, where the advisory service did not answer', () => {
+    const summary = renderReleases([audited])
+    const why = 'the advisory request failed'
+    expect(summary).toContain(
+      `- this build on expressjs/express, listing, repeat run: 2 runs left out, ${why}`
+    )
+    expect(summary).toContain(
+      `- inup 1.9.1 on expressjs/express, listing, repeat run: 10 runs left out, ${why}`
+    )
+  })
+
+  it('says why, where a job has no runs with the audit', () => {
+    const none = { ...vue, releases: { ...releases, audit: { reason: 'Command failed: x' } } }
+    const summary = renderReleases([audited, none])
+    expect(summary).toContain('| this build | 1.50 s [1.48–1.53] | – |')
+    expect(summary).toContain('- with the audit on, vuejs/core: `Command failed: x`')
+    expect(renderReleases([compared])).not.toContain('security audit')
+  })
+
   it('says nothing without releases', () => {
     expect(renderReleases([express])).toBeNull()
   })
