@@ -108,6 +108,15 @@ describe('the release that the speed is compared with', shell, () => {
     }
   )
 
+  it.each(['view', 'install'])('stops a release when npm %s keeps failing', (command) => {
+    const run = install({ command, times: 99 }, { FOR_RELEASE: 'true' })
+    expect(run.status, run.stderr).toBe(2)
+    expect(run.stdout).not.toContain('::warning')
+    expect(read('summary')).toContain('NOT measured')
+    expect(read('summary')).toContain('npm error network')
+    expect(read('env')).toBe('')
+  })
+
   it('fails when the release has no native core to copy', () => {
     const run = install(undefined, { NO_CORE: '1' })
     expect(run.status).toBe(2)
@@ -132,7 +141,8 @@ describe('the speed workflow', () => {
 
   it('gets the release with speed-release.mts, and does nothing more without it', () => {
     expect(at).toBeGreaterThan(0)
-    const after = steps.slice(at + 1)
+    // What runs only when the job has failed has nothing to measure with anyway.
+    const after = steps.slice(at + 1).filter((step) => !step.if?.includes('failure()'))
     expect(after.length).toBeGreaterThan(3)
     for (const step of after) expect(step.if, step.name).toContain("env.SPEED_SKIPPED != 'true'")
   })

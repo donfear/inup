@@ -120,12 +120,16 @@ let a pull request use up whatever `main` has gained since, and `main` alone wou
 slips add up. It runs `huge`, `monorepo` and `release-age` with the native core, first and repeated, the builds
 taking turns. A row over the limit is measured again and fails when it still is. The table is in the
 summary of the job, with the release against itself as "Noise", and the verdict says which of the
-two a row is above. A build that does not ask about every package the others ask about, or whose
-audit fails, is not measured: it would read as faster.
+two a row is above. A row that stays more than 5% above the release, and within what passes, turns
+nothing red: the job warns about it, on the run and above the table. A build that does not ask about
+every package the others ask about, or whose audit fails, is not measured: it would read as faster.
 
 When npm can't be reached to install the release, the job tries a few times and then ends without
 failing, with a warning and a line in the summary that the speed was not checked
 (`speed-release.mts`).
+
+The Release workflow runs the same job before it releases anything, against the release alone, and
+there a run that could not be measured fails ([releasing](../../docs/releasing.md#the-speed-check-before-a-release)).
 
 Processor time says nothing about waiting, so the job also counts, per project (`speed-counts.mts`):
 

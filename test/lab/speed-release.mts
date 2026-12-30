@@ -1,7 +1,8 @@
 /**
  * Installs the release that the speed is compared with, as somebody who installs inup gets it, with
  * its native core beside it. npm that can't be reached says nothing about the change: after a few
- * tries the job goes on without measuring, and says so wherever it is looked at.
+ * tries the job goes on without measuring, and says so wherever it is looked at. Not for a release,
+ * which can wait: with FOR_RELEASE=true that ends the job.
  *
  *   node test/lab/speed-release.mts <folder> [--wait <ms>]
  *
@@ -9,7 +10,7 @@
  * measured instead of this commit. They go into <folder>/release and <folder>/head.
  *
  * Exit code 0: installed, with RELEASE in GITHUB_ENV, or npm failed, with SPEED_SKIPPED=true in it.
- * 2: what npm gave can't be used.
+ * 2: what npm gave can't be used, or npm failed for a release.
  */
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
@@ -65,14 +66,14 @@ async function main(args: string[]): Promise<void> {
   if (positionals.length !== 1) throw new Error('node speed-release.mts <folder> [--wait <ms>]')
   const folder = resolve(positionals[0])
   const waitMs = Number(values.wait)
-  const { RELEASE, HEAD_VERSION, GITHUB_ENV, GITHUB_STEP_SUMMARY } = process.env
+  const { RELEASE, HEAD_VERSION, FOR_RELEASE, GITHUB_ENV, GITHUB_STEP_SUMMARY } = process.env
   try {
     const release = RELEASE || (await npm(['view', 'inup', 'version'], waitMs))
     await install(release, join(folder, 'release'), waitMs)
     if (HEAD_VERSION) await install(HEAD_VERSION, join(folder, 'head'), waitMs)
     append(GITHUB_ENV, `RELEASE=${release}\n`)
   } catch (error) {
-    if (!(error instanceof NpmFailed)) throw error
+    if (!(error instanceof NpmFailed) || FOR_RELEASE === 'true') throw error
     const why = `The speed of this change was NOT checked: npm failed ${TRIES} times.`
     console.log(`::warning title=Speed NOT checked::${why}`)
     console.error(error.message)
