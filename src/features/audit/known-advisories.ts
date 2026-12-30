@@ -1,9 +1,10 @@
-import type { AskedAhead, Question } from './asked-ahead'
+import type { Question } from './asked-ahead'
 import { auditVersionFor } from './audit-version'
 import { type AuditFailure, type AuditPackageInput, auditKey } from './per-version-audit'
 import { worstFirst } from './severity'
 import { isAffected } from './upgrade-clears'
 import {
+  type AdvisoryRequests,
   fetchVulnerabilities,
   type PackageVulnerabilities,
   type VulnerabilityInfo,
@@ -81,12 +82,12 @@ export class KnownAdvisories {
    * Asks about the versions that are not known yet, in one request for each registry, and in none
    * when there is nothing to ask. Packages whose registry already failed are not asked about again.
    * Never rejects: what a registry didn't answer stays unknown and is reported through `onFailure`.
-   * What `ahead` already has the answer to is not asked again. Returns what had to be known.
+   * A request that is among `requests` is not made again. Returns what had to be known.
    */
   async ask(
     questions: Iterable<{ name: string; versions: string[] }>,
     onFailure: (failure: AuditFailure) => void = () => undefined,
-    { signal, ahead }: { signal?: AbortSignal; ahead?: AskedAhead } = {}
+    { signal, requests }: { signal?: AbortSignal; requests?: AdvisoryRequests } = {}
   ): Promise<Question> {
     const open = this.open(questions)
     const packages = this.bodies(open)
@@ -95,15 +96,11 @@ export class KnownAdvisories {
     const expected = new Map(
       Array.from(open.keys(), (name) => [name, (this.packages.get(name) as KnownPackage).ids])
     )
-    const early = await answeredAhead(ahead, packages, expected)
-    const unanswered = new Map([...packages].filter(([name]) => !early.has(name)))
-    const found = new Map<string, PackageVulnerabilities>()
-    for (const [name, one] of early) if (one) found.set(name, one)
-
     const failed = new Set<string>()
-    const answered = await fetchVulnerabilities(unanswered, {
+    const found = await fetchVulnerabilities(packages, {
       expected,
       signal,
+      requests,
       onFailure: ({ registry, packages: names, message }) => {
         for (const name of names) failed.add(name)
         const versionsOf = (name: string) =>
@@ -111,7 +108,6 @@ export class KnownAdvisories {
         onFailure({ registry, packages: names.flatMap(versionsOf), message })
       },
     })
-    for (const [name, one] of answered) found.set(name, one)
 
     for (const [name, asked] of open) {
       if (failed.has(name)) continue
@@ -163,29 +159,6 @@ export class KnownAdvisories {
     const [first] = asked
     return [...asked, ...new Set(vulnerable), first]
   }
-}
-
-/**
- * What was asked ahead of exactly these questions, by package; `undefined` where the answer is that
- * nothing is known against it. As of any answer, one without the advisories of the declared versions
- * says nothing: such a registry does not answer as expected, and then all of it is asked now.
- */
-async function answeredAhead(
-  ahead: AskedAhead | undefined,
-  packages: Question,
-  expected: ReadonlyMap<string, ReadonlySet<number>>
-): Promise<Map<string, PackageVulnerabilities | undefined>> {
-  const answers = new Map<string, PackageVulnerabilities | undefined>()
-  for (const [name, versions] of packages) {
-    const early = await ahead?.answer(name, versions)
-    if (!early) continue
-    const ids = new Set(early.found?.vulnerabilities.map(({ id }) => id))
-    if (![...(expected.get(name) as ReadonlySet<number>)].every((id) => ids.has(id))) {
-      return new Map()
-    }
-    answers.set(name, early.found)
-  }
-  return answers
 }
 
 /** Adds advisories to what is known of a package, and returns their keys. */

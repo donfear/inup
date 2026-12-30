@@ -133,7 +133,7 @@ export class HeadlessRunner {
             soon?.answered(known, declaredVersions)
             return known
           })
-          ahead?.recall(declaredVersions)
+          ahead?.optionally(() => ahead.recall(declaredVersions))
         } else if (event.type === 'package') {
           soon?.lookedUp(event.payload.packageName, event.payload.packageInfo)
         } else if (event.type === 'complete') {
@@ -290,13 +290,13 @@ export class HeadlessRunner {
     const first = await known.ask(
       questionsAbout(shown, installed),
       (failure) => failures.push(failure),
-      { ahead }
+      { requests: ahead?.requests }
     )
     // Rarely any: only when nothing on offer fixes a hole.
     const second = await known.ask(
       remainingQuestions(packages, known, installed),
       (failure) => failures.push(failure),
-      { ahead }
+      { requests: ahead?.requests }
     )
     ahead?.remember([first, second])
     ahead?.stop()
@@ -320,9 +320,11 @@ export class HeadlessRunner {
       if (over || !pending?.names.every((name) => lookups.has(name))) return
       over = true
       const { known, names } = pending
-      const packages = names.flatMap((name) => lookups.get(name) as PackageInfo[])
-      const vulnerable = vulnerableAmong(packages, known)
-      ahead.send(known.question(questionsAbout(vulnerable, this.findInstalled(vulnerable))))
+      ahead.optionally(() => {
+        const packages = names.flatMap((name) => lookups.get(name) as PackageInfo[])
+        const vulnerable = vulnerableAmong(packages, known)
+        ahead.send(known.question(questionsAbout(vulnerable, this.findInstalled(vulnerable))))
+      })
     }
     return {
       answered: (known: KnownAdvisories, declared: AuditPackageInput[]) => {

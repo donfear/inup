@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,12 +21,13 @@ vi.mock('../../../../src/shared/registry/registry-config', () => ({
 }))
 
 import { AskedAhead } from '../../../../src/features/audit'
-import { setEtagCacheRoot, writeKept } from '../../../../src/shared/http/etag-store'
+import { readKept, setEtagCacheRoot, writeKept } from '../../../../src/shared/http/etag-store'
 
 const root = mkdtempSync(join(tmpdir(), 'inup-asked-'))
 const NPM = 'https://registry.example'
+/** The registry as an entry has it. */
+const KEPT = createHash('sha256').update(NPM).digest('hex')
 const declared = (...names: string[]) => names.map((name) => ({ name, version: '^1.0.0' }))
-const found = (name: string) => ({ name, vulnerabilities: [] })
 
 /** The questions that went out, as plain objects. */
 const sent = () =>
@@ -104,64 +106,52 @@ describe('AskedAhead', () => {
     ['without rounds', {}],
     ['with a round that is no list', { rounds: [{}] }],
     ['with something in a round that is no question', { rounds: [['vite']] }],
-    ['with a name that is no text', { rounds: [[[1, NPM, ['8.4.6']]]] }],
+    ['with a name that is no text', { rounds: [[[1, KEPT, ['8.4.6']]]] }],
     ['with a registry that is no text', { rounds: [[['vite', 1, ['8.4.6']]]] }],
-    ['with no versions', { rounds: [[['vite', NPM, []]]] }],
-    ['with a range for a version', { rounds: [[['vite', NPM, ['^8.4.6']]]] }],
-    ['with a number for a version', { rounds: [[['vite', NPM, [8]]]] }],
+    ['with no versions', { rounds: [[['vite', KEPT, []]]] }],
+    ['with a range for a version', { rounds: [[['vite', KEPT, ['^8.4.6']]]] }],
+    ['with a number for a version', { rounds: [[['vite', KEPT, [8]]]] }],
   ])('reads nothing out of an entry %s', (_, entry) => {
     writeKept('asked:here', entry)
     new AskedAhead('here').recall(declared('vite'))
     expect(sent()).toEqual([])
   })
 
-  it('sends nothing twice about the same versions of a package', () => {
-    const ahead = later([{ vite: ['8.4.6'] }])
-
-    ahead.send(new Map([['vite', ['8.4.6']]]))
-    ahead.send(
-      new Map([
-        ['vite', ['8.4.6']],
-        ['ws', ['8.0.0']],
-      ])
-    )
-    ahead.send(new Map([['vite', ['8.3.6']]]))
-
-    expect(sent()).toEqual([{ vite: ['8.4.6'] }, { ws: ['8.0.0'] }, { vite: ['8.3.6'] }])
+  it('reads an entry that is as it writes them', () => {
+    writeKept('asked:here', { rounds: [[['vite', KEPT, ['8.4.6']]]] })
+    new AskedAhead('here').recall(declared('vite'))
+    expect(sent()).toEqual([{ vite: ['8.4.6'] }])
   })
 
-  describe('its answer', () => {
-    it('is what the registry said to exactly this question', async () => {
-      mocks.fetchVulnerabilities.mockResolvedValue(new Map([['vite', found('vite')]]))
-      const ahead = later([{ vite: ['8.4.6'], ws: ['8.0.0'] }])
+  it('keeps no address of a registry', () => {
+    new AskedAhead('here').remember([new Map([['vite', ['8.4.6']]])])
+    expect(JSON.stringify(readKept('asked:here'))).not.toContain('registry.example')
+  })
 
-      expect(await ahead.answer('vite', ['8.4.6'])).toEqual({ found: found('vite') })
-      // Nothing known against it is an answer too.
-      expect(await ahead.answer('ws', ['8.0.0'])).toEqual({ found: undefined })
-    })
+  it('has every request of a run in one place, its own and those recalled', () => {
+    const ahead = later([{ vite: ['8.4.6'] }])
 
-    it.each([
-      ['of another version', ['8.4.7']],
-      ['of one version more', ['8.4.6', '8.3.6', '8.0.0']],
-      ['of the same versions in another order', ['8.3.6', '8.4.6']],
-    ])('is none to a question %s', async (_, versions) => {
-      const ahead = later([{ vite: ['8.4.6', '8.3.6'] }])
-      expect(await ahead.answer('vite', versions)).toBeUndefined()
-    })
+    ahead.send(new Map([['ws', ['8.0.0']]]))
+    ahead.send(new Map())
 
-    it('is none about a package it did not ask about', async () => {
-      const ahead = later([{ vite: ['8.4.6'] }])
-      expect(await ahead.answer('ws', ['8.0.0'])).toBeUndefined()
-    })
+    expect(sent()).toEqual([{ vite: ['8.4.6'] }, { ws: ['8.0.0'] }])
+    for (const [, { requests }] of mocks.fetchVulnerabilities.mock.calls) {
+      expect(requests).toBe(ahead.requests)
+    }
+  })
 
-    it('is none when the registry did not answer', async () => {
-      mocks.fetchVulnerabilities.mockImplementation(async (_, { onFailure }) => {
-        onFailure({ registry: NPM, packages: ['vite'], message: '503' })
-        return new Map()
+  it('lets a run go on when asking ahead goes wrong, in any way', async () => {
+    const ahead = new AskedAhead('here')
+    mocks.fetchVulnerabilities.mockRejectedValue(new Error('made up'))
+
+    expect(() =>
+      ahead.optionally(() => {
+        throw new Error('made up')
       })
-      const ahead = later([{ vite: ['8.4.6'] }])
-      expect(await ahead.answer('vite', ['8.4.6'])).toBeUndefined()
-    })
+    ).not.toThrow()
+    ahead.send(new Map([['vite', ['8.4.6']]]))
+    // A rejection that nobody takes would fail this test run.
+    await new Promise((resolve) => setImmediate(resolve))
   })
 
   it('hangs up on what nobody waited for', () => {

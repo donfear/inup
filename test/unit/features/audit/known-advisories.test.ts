@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  type AskedAhead,
   type AuditFailure,
   fetchVulnerabilitiesPerVersion,
   KnownAdvisories,
 } from '../../../../src/features/audit'
+import {
+  type AdvisoryRequests,
+  fetchVulnerabilities,
+} from '../../../../src/features/audit/vulnerability-checker'
 import {
   type AdvisoryEndpointOptions,
   advisoryEndpoint,
@@ -90,49 +93,22 @@ describe('KnownAdvisories', () => {
     expect(known.of('vite', '8.3.5')?.[0].vulnerable_versions).toBe(ranges)
   })
 
-  describe('with what was asked ahead', () => {
-    const questions = [
-      { name: 'vite', versions: ['8.3.6'] },
-      { name: 'fine', versions: ['1.5.0'] },
-    ]
-    const vite = (id: number) => ({
-      name: 'vite',
-      vulnerabilities: [
-        {
-          id,
-          url: 'https://github.com/advisories/GHSA-vite',
-          title: 'GHSA-vite',
-          severity: 'high' as const,
-          vulnerable_versions: '>=8.2.0 <8.4.0',
-        },
-      ],
-    })
-    const answering = (answers: Record<string, unknown>) =>
-      ({ answer: async (name: string) => answers[name] }) as unknown as AskedAhead
+  it('does not make a request again that was made before, whatever came of it', async () => {
+    const { asked, known } = await audit(
+      { vite: '^8.2.4' },
+      { vite: [VITE] },
+      { status: (request) => (request === 0 ? 200 : 503) }
+    )
+    const requests: AdvisoryRequests = new Map()
+    const questions = [{ name: 'vite', versions: ['8.3.6'] }]
+    await fetchVulnerabilities(known.question(questions), { requests })
+    const failures: AuditFailure[] = []
 
-    it('takes the answers that are there and asks about the rest', async () => {
-      const { asked, known } = await audit({ vite: '^8.2.4', fine: '1.0.0' }, { vite: [VITE] })
-      // 11 is the id npm has for the advisory of the declared version.
-      const sent = await known.ask(questions, undefined, {
-        ahead: answering({ vite: { found: vite(11) } }),
-      })
+    await known.ask(questions, (failure) => failures.push(failure), { requests })
 
-      expect(titles(known, 'vite', '8.3.6')).toEqual(['GHSA-vite'])
-      expect(known.of('fine', '1.5.0')).toEqual([])
-      expect(asked.at(-1)).toEqual({ fine: ['1.5.0'] })
-      // What had to be known, not only what was left to ask.
-      expect([...sent.keys()]).toEqual(['vite', 'fine'])
-    })
-
-    it('takes none of them when one says nothing about the declared versions', async () => {
-      const { asked, known } = await audit({ vite: '^8.2.4', fine: '1.0.0' }, { vite: [VITE] })
-
-      await known.ask(questions, undefined, {
-        ahead: answering({ vite: { found: undefined }, fine: { found: undefined } }),
-      })
-
-      expect(Object.keys(asked.at(-1)!)).toEqual(['vite', 'fine'])
-    })
+    expect(asked).toHaveLength(2)
+    expect(failures.map(({ message }) => message)).toEqual(['API returned HTTP 503'])
+    expect(known.of('vite', '8.3.6')).toBeUndefined()
   })
 
   it('says what it would ask, without taking it for known', async () => {
