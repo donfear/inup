@@ -2,7 +2,7 @@ import type { NotInstalledReason } from '../../shared/install-places'
 import type { CooldownHold, DependencyType, HeldVersion, NotOffered } from '../../shared/types'
 import type { HeadlessVulnerability, VersionAdvisory } from '../audit'
 import type { ReleaseHistory } from '../changelog'
-import type { UnreadableManifest } from '../upgrade'
+import type { SkippedDependency, UnreadableFolder, UnreadableManifest } from '../upgrade'
 
 /** Version policy for `--apply`: how far to bump. `minor`/`patch` stay in-range; `latest` allows majors. */
 export type ApplyTarget = 'minor' | 'patch' | 'latest'
@@ -155,7 +155,9 @@ export interface HeadlessReport {
     auditFailed: number // Packages that could not be audited because their registry's advisory request failed (unique names)
     heldByCooldown: number // Packages with ≥1 version withheld by minimumReleaseAge (0 when disabled)
     failed: number // Packages whose registry lookup failed (unique names)
-    unreadable: number // package.json files that could not be read: nothing they declare was checked
+    unreadable: number // Files that could not be read, package.json or the catalogs' pnpm-workspace.yaml: nothing they declare was checked
+    unreadableFolders: number // Folders that could not be opened: packages in them were not found
+    skipped: number // Declarations that were not checked because of what they say: a range, or a catalog reference without an entry
     applied: number // Of the outdated, how many --apply wrote (0 without --apply)
   }
   outdated: HeadlessReportEntry[]
@@ -165,6 +167,8 @@ export interface HeadlessReport {
   failed: HeadlessFailedLookup[] // One entry per location, like `outdated`
   unaudited: HeadlessAuditFailure[] // One entry per registry that failed
   unreadable: UnreadableManifest[] // One entry per file, with the reason
+  unreadableFolders: UnreadableFolder[] // One entry per folder, with the reason
+  skipped: SkippedDependency[] // One entry per location, like `outdated`
   ignored: string[] // Declared packages the ignore list left out: nothing about them was looked up
   notInstalled?: HeadlessNotInstalled[] // Present only with --apply: the files it wrote without an install. For an agent always, with those it would write
   cooldown?: HeadlessCooldownStatus // Present only when a release-age cooldown was configured

@@ -88,6 +88,7 @@ vi.mock('../../../../src/shared/config', async (importOriginal) => {
 })
 
 vi.mock('../../../../src/shared/terminal', () => ({
+  singleLine: (text: string) => text,
   ConsoleUtils: {
     showProgress: vi.fn(),
     clearProgress: vi.fn(),

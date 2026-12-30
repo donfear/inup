@@ -24,7 +24,7 @@ import {
   versionsInQuestion,
 } from '../audit'
 import type { ReleaseHistory } from '../changelog'
-import { PackageDetector, PackageUpgrader, VerifiedUpgrade } from '../upgrade'
+import { PackageDetector, PackageUpgrader, unreadableFiles, VerifiedUpgrade } from '../upgrade'
 import { renderAgentReport } from './agent-report'
 import { describeMovedPeerRanges } from './moved-peer-ranges'
 import {
@@ -205,6 +205,8 @@ export class HeadlessRunner {
         cooldown: cooldownResult,
         auditFailures,
         unreadable,
+        unreadableFolders: this.detector.getUnreadableFolders(),
+        skipped: this.detector.getSkippedDependencies(),
         ignored: this.detector.getIgnoredPackages(),
         changelogs,
         notInstalled: this.findNotInstalled(outdated, options),
@@ -241,9 +243,14 @@ export class HeadlessRunner {
       }
 
       if (options.check && unreadable.length > 0) {
+        const files = unreadableFiles(unreadable)
+        // Only a package.json can be left out.
+        const hint = unreadable.some(({ packageJsonPath }) => packageJsonPath.endsWith('.json'))
+          ? ' If one is broken on purpose, such as a test fixture, add its folder to "exclude" in the config file.'
+          : ''
         console.error(
           chalk.yellow(
-            `--check exits 2, because ${unreadable.length} package.json file(s) could not be read. If one is broken on purpose, such as a test fixture, add its folder to "exclude" in the config file.`
+            `--check exits 2, because ${unreadable.length} ${files} could not be read.${hint}`
           )
         )
       }
@@ -251,8 +258,9 @@ export class HeadlessRunner {
       // take past the cooldown, or a vulnerable release to go back from that is so fresh that the
       // cooldown would not have let it in. Nobody would do these after a green check. Any other
       // vulnerability that no version fixes leaves nothing to do. 2 is reserved for errors. A failed
-      // lookup or an unreadable package.json is one — the check could not be completed — so it wins
-      // over 1.
+      // lookup or an unreadable file is one — the check could not be completed — so it wins over 1.
+      // A range that is left as written and a folder that can't be opened are said, and fail nothing:
+      // both are there on purpose often enough.
       if (options.check && (failed.length > 0 || unreadable.length > 0)) {
         process.exitCode = 2
       } else if (

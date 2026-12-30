@@ -11,6 +11,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - A project that you check often no longer has a slow run every two weeks. inup threw out a cached package 14 days after downloading it, even when the registry had just confirmed it, so many were downloaded again at once. Now a package stays cached as long as you check it at least once a week. What no run has used for 14 days still goes.
 
+inup no longer says that everything is up to date about something it did not check.
+
+- A `pnpm-workspace.yaml` that can't be used (broken YAML, no read permission, or the default catalog defined twice) used to hide every `catalog:` dependency without a word. It is now named like a `package.json` that can't be read, in `unreadable` of `--json` too, and `--check` exits `2`.
+- A range that is not a single version, such as `1.x`, `^1.2` or `^17 || ^18`, is still left as written, and is now named as not checked (under `peerDependencies` only in `--json` and `--agent`). So is a `catalog:` reference that has no entry, which includes the catalogs of Yarn and Bun. `--json` lists them in the new `skipped` array, and `--check` still passes with them.
+- A folder that can't be opened is named, in the new `unreadableFolders` array of `--json` too. `--check` still passes.
+- A registry or proxy that answers the security check with status `200` and an error in place of the advisories counted as "no known vulnerabilities". Its packages are now reported as not checked.
+
 ## [1.9.3] - 2026-12-30
 
 1.9.2 made inup slower than 1.9.1. This release wins nearly all of that back.

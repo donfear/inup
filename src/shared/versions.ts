@@ -505,6 +505,18 @@ export function isSimpleVersionSpecifier(specifier: string): boolean {
 }
 
 /**
+ * Whether a specifier that inup doesn't rewrite still names versions of a registry package: `1.x`,
+ * `^1.2`, `a || b`, `>=1 <2`. Those are the ones it has to say it didn't check. Not `*` and `x`,
+ * which take any version, and nothing that isn't a range: tags, protocols, git and paths.
+ */
+export function isUncheckedRange(specifier: string): boolean {
+  // A range has neither, and semver is slow to say no to the thousands of `workspace:` refs.
+  if (specifier.includes(':') || specifier.includes('/')) return false
+  const range = semver.validRange(specifier)
+  return range !== null && range !== '*' && !isSimpleVersionSpecifier(specifier)
+}
+
+/**
  * Re-apply the original specifier's prefix (^, ~, >=, =, v) to a new version. Only correct for
  * specifiers that pass isSimpleVersionSpecifier: the detector skips every other shape, so none
  * of them can be selected for an upgrade.

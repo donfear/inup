@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { Node, YAMLParseError } from 'yaml'
 import { debugLog } from './debug-logger'
 import { findUp } from './fs/find-up'
-import { readOptionalText } from './fs/io'
+import { asTable, readOptionalText, UnreadableFileError } from './fs/io'
 import { writeFileAtomic } from './fs/write-atomic'
 
 export const PNPM_WORKSPACE_FILE = 'pnpm-workspace.yaml'
@@ -62,23 +62,29 @@ export class PnpmCatalogs {
     /** Absolute path of the pnpm-workspace.yaml the catalogs were read from. */
     public readonly path: string,
     /** catalog name → (package name → range). */
-    private readonly catalogs: Map<string, Map<string, string>>
+    private readonly catalogs: Map<string, Map<string, string>>,
+    /** Why the file can't be used, and so none of its catalogs were read. */
+    public readonly unusable?: string
   ) {}
 
   /**
    * Load catalogs from the nearest pnpm-workspace.yaml at or above `startDir`.
-   * Returns null when there is no workspace file, it is unreadable, or it
-   * defines no catalogs — a broken file must never break a scan.
+   * Returns null when there is none. A broken file must never break a scan: it
+   * holds no catalogs, and says why.
    */
   static load(startDir: string): PnpmCatalogs | null {
     const path = findPnpmWorkspaceFile(startDir)
     if (!path) return null
+    const catalogs = new Map<string, Map<string, string>>()
 
     try {
-      const raw = parseYaml(readOptionalText(path) ?? '') as Record<string, unknown> | null
-      if (!raw || typeof raw !== 'object') return null
+      const raw = (parseYaml(readOptionalText(path) ?? '') ?? {}) as Record<string, unknown>
+      // pnpm stops at this, and which of the two would count nobody can say.
+      if (raw.catalog != null && asTable(raw.catalogs)[DEFAULT_CATALOG] != null) {
+        const twice = 'it has the default catalog twice: catalog and catalogs.default'
+        return new PnpmCatalogs(path, catalogs, twice)
+      }
 
-      const catalogs = new Map<string, Map<string, string>>()
       const addCatalog = (name: string, value: unknown) => {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return
         const entries = new Map<string, string>()
@@ -95,11 +101,11 @@ export class PnpmCatalogs {
         }
       }
 
-      if (catalogs.size === 0) return null
       return new PnpmCatalogs(path, catalogs)
     } catch (error) {
       debugLog.warn('PnpmCatalogs', `failed to parse ${path}: ${error}`)
-      return null
+      const why = error instanceof UnreadableFileError ? error.reason : (error as Error).message
+      return new PnpmCatalogs(path, catalogs, why)
     }
   }
 

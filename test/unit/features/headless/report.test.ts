@@ -38,6 +38,8 @@ describe('buildHeadlessReport', () => {
       failed: 0,
       auditFailed: 0,
       unreadable: 0,
+      unreadableFolders: 0,
+      skipped: 0,
       applied: 0,
     })
     expect(report.outdated[0]).toMatchObject({

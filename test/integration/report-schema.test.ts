@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import Ajv from 'ajv'
@@ -207,6 +207,8 @@ describe('report-schema.json', () => {
         heldByCooldown: 0,
         failed: 0,
         unreadable: 0,
+        unreadableFolders: 0,
+        skipped: 0,
         applied: 0,
       },
       outdated: [],
@@ -216,6 +218,8 @@ describe('report-schema.json', () => {
       failed: [],
       unaudited: [],
       unreadable: [],
+      unreadableFolders: [],
+      skipped: [],
       ignored: [],
     }
     expect(open(empty)).toBe(true)
@@ -258,18 +262,26 @@ describe('report-schema.json', () => {
     write('node_modules/fine/package.json', { name: 'fine', version: '1.4.0' })
     write('node_modules/stuck/package.json', { name: 'stuck', version: '1.5.0' })
 
+    // chmod takes nothing away from root, and Windows has no such bits.
+    const canLock = process.platform !== 'win32' && process.getuid?.() !== 0
+    mkdirSync(join(root, 'locked'))
+    if (canLock) chmodSync(join(root, 'locked'), 0o000)
+
     const scanned = await report()
     const noted = await report({ packages: ['fine'], changelog: true })
     write('templates/new/package.json', { name: 'new', dependencies: { extra: '^1.0.0' } })
     const applied = await report({ apply: true, verify: 'npm test' })
     write('dark/package.json', { name: 'dark-side', dependencies: { dark: '^1.0.0' } })
     const dark = await report({ dir: join(root, 'dark') })
+    chmodSync(join(root, 'locked'), 0o755)
     const reports = [scanned, noted, applied, dark]
     for (const one of reports) expectValid(one)
 
     const seen = new Set(reports.flatMap(keysOf))
     const described = new Set(objectSchemas(schema).flatMap((o) => Object.keys(o.properties)))
-    expect([...described].filter((key) => !seen.has(key))).toEqual([])
+    // Only a folder that can't be opened has a `path`.
+    const missed = [...described].filter((key) => !seen.has(key) && (canLock || key !== 'path'))
+    expect(missed).toEqual([])
 
     // And it says what the run did: written, put back, or left alone.
     const outcome = applied.outdated.map((entry: Json) => [

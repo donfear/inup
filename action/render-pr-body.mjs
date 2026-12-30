@@ -570,11 +570,28 @@ function uncheckedWarnings(report, root) {
     names.length > 0
       ? [md`> [!WARNING]`, md`> **${names.length}** ${what(listed(names, 5))}`, NOTHING]
       : []
-  const files = (report.unreadable ?? []).map(({ packageJsonPath }) => {
-    const path = relative(root, packageJsonPath)
+  const shown = (absolute) => {
+    const path = relative(root, absolute)
     const isOutside = path.startsWith('..') || isAbsolute(path)
-    return isOutside ? packageJsonPath : path.split(sep).join('/')
-  })
+    return isOutside ? absolute : path.split(sep).join('/') || '.'
+  }
+  const files = (report.unreadable ?? []).map(({ packageJsonPath }) => shown(packageJsonPath))
+  // Mostly package.json files, but the pnpm catalogs have one of their own.
+  const isCatalogFile = (file) => file.endsWith('pnpm-workspace.yaml')
+  const kind = files.some(isCatalogFile) ? NOTHING : md`package.json `
+  const folders = (report.unreadableFolders ?? []).map(({ path }) => shown(path))
+  // No alarm: a range is mostly there on purpose. Under peerDependencies it says what a library
+  // works with, so only a `catalog:` reference that leads nowhere is named there.
+  const isWorthSaying = ({ type, current }) =>
+    type !== 'peerDependencies' || String(current).startsWith('catalog:')
+  const skipped = unique((report.skipped ?? []).filter(isWorthSaying).map(({ name }) => name))
+  const note =
+    skipped.length > 0
+      ? [
+          md`Not checked for updates, **${skipped.length}** package(s): ${listed(skipped, 5)}. inup leaves what they declare as written, such as a range or a \`catalog:\` reference without an entry.`,
+          NOTHING,
+        ]
+      : []
   return [
     ...warning(
       unique((report.failed ?? []).map(({ name }) => name)),
@@ -584,13 +601,19 @@ function uncheckedWarnings(report, root) {
     ...warning(
       unique(files),
       (names) =>
-        md`package.json file(s) could not be read, so nothing they declare was checked: ${names}. The log of the workflow run has the reason.`
+        md`${kind}file(s) could not be read, so nothing they declare was checked: ${names}. The log of the workflow run has the reason.`
+    ),
+    ...warning(
+      unique(folders),
+      (names) =>
+        md`folder(s) could not be opened, so packages in them were not checked: ${names}. The log of the workflow run has the reason.`
     ),
     ...warning(
       notAudited(report),
       (names) =>
         md`package(s) could not be checked for known vulnerabilities, because the request to their registry failed: ${names}. They may have some. The log of the workflow run has the reason.`
     ),
+    ...note,
   ]
 }
 

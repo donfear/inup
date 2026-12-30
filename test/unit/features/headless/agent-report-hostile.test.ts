@@ -95,7 +95,8 @@ describe('the report for agents, with hostile text in', () => {
   it.each([...fields])('%s', (field, paths) => {
     for (const [attack, text] of Object.entries(ATTACKS)) {
       // The paths in a report are all inside of the repository.
-      const hostile = field.endsWith('packageJsonPath') ? `/repo/${text}` : text
+      const isPath = /(packageJsonPath|unreadableFolders\.path)$/.test(field)
+      const hostile = isPath ? `/repo/${text}` : text
       const whole = { report: fullReport(), context: context() }
       const attacked = paths.reduce((value, path) => replaced(value, path, hostile), whole)
       const found = rendered(attacked.report, attacked.context).flatMap(strangersIn)

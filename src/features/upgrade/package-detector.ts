@@ -27,7 +27,7 @@ import { compareManifestPaths } from '../../shared/manifest-order'
 import { type Offers, selectOffers } from '../../shared/offers'
 import { PackageManagerDetector } from '../../shared/package-manager'
 import { comparePackageNames } from '../../shared/package-names'
-import { isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
+import { DEFAULT_CATALOG, isCatalogReference, PnpmCatalogs } from '../../shared/pnpm-catalogs'
 import { PnpmPatches } from '../../shared/pnpm-patches'
 import {
   type PackageVersionData,
@@ -35,6 +35,7 @@ import {
   startPackageVersionFetch,
 } from '../../shared/registry/npm-registry'
 import { npmConfigIssues, useNpmConfigFrom } from '../../shared/registry/registry-config'
+import { singleLine } from '../../shared/terminal'
 import type {
   DependencyEntry,
   HeldUpgrade,
@@ -54,12 +55,21 @@ import {
   findRangeTargetVersion,
   isBreakingUpdate,
   isSimpleVersionSpecifier,
+  isUncheckedRange,
   noteOn,
   parseCurrentVersion,
   toComparableVersion,
 } from '../../shared/versions'
 import { WorkspaceMembers } from '../../shared/workspace-members'
 import { getPerformanceTracker } from '../debug'
+import {
+  dependenciesWere,
+  type SkippedDependency,
+  type UnreadableFolder,
+  type UnreadableManifest,
+  unreadableFiles,
+  worthSaying,
+} from './unchecked'
 
 // Slow-connection heuristic: the hill-climb controller (HILL_CLIMB_TUNING:
 // floor 3, ceil 24) settling at/below this limit in a down state, or a latency
@@ -67,10 +77,14 @@ import { getPerformanceTracker } from '../debug'
 const SLOW_NETWORK_LIMIT_MAX = 6
 const SLOW_NETWORK_EWMA_MS = 1000
 
-/** A package.json the scan found but could not read, and why. */
-export interface UnreadableManifest {
-  packageJsonPath: string
-  reason: string
+const NOT_ONE_VERSION = 'not a single version, so inup leaves it as written'
+
+/** Why a `catalog:` reference has no range. */
+function whyUnresolved(catalogs: PnpmCatalogs | null, specifier: string): string {
+  if (!catalogs) return 'there is no pnpm-workspace.yaml, the only place inup reads catalogs from'
+  if (catalogs.unusable) return 'pnpm-workspace.yaml could not be read'
+  const name = specifier.slice('catalog:'.length).trim() || DEFAULT_CATALOG
+  return `no entry in the catalog "${name}" of pnpm-workspace.yaml`
 }
 
 interface PreparedDependencies {
@@ -161,8 +175,12 @@ export class PackageDetector {
   private readonly patches: PnpmPatches
   /** Where each project is installed. The whole run asks here, so every part of it hears the same. */
   readonly installPlaces: InstallPlaces
-  /** The package.json files the last scan found but could not read, sorted by path. */
+  /** The files the last scan could not read, sorted by path. */
   private unreadableManifests: UnreadableManifest[] = []
+  /** The folders the last scan could not list, sorted by path. */
+  private unreadableFolders: UnreadableFolder[] = []
+  /** The declarations of the last scan that were not checked because of what they say. */
+  private skipped: SkippedDependency[] = []
   /** Names the last scan left out because of the ignore list. */
   private ignoredNames: string[] = []
   /** Declarations of the last scan whose name was not looked up, though the registry might know it. */
@@ -403,6 +421,14 @@ export class PackageDetector {
       DependencyEntry & { catalogReferencedBy: string[]; typeFrom: string }
     >()
 
+    // Kept by the object: where a catalog entry is declared can still change while the scan goes on.
+    const leftOut: Array<{ dep: DependencyEntry; reason: string }> = []
+    // What the run is limited to and what it ignores is nothing that it missed.
+    const isAskedFor = (name: string) =>
+      (this.onlyPackages.length === 0 || isPackageIgnored(name, this.onlyPackages)) &&
+      !isPackageIgnored(name, this.ignorePackages)
+    let brokenCatalogs: UnreadableManifest | undefined
+
     const addDependency = (rawDep: DeclaredDependency): void => {
       let dep: DependencyEntry = {
         name: rawDep.name,
@@ -413,14 +439,15 @@ export class PackageDetector {
 
       if (isCatalogReference(rawDep.version)) {
         // A catalog ref resolves its range from pnpm-workspace.yaml. If that
-        // file was absent (catalogs === null) or the entry is missing, we can't
-        // resolve a range — warn and skip.
+        // file was absent (catalogs === null), can't be used, or the entry is
+        // missing, there is no range to check, and the run says so.
         const resolution = catalogs?.resolve(rawDep.name, rawDep.version)
         if (!catalogs || !resolution) {
-          debugLog.warn(
-            'PackageDetector',
-            `skipping unresolvable catalog ref: ${rawDep.name}@${rawDep.version}`
-          )
+          if (!isAskedFor(rawDep.name)) return
+          leftOut.push({ dep, reason: whyUnresolved(catalogs, rawDep.version) })
+          if (catalogs?.unusable) {
+            brokenCatalogs = { packageJsonPath: catalogs.path, reason: catalogs.unusable }
+          }
           return
         }
         const catalogKey = `${resolution.catalog}:${rawDep.name}`
@@ -466,6 +493,15 @@ export class PackageDetector {
         if (!seenWorkspaceRefs.has(key)) {
           seenWorkspaceRefs.add(key)
           debugLog.info('PackageDetector', `skipping unsupported specifier: ${key}`)
+        }
+        // A range on a member that is linked is taken from its folder, like a plain version. One
+        // whose name is kept from the registry was not checked either.
+        if (
+          isUncheckedRange(dep.version) &&
+          isAskedFor(dep.name) &&
+          members.use(dep.packageJsonPath, dep.name, dep.version, dep.type) !== 'linked'
+        ) {
+          leftOut.push({ dep, reason: NOT_ONE_VERSION })
         }
         return
       }
@@ -566,13 +602,28 @@ export class PackageDetector {
       entry.catalogReferencedBy.sort(compareManifestPaths)
     }
     for (const group of dependenciesByName.values()) group.sort(compareDeclarations)
+    if (brokenCatalogs) unreadable.push(brokenCatalogs)
     this.unreadableManifests = unreadable.sort((a, b) =>
       compareManifestPaths(a.packageJsonPath, b.packageJsonPath)
     )
     this.warnUnreadableManifests(onEvent)
+    this.skipped = leftOut
+      .map(({ dep: { name, version, type, packageJsonPath, catalog }, reason }) => {
+        const where = { packageJsonPath, ...(catalog ? { catalog } : {}) }
+        return { name, current: version, type, ...where, reason }
+      })
+      .sort(
+        (a, b) =>
+          comparePackageNames(a.name, b.name) ||
+          compareText(a.current, b.current) ||
+          DEPENDENCY_TYPES.indexOf(a.type) - DEPENDENCY_TYPES.indexOf(b.type) ||
+          compareManifestPaths(a.packageJsonPath, b.packageJsonPath)
+      )
+    this.warnSkippedDependencies(onEvent)
     this.warnWorkspaceMembers(members, onEvent)
     this.ignoredNames = [...seenIgnored].sort(comparePackageNames)
-    this.warnUnmatchedFilters(dependenciesByName, seenIgnored, members.linked, onEvent)
+    const declared = [...dependenciesByName.keys(), ...this.skipped.map(({ name }) => name)]
+    this.warnUnmatchedFilters(declared, seenIgnored, members.linked, onEvent)
     performanceTracker.recordCounts({ rawDependencies: rawDependencyCount })
 
     onEvent({
@@ -873,9 +924,19 @@ export class PackageDetector {
     }
   }
 
-  /** The package.json files this run could not read: nothing they declare was checked. */
+  /** The files this run could not read: nothing they declare was checked. */
   public getUnreadableManifests(): UnreadableManifest[] {
     return this.unreadableManifests
+  }
+
+  /** The folders this run could not list: what is in them was not found. */
+  public getUnreadableFolders(): UnreadableFolder[] {
+    return this.unreadableFolders
+  }
+
+  /** The declarations this run did not check, because of what they say. */
+  public getSkippedDependencies(): SkippedDependency[] {
+    return this.skipped
   }
 
   /** The declared packages the ignore list left out: nothing about them was looked up. */
@@ -970,6 +1031,7 @@ export class PackageDetector {
     const skippedPackageDirs = new Set<string>()
     const linksOutside: string[] = []
     const links: Link[] = []
+    const unreadableFolders: UnreadableFolder[] = []
     try {
       let timeoutId: NodeJS.Timeout | undefined
 
@@ -996,6 +1058,7 @@ export class PackageDetector {
               onSkippedPackageDir: (relativePath) => skippedPackageDirs.add(relativePath),
               onLinkOutside: (relativePath) => linksOutside.push(relativePath),
               onLink: (link) => links.push(link),
+              onUnreadableDir: (path, reason) => unreadableFolders.push({ path, reason }),
               onPackageJson,
               readFolder,
             }
@@ -1010,6 +1073,8 @@ export class PackageDetector {
         this.installPlaces.knowLinks(links)
         this.warnSkippedPackageDirs(skippedPackageDirs, onEvent)
         this.warnLinksOutside(linksOutside, onEvent)
+        this.unreadableFolders = unreadableFolders.sort((a, b) => compareText(a.path, b.path))
+        this.warnUnreadableFolders(onEvent)
         return files
       } finally {
         if (timeoutId) {
@@ -1060,20 +1125,59 @@ export class PackageDetector {
     })
   }
 
+  /** A path as the warnings name it: from the folder inup runs in. */
+  private shown(path: string): string {
+    return relative(this.cwd, path).replaceAll('\\', '/') || '.'
+  }
+
   /**
-   * Names every package.json the scan found but could not read. Its dependencies are not checked,
+   * Says what was left out, or it would look like something that is up to date. One line for each
+   * reason: there can be hundreds of declarations.
+   */
+  private warnSkippedDependencies(onEvent: StreamOutdatedPackagesCallback): void {
+    const said = worthSaying(this.skipped)
+    if (said.length === 0) return
+    const lines = [...new Set(said.map(({ reason }) => reason))].map((why) => {
+      const named = said.flatMap(({ name, current, reason }) =>
+        reason === why ? `${name} ${current}` : []
+      )
+      const all = named.length > MAX_LISTED ? ', --json lists all' : ''
+      return singleLine(`${why}: ${listNames(named)}${all}`)
+    })
+    onEvent({
+      type: 'warning',
+      payload: {
+        message: `⚠️  ${dependenciesWere(said.length)} not checked for updates:\n${listSome(lines)}`,
+      },
+    })
+  }
+
+  private warnUnreadableFolders(onEvent: StreamOutdatedPackagesCallback): void {
+    if (this.unreadableFolders.length === 0) return
+    const list = this.unreadableFolders.map(
+      ({ path, reason }) => `${singleLine(this.shown(path))}: ${reason}`
+    )
+    onEvent({
+      type: 'warning',
+      payload: {
+        message: `⚠️  ${list.length} folder(s) could not be opened, so packages in them were not checked:\n${listSome(list)}`,
+      },
+    })
+  }
+
+  /**
+   * Names every file that could not be read. Its dependencies are not checked,
    * and without this a stray comma would look exactly like a package with nothing to update.
    */
   private warnUnreadableManifests(onEvent: StreamOutdatedPackagesCallback): void {
     if (this.unreadableManifests.length === 0) return
     const list = this.unreadableManifests.map(
-      ({ packageJsonPath, reason }) =>
-        `${relative(this.cwd, packageJsonPath).replaceAll('\\', '/')}: ${reason}`
+      ({ packageJsonPath, reason }) => `${this.shown(packageJsonPath)}: ${reason}`
     )
     onEvent({
       type: 'warning',
       payload: {
-        message: `⚠️  ${list.length} package.json file(s) could not be read, so their dependencies were not checked:\n${listSome(list)}`,
+        message: `⚠️  ${list.length} ${unreadableFiles(this.unreadableManifests)} could not be read, so their dependencies were not checked:\n${listSome(list)}`,
       },
     })
   }
@@ -1103,16 +1207,14 @@ export class PackageDetector {
    * package the ignore list skips never reads as "everything is up to date".
    */
   private warnUnmatchedFilters(
-    dependenciesByName: Map<string, DependencyEntry[]>,
+    declared: string[],
     ignored: Set<string>,
     linked: Set<string>,
     onEvent: StreamOutdatedPackagesCallback
   ): void {
     const matchesAny = (pattern: string, names: Iterable<string>) =>
       [...names].some((name) => isPackageIgnored(name, [pattern]))
-    const unmatched = this.onlyPackages.filter(
-      (pattern) => !matchesAny(pattern, dependenciesByName.keys())
-    )
+    const unmatched = this.onlyPackages.filter((pattern) => !matchesAny(pattern, declared))
     const skipped = unmatched.filter((pattern) => matchesAny(pattern, ignored))
     const local = unmatched.filter((pattern) => matchesAny(pattern, linked))
     const missing = unmatched.filter(
