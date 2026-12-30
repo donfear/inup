@@ -7,8 +7,8 @@ import { checkExit, checkProtocol, checkRedraw } from '../../lab/checks.mts'
 import { findPython, LabTerminal, noTerminal } from '../../lab/terminal.mts'
 
 const HOST = fileURLToPath(new URL('../../lab/pty-host.py', import.meta.url))
-// The host, on a Mac whose system answers every counter with the number it is given.
-const AS_A_MAC = `
+// The host, where the system answers every counter with the number it is given.
+const COUNTER_THAT_ANSWERS = `
 import ctypes, runpy, sys
 
 host, count = sys.argv[1], int(sys.argv[2])
@@ -22,7 +22,6 @@ class System:
         return 0
 
 ctypes.CDLL = lambda *_: System()
-sys.platform = "darwin"
 sys.argv = [host, "20x5", "true"]
 runpy.run_path(host, run_name="__main__")
 `
@@ -86,12 +85,14 @@ describe.skipIf(why)(`LabTerminal${why && `, skipped: ${why}`}`, () => {
     else expect(instructions).toBeNull()
   })
 
-  it.each([
+  // Only macOS asks a counter in the host.
+  it.runIf(process.platform === 'darwin').each([
     [0, null],
     [12_345, 12_345],
   ])('reports a counter that answers %d as %j', async (answers, reported) => {
-    const host = spawn(findPython(), ['-I', '-c', AS_A_MAC, HOST, String(answers)], {
-      stdio: ['pipe', 'ignore', 'inherit', 'ignore', 'pipe'],
+    const host = spawn(findPython(), ['-I', '-c', COUNTER_THAT_ANSWERS, HOST, String(answers)], {
+      // Without a pipe of its own for fd 3, the host reads control lines from whatever is there.
+      stdio: ['pipe', 'ignore', 'inherit', 'pipe', 'pipe'],
     })
     let report = ''
     host.stdio[4]?.on('data', (chunk: Buffer) => {
