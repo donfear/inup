@@ -30,12 +30,14 @@ type Harness = {
 
 const makeController = (opts: {
   packageCount?: number
+  publicOnly?: boolean
   profile?: Pick<NetworkProfile, 'learnedLimit' | 'baselineLatencyMs'> | null
 }): Harness => {
   const ticks: ControlTick[] = []
   const clock = makeClock()
   const c = new HillClimbController(opts.packageCount ?? 300, {
     profile: opts.profile ?? null,
+    publicOnly: opts.publicOnly,
     onTick: (t) => ticks.push(t),
     startedAt: START_AT,
   })
@@ -759,6 +761,127 @@ describe('HillClimbController clock and mix safety (review fixes)', () => {
     h.c.freeze()
     expect(h.c.getSettledProfile(5_000_000)?.sampleCount).toBe(47)
   })
+})
+
+describe('HillClimbController windows of mostly 304s from npm’s public registry', () => {
+  const WARM = { revalidatedCount: 10 }
+  /** A remembered limit, past the check against the remembered latency. */
+  const remembering = (learnedLimit: number, publicOnly = true): Harness => {
+    const profile = { learnedLimit, baselineLatencyMs: 100 }
+    const h = makeController({ profile, publicOnly })
+    feed(h.c, T.validateAfterCompletions, 100)
+    closeWindow(h, 1200, { count: 4 }) // first window at that limit: the baseline
+    return h
+  }
+  const limitsAfter = (h: Harness, windows: number[], revalidatedCount = 10) =>
+    windows.map((elapsed) => {
+      closeWindow(h, elapsed, { revalidatedCount })
+      return h.c.getLimit()
+    })
+
+  it('never lower the limit, however unevenly they come in', () => {
+    const h = makeController({
+      profile: { learnedLimit: 24, baselineLatencyMs: 100 },
+      publicOnly: true,
+    })
+
+    for (const elapsed of [300, 500, 900, 1500, 2500, 400, 2000, 3000, 3000, 3000]) {
+      closeWindow(h, elapsed, WARM)
+    }
+
+    expect(h.ticks.every((t) => t.limit === T.ceil)).toBe(true)
+  })
+
+  it('take a remembered low limit up to the ceiling', () => {
+    const h = remembering(4)
+
+    expect(limitsAfter(h, [2000, 3000, 4000, 5000])).toEqual([8, 16, 24, 24])
+    expect(h.c.getState()).toBe('hold')
+    expect(h.ticks.slice(-4).map((t) => t.reason)).toEqual(['double', 'double', 'double', 'hold'])
+  })
+
+  it('raise the limit of the picker too, which starts at 4', () => {
+    const h = makeController({ publicOnly: true })
+
+    expect(h.c.getLimit()).toBe(T.coldStart)
+    expect(limitsAfter(h, [1200, 2400, 3600], 12)).toEqual([8, 16, 24])
+  })
+
+  it('count from half a window on', () => {
+    expect(limitsAfter(remembering(4), [1200, 1200], 6)).toEqual([8, 16])
+    expect(limitsAfter(remembering(4), [1200, 1200], 5).at(-1)).toBeLessThan(4)
+  })
+
+  it('leave the next window of downloads to be compared with them, not with older ones', () => {
+    const h = remembering(8)
+    closeWindow(h, 2400, { revalidatedCount: 6 }) // 5/s → 16
+    closeWindow(h, 1200, { revalidatedCount: 5 }) // 10/s, twice as many → double
+
+    expect(h.c.getLimit()).toBe(T.ceil)
+  })
+
+  it.each([
+    ['another registry', 4],
+    ['another registry', 24],
+  ])('change nothing for %s, %i remembered', (_, learnedLimit) => {
+    const windows = [1200, 1500, 2000, 2600, 3200, 4000]
+    const other = remembering(learnedLimit, false)
+
+    const limits = limitsAfter(other, windows)
+
+    expect(limits.at(-1)).toBeLessThan(learnedLimit)
+  })
+
+  describe('and what is remembered', () => {
+    it('is not a limit they raised', () => {
+      const h = remembering(4)
+      limitsAfter(h, [1200, 1200, 1200, 1200])
+
+      expect(h.c.getLimit()).toBe(T.ceil)
+      expect(h.c.getSettledProfile(5_000_000)).toBeNull()
+    })
+
+    it('is the ceiling again when that is where the run started', () => {
+      const h = remembering(24)
+      limitsAfter(h, [1200, 1200, 1200, 1200])
+
+      expect(h.c.getSettledProfile(5_000_000)?.learnedLimit).toBe(T.ceil)
+    })
+
+    it('is what a 429 left of a raised limit', () => {
+      const h = remembering(4)
+      limitsAfter(h, [1200, 1200, 1200])
+      h.c.record('congested')
+      for (let i = 0; i < 4; i++) closeWindow(h, 1200)
+
+      expect(h.c.getSettledProfile(5_000_000)?.learnedLimit).toBe(12)
+    })
+
+    it('is what a narrow line left of a raised limit', () => {
+      const h = remembering(4)
+      limitsAfter(h, [1200, 1200, 1200])
+      // Downloads alone, and ever fewer a second: the goodput takes the limit down.
+      for (let i = 0; i < 6; i++) closeWindow(h, 3000 + i * 1500)
+
+      expect(h.c.getLimit()).toBeLessThan(T.ceil)
+      expect(h.c.getSettledProfile(5_000_000)?.learnedLimit).toBe(h.c.getLimit())
+    })
+  })
+
+  it.each(['congested', 'retryable', 'transient'] as const)(
+    'raise nothing after a %s answer: from then on the goodput decides',
+    (kind) => {
+      const h = remembering(24)
+      h.c.record(kind)
+      for (let i = 0; i < 3; i++) closeWindow(h, 1200, WARM)
+      const cut = h.c.getLimit()
+
+      for (let i = 0; i < 4; i++) closeWindow(h, 1200, WARM)
+
+      expect(cut).toBeLessThan(T.ceil)
+      expect(h.c.getLimit()).toBeLessThanOrEqual(cut + 1) // a probe of one is goodput's own
+    }
+  )
 })
 
 /**
