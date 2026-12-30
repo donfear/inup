@@ -90,7 +90,8 @@ pnpm lab speed history folders --runs 3 --against ../other/dist/cli.js
 ```
 
 It runs the picker, `--json`, `--check` and `--agent`, each with nothing cached and then `again`, and
-shows the medians of this build, those of the other one and the difference. Keep the build from
+shows the medians of this build, those of the other one and the difference. It names the file of each
+column first, and ends with 2 when both are the same file. Keep the build from
 before with `cp -R dist ../before` next to a link to `node_modules`.
 
 Read `work` first: the instructions the processor ran, in millions. Times and processor time say as
