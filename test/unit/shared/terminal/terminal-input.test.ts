@@ -57,6 +57,45 @@ describe('startKeypressSession', () => {
   })
 })
 
+describe('holdKeys', () => {
+  it('keeps what is typed for the session that starts next', async () => {
+    TerminalInput.holdKeys()
+    expect(fake.stdin.setRawMode).toHaveBeenLastCalledWith(true)
+    await fake.sendKeys('q')
+
+    const keys: string[] = []
+    const session = TerminalInput.startKeypressSession((str) => keys.push(str))
+    await fake.sendKeys('')
+    expect(keys).toEqual(['q'])
+    session.close()
+  })
+
+  it('obeys a held Ctrl-C when no session will start, and gives the terminal back', async () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+    const release = TerminalInput.holdKeys()
+    await fake.sendKeys('q\x1b[B\x03')
+
+    await release()
+
+    expect(exit).toHaveBeenCalledExactlyOnceWith(130)
+    expect(fake.stdin.setRawMode).toHaveBeenLastCalledWith(false)
+    exit.mockRestore()
+  })
+
+  it('leaves a terminal that refuses raw mode to the session, which says so', async () => {
+    fake.stdin.setRawMode.mockImplementation(() => {
+      throw new Error('setRawMode EIO')
+    })
+
+    await TerminalInput.holdKeys()()
+  })
+
+  it('does nothing where the stream has no raw mode', async () => {
+    fake.stdin.setRawMode = undefined as unknown as FakeStdin['stdin']['setRawMode']
+    await TerminalInput.holdKeys()()
+  })
+})
+
 describe('promptForConfirmation', () => {
   it('resolves true for y and yes answers', async () => {
     const promise = TerminalInput.promptForConfirmation('Proceed? ')

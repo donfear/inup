@@ -17,7 +17,7 @@ import {
 import { countHeldPackages } from '../shared/cooldown'
 import { notOfferedLines } from '../shared/offers'
 import { PackageManagerDetector } from '../shared/package-manager'
-import { ConsoleUtils } from '../shared/terminal'
+import { ConsoleUtils, TerminalInput } from '../shared/terminal'
 import type {
   PackageInfo,
   PackageLoadProgress,
@@ -27,6 +27,9 @@ import type {
 } from '../shared/types'
 import { isBreakingUpgrade } from '../shared/versions'
 import { InteractiveUI } from './interactive-ui'
+
+/** How long the picker waits for the scan to send its lookups before it opens without them. */
+const OPEN_PICKER_AFTER_MS = 150
 
 /**
  * Main orchestrator for the inup upgrade process
@@ -77,8 +80,12 @@ export class UpgradeRunner {
    * @param confirmStart Awaited once the scan is running, before the picker opens (the CLI's
    *   dirty-tree check and prompt), so packages load meanwhile. Resolving false ends the run
    *   without opening the picker and aborts the scan.
+   * @param onScreenDrawn Called one turn after the picker has drawn its first screen.
    */
-  public async run(confirmStart?: () => Promise<boolean>): Promise<void> {
+  public async run(
+    confirmStart?: () => Promise<boolean>,
+    onScreenDrawn?: () => void
+  ): Promise<void> {
     const scanController = new AbortController()
     let scanError: { error: unknown } | undefined
     const warnings: string[] = []
@@ -121,6 +128,10 @@ export class UpgradeRunner {
       // slowNetwork once).
       const syncProgress = (next: PackageLoadProgress) => Object.assign(progress, next)
 
+      // Settles once the scan has sent its lookups, or has ended or failed before that.
+      let scanned!: () => void
+      const scanStarted = new Promise<void>((resolve) => (scanned = resolve))
+
       // The scan starts before the picker opens, so packages load while confirmStart waits.
       // Until the picker attaches its session, events only update the state it will render.
       const streamPromise = this.detector.streamOutdatedPackages((event) => {
@@ -134,6 +145,8 @@ export class UpgradeRunner {
         // overlaps the registry lookups, instead of batches of rows after they resolve.
         // The UI holds it until the picker opens, so declining the prompt sends nothing.
         if (event.type === 'initial') {
+          // One turn later: a short list is only now handed to the registry.
+          setImmediate(scanned)
           this.ui.prefetchSecurityAudit(event.payload.declaredVersions)
           reveal.expect(event.payload.currentVersions.keys())
         }
@@ -162,6 +175,7 @@ export class UpgradeRunner {
         }
       }, scanController.signal)
 
+      streamPromise.then(scanned, scanned)
       streamPromise.catch((error) => {
         if (scanController.signal.aborted) return
         scanError = { error }
@@ -171,6 +185,15 @@ export class UpgradeRunner {
 
       // Declining returns through `finally`, which aborts the scan.
       if (confirmStart && !(await confirmStart())) return
+
+      // The first screen takes the CPU for longer than sending the lookups does, so it comes after
+      // them. What is typed meanwhile waits for the picker.
+      const releaseKeys = TerminalInput.holdKeys()
+      const openAnyway = setTimeout(scanned, OPEN_PICKER_AFTER_MS)
+      await scanStarted
+      clearTimeout(openAnyway)
+      // A scan that has failed opens no picker to read the keys.
+      if (scanError) await releaseKeys()
 
       const selectionPromise = new Promise<PackageUpgradeChoice[]>((resolve, reject) => {
         // A scan that failed while confirmStart waited is reported without opening the picker.
@@ -185,6 +208,7 @@ export class UpgradeRunner {
           })
           .then(resolve)
           .catch(reject)
+        setImmediate(() => onScreenDrawn?.())
       })
 
       let selectedChoices: PackageUpgradeChoice[] = await selectionPromise

@@ -140,6 +140,23 @@ describe('CLI git dirty preflight', () => {
     log.mockRestore()
   })
 
+  it('asks for a newer inup once the picker has drawn its screen, not before', async () => {
+    mocks.upgradeRunnerRun.mockImplementation(
+      async (confirmStart: () => Promise<boolean>, onScreenDrawn: () => void) => {
+        await confirmStart()
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(mocks.checkForUpdateAsync).not.toHaveBeenCalled()
+        onScreenDrawn()
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(mocks.checkForUpdateAsync).toHaveBeenCalledTimes(1)
+      }
+    )
+
+    await runCli(baseOptions)
+
+    expect(mocks.checkForUpdateAsync).toHaveBeenCalledTimes(1)
+  })
+
   it('continues when repo is dirty and user confirms', async () => {
     mocks.getGitWorkingTreeState.mockResolvedValue({ isRepo: true, isDirty: true })
     mocks.promptForImmediateConfirmation.mockResolvedValue(true)

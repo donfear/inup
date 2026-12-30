@@ -1,3 +1,4 @@
+import { stat } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VulnerabilityAuditController } from '../../../../src/features/audit'
 import type { PackageInfoModalController } from '../../../../src/features/interactive/controllers'
@@ -616,6 +617,49 @@ describe('runInteractiveSession edge paths', () => {
     refreshCalls[0]!()
     attached[0]()
     expect(stdout.output()).toBe('')
+  })
+})
+
+describe('a key typed before the picker opened', () => {
+  it('is heard even when there is nothing to show from the start', async () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+    fake.stdin.write('\x03')
+
+    const { promise } = startSession([], {
+      loadingProgress: { phase: 'done', resolved: 0, total: 0, failed: 0, isLoading: false },
+    })
+    await promise
+
+    expect(exit).toHaveBeenCalledWith(130)
+    exit.mockRestore()
+  })
+
+  it('is heard when it arrives while the program is too busy to read it', async () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+    const { promise } = startSession([], {
+      loadingProgress: { phase: 'done', resolved: 0, total: 0, failed: 0, isLoading: false },
+    })
+    // Delivered with the next look at the inputs, which comes after the timers that are due.
+    stat(__filename, () => fake.stdin.write('\x03'))
+    const busyUntil = Date.now() + 40
+    while (Date.now() < busyUntil);
+    await promise
+
+    expect(exit).toHaveBeenCalledWith(130)
+    exit.mockRestore()
+  })
+
+  it('cannot be lost to the saving of the filters: the terminal is given back first', async () => {
+    let rawAtSave: unknown
+    vi.mocked(configManager.setFilters).mockImplementationOnce(() => {
+      rawAtSave = fake.stdin.setRawMode.mock.lastCall?.[0]
+    })
+    const { promise } = startSession([], {
+      loadingProgress: { phase: 'done', resolved: 0, total: 0, failed: 0, isLoading: false },
+    })
+    await promise
+
+    expect(rawAtSave).toBe(false)
   })
 })
 
