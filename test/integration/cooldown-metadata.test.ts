@@ -289,6 +289,8 @@ describe('a release-age cooldown that loads full documents only where they count
       // One request for a package, where the registry says when it last changed.
       const twice = asked.filter((one) => !one.startsWith('short '))
       expect(twice.filter((one) => world.packages[one.split(' ')[1]].modified !== null)).toEqual([])
+      // The third run is the first that has the recent times to read.
+      expect(await run(null, flags), `seed ${seed}, ${command}, a third time`).toEqual(expected)
 
       ranges = false
       setEtagCacheRoot(join(root, `cache-${seed}-no-ranges`))
