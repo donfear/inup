@@ -9,7 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- The picker no longer goes on scrolling after you let go of an arrow key over SSH. Keys that arrive together, from a held key or a turned mouse wheel, were drawn one by one: in a window of 120 × 40, 60 arrow keys sent 680 kB to the terminal. They are now drawn once, in 23 kB. A single key is drawn as fast as before.
+- Arrow keys that arrive together, as after a connection stuttered or while the terminal was still busy with the last screen, are now drawn once instead of one screen for each. In a window of 120 × 40, 60 of them sent 680 kB to the terminal and now send 23 kB, so the list stops sooner after you let go of the key. A single key is drawn as fast as before.
 - A project that you check often no longer has a slow run every two weeks. inup threw out a cached package 14 days after downloading it, even when the registry had just confirmed it, so many were downloaded again at once. Now a package stays cached as long as you check it at least once a week. What no run has used for 14 days still goes.
 
 inup no longer says that everything is up to date about something it did not check.
