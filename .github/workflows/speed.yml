@@ -59,7 +59,7 @@ jobs:
   speed:
     name: Speed
     runs-on: ubuntu-latest
-    # About five minutes as a rule. Longer only when a changed native core is built for the first time.
+    # About three minutes as a rule. Longer only when a changed native core is built for the first time.
     timeout-minutes: 20
     env:
       RELEASE: ${{ inputs.release }}

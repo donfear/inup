@@ -21,12 +21,14 @@ on:
 
 jobs:
   # This commit next to the last release on npm, so that no release is slower without somebody
-  # having seen it. A job of its own: it runs code from npm, so it has no secret and cannot write.
+  # having seen it. A job of its own: it runs code from npm, so it has no secret, a token that cannot
+  # write to the repository, and no way to save to the Actions cache that the release job restores.
   speed:
     name: Speed
     uses: ./.github/workflows/speed.yml
     permissions:
       contents: read
+    cache-mode: read
     with:
       for_release: true
 

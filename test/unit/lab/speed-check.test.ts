@@ -312,6 +312,25 @@ describe('a build that is a little slower than the release', () => {
     expect(warning).toContain('huge first +50%25')
   })
 
+  // 8% above the release, inside its limit, and 14% above the commit before.
+  it('does not say of a row that fails against the commit before that it fails nothing', async () => {
+    const took = madeUp({ times: [{ release: 100, base: 95, head: 108 }] })
+    const { failed, warning, summary } = await judge(took)
+    expect([failed, warning]).toEqual([true, undefined])
+    expect(summary).not.toContain('which fails nothing')
+  })
+
+  it('warns about the run that passes beside one that fails', async () => {
+    const took = madeUp({ times: [{ base: [95, 100], head: [108, 107] }] })
+    const { failed, warning } = await judge(took)
+    expect(failed).toBe(true)
+    expect(warning).toBe('::warning title=Slower than 1.9.3::huge repeated +7%25, again +7%25')
+  })
+
+  it('warns from just above 5%', async () => {
+    expect((await judge(times(105.5))).warning).toContain('huge first')
+  })
+
   it('warns about nothing that is slower than the commit before only', async () => {
     const took = madeUp({ times: [{ release: 100, base: 93, head: 100 }] })
     expect((await judge(took)).warning).toBeUndefined()

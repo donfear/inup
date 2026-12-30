@@ -284,9 +284,6 @@ interface Result extends Row {
 const isOver = (comparison: Comparison) => comparison.percent > comparison.limit
 const isSlower = (comparison: Comparison) =>
   isOver(comparison) && (comparison.second ?? Number.POSITIVE_INFINITY) > comparison.limit
-/** Above WARN both times, and not failing. */
-const isWarned = ({ release }: Result) =>
-  release.percent > WARN && (release.second as number) > WARN && !isSlower(release)
 
 interface Judged {
   results: Result[]
@@ -506,6 +503,12 @@ function verdict(result: Result, version: string): string {
   )
   return accepted ? `accepted: ${accepted.reason}` : 'ok'
 }
+
+/** Above WARN both times, and not failing against either. */
+const isWarned = (result: Result) =>
+  result.release.percent > WARN &&
+  (result.release.second as number) > WARN &&
+  !fails(timeOver(result))
 
 /** The three rows to warn about that are highest both times, in one line. Empty without any. */
 function worstOf(results: Result[]): string {

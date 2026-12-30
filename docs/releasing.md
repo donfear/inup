@@ -152,7 +152,7 @@ them immediately. The symptom is the useful half.
 
 ## The speed check before a release
 
-Before anything is bumped, committed, tagged or published, the **Speed** job of the Release run compares the commit with the last release on npm. It is the check of pull requests ([test/lab/README.md](../test/lab/README.md#the-check-on-pull-requests)), against the release alone. It takes about five minutes, and its table is in the summary of the run, for a good release too.
+Before anything is bumped, committed, tagged or published, the **Speed** job of the Release run compares the commit with the last release on npm. It is the check of pull requests ([test/lab/README.md](../test/lab/README.md#the-check-on-pull-requests)), against the release alone. It takes about three minutes, and its table is in the summary of the run, for a good release too.
 
 Nothing is released unless that job succeeds:
 
@@ -161,7 +161,7 @@ Nothing is released unless that job succeeds:
 
 A release that is 5 to 10% slower goes out, with a warning on the run that names the worst rows.
 
-To release all the same, tick **ignore_speed_check** when you start it, or run `gh workflow run release.yml -f version_type=patch -f ignore_speed_check=true`. The speed is still measured and shown, but it stops nothing, and the run gets a warning. It is for what cannot wait, such as a security fix.
+To release all the same, tick **ignore_speed_check** when you start it, or run `gh workflow run release.yml -f version_type=patch -f ignore_speed_check=true`. The speed is still measured and shown, but it stops nothing, and the run gets a warning. It is for what cannot wait, such as a security fix. When the check failed, GitHub still shows such a run as failed, in red, although the release was made.
 
 The release is made from the commit that was measured. If `main` moves while the run waits, the release stops before it changes anything: start it again.
 

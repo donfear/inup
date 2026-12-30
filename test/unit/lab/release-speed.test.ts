@@ -66,6 +66,14 @@ describe('a release', () => {
     expect(file('speed.yml')).not.toMatch(/\bsecrets\s*[.:[]/)
   })
 
+  // The release job restores caches, and it has a token that can write.
+  it('is measured by a job that can only read the Actions cache', () => {
+    expect(release.jobs.speed['cache-mode']).toBe('read')
+    // A run on main still saves the native cores for the pull requests.
+    expect(speed).not.toHaveProperty('cache-mode')
+    expect(speed.jobs.speed).not.toHaveProperty('cache-mode')
+  })
+
   it('goes without the check only when somebody ticks it', () => {
     const input = release.on.workflow_dispatch.inputs.ignore_speed_check
     expect(input).toMatchObject({ type: 'boolean', default: false })
@@ -189,15 +197,20 @@ describe('the steps of a release', shell, () => {
     expect(moved.stdout).toContain('main moved')
     // Run again after the release was pushed, it must not send somebody to release once more.
     expect(moved.stdout).toContain('by hand')
+
+    // The branch is where it was, but what is checked out is something else.
+    git(join(home, 'work'), 'push', '--quiet', '--force', 'origin', 'main')
+    commit({ 'a.txt': 'not what was measured' })
+    expect(run(check.run, env).status).toBe(1)
   })
 
-  it('tags nothing on GitHub when the branch cannot be pushed', () => {
+  it('pushes no tag when the branch cannot be pushed', () => {
     mkdirSync(join(home, 'work'))
-    standIn('git', 'if [ "$1" = push ]; then exit 1; fi')
+    // The branch alone is refused: a push of tags would go through.
+    standIn('git', 'if [ "$*" = push ]; then exit 1; fi')
     const pushed = run(step(releaseSteps, 'git push').run, { NEW_VERSION: 'v1.0.1', MAJOR: 'v1' })
     expect(pushed.status).not.toBe(0)
-    expect(read('calls').trim().split('\n').at(-1)).toMatch(/^push/)
-    expect(read('calls').match(/^push/gm)).toHaveLength(1)
+    expect(read('calls').match(/^push.*/gm)).toEqual(['push'])
   })
 
   it.each([
