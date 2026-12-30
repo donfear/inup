@@ -41,6 +41,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # Nothing from the Actions cache into a job that can push: it is neither signed nor checked.
+    cache-mode: none
 
     steps:
       - name: Checkout repository
@@ -71,9 +73,6 @@ jobs:
       - name: Enable Corepack
         run: corepack enable
 
-      # No `cache:` here: this job holds a token that can push, and what
-      # comes out of the Actions cache is neither signed nor checked. See
-      # test/unit/lab/release-cache.test.ts.
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:

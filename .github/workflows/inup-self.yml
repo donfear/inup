@@ -15,6 +15,8 @@ permissions:
 jobs:
   upgrade:
     runs-on: ubuntu-latest
+    # Nothing from the Actions cache into a job that can write: it is neither signed nor checked.
+    cache-mode: none
     steps:
       - uses: actions/checkout@v6
 
@@ -22,9 +24,6 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@v4
 
-      # No `cache:` here: this job holds a token that can push, and what
-      # comes out of the Actions cache is neither signed nor checked. See
-      # test/unit/lab/release-cache.test.ts.
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:

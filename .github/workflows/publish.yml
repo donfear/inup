@@ -15,9 +15,10 @@ jobs:
     uses: ./.github/workflows/native-build.yml
     permissions:
       contents: read
-    # What is built here gets published, so nothing comes from the Actions cache.
-    with:
-      cache: false
+    # What is built here gets published, so nothing comes from the Actions cache, also not what an
+    # action keeps there unasked, as setup-zig does with the compiler. This caps every job of the
+    # called workflow.
+    cache-mode: none
 
   publish:
     name: Publish to npm
@@ -26,6 +27,8 @@ jobs:
     permissions:
       contents: read      # checkout
       id-token: write     # npm trusted publishing + provenance (OIDC)
+    # Nothing from the Actions cache into a job that publishes: it is neither signed nor checked.
+    cache-mode: none
     outputs:
       version: ${{ steps.version.outputs.version }}
 
@@ -36,9 +39,6 @@ jobs:
       - name: Enable Corepack
         run: corepack enable
 
-      # No `cache:` here: this job can publish to npm, and what
-      # comes out of the Actions cache is neither signed nor checked. See
-      # test/unit/lab/release-cache.test.ts.
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:

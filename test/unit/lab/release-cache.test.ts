@@ -5,83 +5,67 @@ import { parse } from 'yaml'
 
 /**
  * Any job that runs on main can save to the Actions cache, and what comes out of it is neither
- * signed nor checked. So a job that has a secret, can write, or builds what gets published restores
- * nothing from it.
+ * signed nor checked. So a job that has a secret, can write, or builds what gets published gets no
+ * access to it. `cache-mode: none` is enforced by GitHub, also for actions that cache unasked.
  */
-type Values = Record<string, unknown>
-interface Step {
-  uses?: string
-  if?: string
-  with?: Values
-}
 interface Job {
   uses?: string
-  with?: Values
   permissions?: unknown
-  steps?: Step[]
+  'cache-mode'?: string
 }
 interface Workflow {
   permissions?: unknown
-  on?: { workflow_call?: { inputs?: Record<string, { default?: unknown }> } }
+  'cache-mode'?: string
   jobs: Record<string, Job>
 }
 
-const root = join(__dirname, '../../..')
-const yaml = (path: string) => parse(readFileSync(join(root, path), 'utf8'))
+const directory = join(__dirname, '../../../.github/workflows')
 const workflows: Record<string, Workflow> = Object.fromEntries(
-  readdirSync(join(root, '.github/workflows')).map((name) => [
-    name,
-    yaml(`.github/workflows/${name}`),
-  ])
+  readdirSync(directory).map((name) => [name, parse(readFileSync(join(directory, name), 'utf8'))])
 )
 
-/** A value of a step, which may be a `${{ }}` of the inputs of the workflow. */
-function value(given: unknown, inputs: Values): unknown {
-  const expression = /^\$\{\{(.*)\}\}$/.exec(String(given))?.[1]
-  return expression ? new Function('inputs', `return ${expression}`)(inputs) : given
+/** Whether a job holds a secret, or a token that can write. */
+function trusted({ jobs: _, ...shared }: Workflow, job: Job): boolean {
+  const allowed = job.permissions ?? shared.permissions
+  return (
+    // Without `permissions` the token is what the repository's settings say.
+    allowed === undefined ||
+    /write/.test(JSON.stringify(allowed)) ||
+    // Every way to reach a secret has the word in it, and so has passing them on.
+    /\bsecrets\b/.test(JSON.stringify([shared, job]))
+  )
 }
 
-/** Actions that don't touch the Actions cache, and how the others are told not to. */
-const RESTORES: Record<string, (given: (name: string) => unknown) => boolean> = {
-  'actions/checkout': () => false,
-  'actions/download-artifact': () => false,
-  'actions/upload-artifact': () => false,
-  'dtolnay/rust-toolchain': () => false,
-  'peter-evans/create-pull-request': () => false,
-  // Caches on its own for npm only, see the test of `packageManager` below.
-  'actions/setup-node': (given) => Boolean(given('cache')),
-  'pnpm/action-setup': (given) => Boolean(given('cache')),
-  // These two cache unless told not to.
-  'mlugg/setup-zig': (given) => given('use-cache') !== false,
-  'Swatinem/rust-cache': () => true,
-}
-
-/** The actions of these steps that could bring something from the cache. */
-function restoring(steps: Step[], inputs: Values): string[] {
-  return steps.flatMap((step) => {
-    if (!step.uses || (step.if === 'inputs.cache' && !inputs.cache)) return []
-    if (step.uses === './') return restoring(yaml('action.yml').runs.steps, {})
-    const action = step.uses.split('@')[0]
-    const given = (name: string) => value(step.with?.[name], inputs)
-    // An action that is not listed has to be looked at first.
-    return (RESTORES[action]?.(given) ?? true) ? [step.uses] : []
-  })
-}
-
-const trusted = Object.entries(workflows).flatMap(([file, workflow]) =>
+const jobs = Object.entries(workflows).flatMap(([file, workflow]) =>
   Object.entries(workflow.jobs)
-    .filter(([, job]) => {
-      const allowed = job.permissions ?? workflow.permissions ?? {}
-      return (
-        /write/.test(JSON.stringify(allowed)) || /\bsecrets\.|"inherit"/.test(JSON.stringify(job))
-      )
-    })
+    .filter(([, job]) => trusted(workflow, job))
     .map(([name, job]) => ({ file, name, job }))
 )
 
 describe('a job with a secret or a token that can write', () => {
+  const read = { contents: 'read' }
+  const run = (text: string) => ({ permissions: read, steps: [{ run: text }] })
+
+  it.each<[string, Partial<Workflow>, Record<string, unknown>]>([
+    ['a secret by its name', {}, run('secrets.TOKEN')],
+    ['a secret by an index', {}, run("secrets['TOKEN']")],
+    ['all secrets at once', {}, run('toJSON(secrets)')],
+    ['a secret in the env of the workflow', { env: { T: 'secrets.T' } } as object, run('x')],
+    ['secrets passed on', {}, { uses: './a.yml', permissions: read, secrets: 'inherit' }],
+    ['some secrets passed on', {}, { uses: './a.yml', permissions: read, secrets: { a: 'b' } }],
+    ['a token that can write', {}, { permissions: { 'id-token': 'write' } }],
+    ['every permission', { permissions: 'write-all' }, {}],
+    ['no word on permissions', {}, {}],
+  ])('is found by %s', (_, workflow, job) => {
+    expect(trusted({ jobs: {}, ...workflow }, job)).toBe(true)
+  })
+
+  it('is not one that only reads', () => {
+    expect(trusted({ jobs: {}, permissions: read }, { uses: './a.yml' })).toBe(false)
+  })
+
   it('is one of these', () => {
-    expect(trusted.map((one) => `${one.file} ${one.name}`).sort()).toEqual([
+    expect(jobs.map((one) => `${one.file} ${one.name}`).sort()).toEqual([
       'benchmark.yml report',
       'corepack-pnpm-update.yml update',
       'demo.yml record-demo',
@@ -92,38 +76,29 @@ describe('a job with a secret or a token that can write', () => {
     ])
   })
 
-  it.each(trusted)('restores nothing from the Actions cache: $file $name', ({ job }) => {
-    expect(restoring(job.steps ?? [], {})).toEqual([])
-  })
-
-  it('gets no cache by itself from setup-node, which does that for npm', () => {
-    const manifest = yaml('package.json')
-    expect(manifest.packageManager).toMatch(/^pnpm@/)
-    expect(manifest).not.toHaveProperty('devEngines')
+  it.each(jobs)('has no access to the Actions cache: $file $name', ({ job }) => {
+    expect(job['cache-mode']).toBe('none')
   })
 })
 
 describe('the native cores that get published', () => {
   const native = workflows['publish.yml'].jobs.native
   const called = workflows['native-build.yml']
-  const defaults = Object.fromEntries(
-    Object.entries(called.on?.workflow_call?.inputs ?? {}).map(([key, one]) => [key, one.default])
-  )
 
   it('are built without the Actions cache', () => {
     expect(native.uses).toBe('./.github/workflows/native-build.yml')
-    for (const job of Object.values(called.jobs)) {
-      expect(restoring(job.steps ?? [], { ...defaults, ...native.with })).toEqual([])
-    }
+    expect(native['cache-mode']).toBe('none')
+  })
+
+  // A called workflow that asks for more than its caller allows stops the run before it starts.
+  it('are built by a workflow that asks for no access of its own', () => {
+    expect(called).not.toHaveProperty('cache-mode')
+    for (const job of Object.values(called.jobs)) expect(job).not.toHaveProperty('cache-mode')
   })
 
   // Pull requests and main publish nothing, and would build Rust from nothing every time.
-  it('are still built with it everywhere else', () => {
-    expect(workflows['native.yml'].jobs.native.with).toBeUndefined()
-    const steps = Object.values(called.jobs).flatMap((job) => job.steps ?? [])
-    const all = restoring(steps, defaults)
-    for (const action of ['actions/setup-node', 'Swatinem/rust-cache', 'mlugg/setup-zig']) {
-      expect(all.some((used) => used.startsWith(`${action}@`))).toBe(true)
-    }
+  it('are still built with the cache everywhere else', () => {
+    expect(workflows['native.yml']).not.toHaveProperty('cache-mode')
+    expect(workflows['native.yml'].jobs.native).not.toHaveProperty('cache-mode')
   })
 })

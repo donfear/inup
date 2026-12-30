@@ -26,6 +26,8 @@ jobs:
     if: github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 355
+    # Nothing from the Actions cache into a job that can write: it is neither signed nor checked.
+    cache-mode: none
     steps:
       # The default branch, never the code of the run: this job may write.
       - uses: actions/checkout@v6
