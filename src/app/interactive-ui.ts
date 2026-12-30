@@ -173,6 +173,10 @@ export class InteractiveUI {
    * row resolves. Rows inserted later take their advisories from it as they arrive. Called
    * before the picker opens (while the dirty-tree prompt waits), it is held until it does.
    */
+  public stopSecurityAudit(): void {
+    this.vulnerabilityAuditController.stop()
+  }
+
   public prefetchSecurityAudit(packages: AuditPackageInput[]): void {
     if (!this.pickerOpened) {
       this.pendingAuditPrefetch = packages

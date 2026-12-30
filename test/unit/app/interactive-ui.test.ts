@@ -516,6 +516,17 @@ describe('InteractiveUI refresh plumbing', () => {
       expect(audit.prefetch).toHaveBeenCalledExactlyOnceWith(declared)
     })
 
+    it('tells the audit controller when the run is done with it', () => {
+      const ui = new InteractiveUI(npmInfo)
+      const controller = (ui as unknown as { vulnerabilityAuditController: { stop: () => void } })
+        .vulnerabilityAuditController
+      const stop = vi.spyOn(controller, 'stop')
+
+      ui.stopSecurityAudit()
+
+      expect(stop).toHaveBeenCalledOnce()
+    })
+
     it('passes on what the audit found about them', async () => {
       const ui = new InteractiveUI(npmInfo, { audit: false })
       ui.prefetchSecurityAudit(declared)
