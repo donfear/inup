@@ -16,6 +16,7 @@ import { buildPreset, type Project } from './presets.mts'
 import { type LabRegistry, type Network, startRegistry } from './registry.mts'
 import { type ExitReport, LabTerminal } from './terminal.mts'
 import { mirror } from './watch.mts'
+import { counting, readInstructions } from './work.mts'
 
 const REPOSITORY = fileURLToPath(new URL('../..', import.meta.url))
 const PROBE = fileURLToPath(new URL('./probe.cjs', import.meta.url))
@@ -51,6 +52,10 @@ export interface HeadlessResult {
   stdout: string
   stderr: string
   ms: number
+  cpuMs: number | null
+  memoryMb: number | null
+  /** Only asked for with `count`, and null where nothing can count them. */
+  instructions: number | null
 }
 
 /** Main-thread stretches during which nothing could be drawn and no key was handled. */
@@ -79,7 +84,7 @@ export class LabApp {
   readonly project: Project
   readonly directory: string
   readonly registry: LabRegistry
-  readonly options: LaunchOptions
+  options: LaunchOptions
   private terminalInUse: LabTerminal | null = null
   /** Requests of earlier starts. */
   private askedBefore = 0
@@ -100,24 +105,55 @@ export class LabApp {
     const npmrc: Record<string, string> = project.publicRegistry
       ? {}
       : { '.npmrc': `registry=${registry.origin}/\n` }
-    for (const [path, text] of Object.entries({
-      ...npmrc,
-      ...project.files,
-      ...options.files,
-    })) {
-      mkdirSync(dirname(join(this.directory, path)), { recursive: true })
-      writeFileSync(join(this.directory, path), text)
-    }
+    this.write({ ...npmrc, ...project.files, ...options.files })
+    this.write(Object.fromEntries((project.output ?? []).map((path) => [path, ''])))
     for (const name of PACKAGE_MANAGERS) {
       const script = `#!/bin/sh\nprintf '%s\\t%s\\n' "${name} $*" "$PWD" >> "${join(this.root, 'installs')}"\nexit ${options.installExit ?? 0}\n`
       writeFileSync(join(this.root, 'bin', name), script)
       chmodSync(join(this.root, 'bin', name), 0o755)
     }
-    if (options.dirty) {
-      // Without the settings, templates and hooks of whoever runs the lab.
-      const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
-      execFileSync('git', ['init', '--quiet', this.directory], { env })
+    if (options.dirty || project.git) this.git('init', '--quiet')
+    if (project.git) {
+      this.git('add', '--all')
+      this.git('commit', '--quiet', '--message', 'lab')
     }
+  }
+
+  /** Without the settings, templates and hooks of whoever runs the lab. */
+  private git(...args: string[]): void {
+    const who = { NAME: 'lab', EMAIL: 'lab@example.test' }
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+      ...{ GIT_AUTHOR_NAME: who.NAME, GIT_AUTHOR_EMAIL: who.EMAIL },
+      ...{ GIT_COMMITTER_NAME: who.NAME, GIT_COMMITTER_EMAIL: who.EMAIL },
+    }
+    execFileSync('git', args, { cwd: this.directory, env })
+  }
+
+  private write(files: Record<string, string>): void {
+    const made = new Set<string>()
+    for (const [path, text] of Object.entries(files)) {
+      const folder = dirname(join(this.directory, path))
+      if (!made.has(folder)) mkdirSync(folder, { recursive: true })
+      made.add(folder)
+      writeFileSync(join(this.directory, path), text)
+    }
+  }
+
+  /**
+   * As before the first run, for this build or another one: an empty home and temporary folder, so
+   * nothing is cached, and the project as it was written.
+   */
+  fresh(cli = this.options.cli): void {
+    this.options = { ...this.options, cli }
+    for (const name of ['home', 'tmp']) {
+      rmSync(join(this.root, name), { recursive: true, force: true })
+      mkdirSync(join(this.root, name))
+    }
+    const written = { ...this.project.files, ...this.options.files }
+    this.write(Object.fromEntries(this.changedFiles().map((path) => [path, written[path]])))
   }
 
   /** Sets the project up without starting the picker. */
@@ -227,10 +263,15 @@ export class LabApp {
     } while (!complete())
   }
 
-  /** Runs inup without a terminal, as a script does. */
-  headless(args: string[]): Promise<HeadlessResult> {
+  /** Runs inup without a terminal, as a script does. `count` asks for its instructions. */
+  headless(args: string[], { count = false } = {}): Promise<HeadlessResult> {
+    const report = join(this.root, 'instructions')
+    const probe = join(this.root, 'probe.json')
+    for (const file of [report, probe]) rmSync(file, { force: true })
+    const inup = [process.execPath, this.cli, ...args]
+    const [command, ...rest] = count ? counting(report, inup) : inup
     const started = performance.now()
-    const child = spawn(process.execPath, [this.cli, ...args], {
+    const child = spawn(command, rest, {
       cwd: join(this.directory, this.options.from ?? ''),
       env: this.environment(),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -246,9 +287,14 @@ export class LabApp {
     })
     return new Promise((resolve, reject) => {
       child.on('error', reject)
-      child.on('close', (exitCode) =>
-        resolve({ exitCode, ...output, ms: performance.now() - started })
-      )
+      child.on('close', (exitCode) => {
+        const ms = performance.now() - started
+        const { cpuMs = null, memoryMb = null } = this.probed()
+        resolve({
+          ...{ exitCode, ...output, ms, cpuMs, memoryMb },
+          instructions: count ? readInstructions(report) : null,
+        })
+      })
     })
   }
 
@@ -274,10 +320,14 @@ export class LabApp {
     })
   }
 
-  /** Only known once the program has ended. */
-  blocks(): Block[] {
+  /** What probe.cjs wrote down, once the program has ended. */
+  private probed(): { blocked?: Block[]; cpuMs?: number; memoryMb?: number } {
     const file = join(this.root, 'probe.json')
-    return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')).blocked as Block[]) : []
+    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
+  }
+
+  blocks(): Block[] {
+    return this.probed().blocked ?? []
   }
 
   /** Hosts inup tried to reach past the lab. */

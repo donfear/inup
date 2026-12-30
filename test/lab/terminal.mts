@@ -18,6 +18,8 @@ export interface ExitReport {
   /** Processor time, all threads. */
   cpuMs: number
   maxRssMb: number
+  /** What the processor ran for it. Null where that can't be asked. */
+  instructions: number | null
   /** The terminal's line settings (raw mode, echo) are back to what they were. */
   terminalRestored: boolean
 }

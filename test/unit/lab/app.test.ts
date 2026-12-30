@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { countsInstructions } from '../../helpers/counters'
 import { closeAll, LabApp } from '../../lab/app.mts'
 import { checkOutside } from '../../lab/checks.mts'
 import { play } from '../../lab/scenarios.mts'
@@ -99,6 +100,55 @@ describe.skipIf(why)(`the lab${why && `, skipped: ${why}`}`, () => {
     const [pid, directory] = readFileSync(started, 'utf8').split(' ')
     expect(existsSync(directory)).toBe(false)
     expect(() => process.kill(Number(pid), 0)).toThrow('ESRCH')
+  })
+
+  it('counts the work of a run without a terminal', async () => {
+    const cli = program('for (let i = 0, sum = 0; i < 2e7; i++) sum += i')
+    const app = await LabApp.prepare({ preset: 'current', cli })
+    const run = await app.headless([], { count: true })
+    expect(run.exitCode).toBe(0)
+    expect(run.cpuMs).toBeGreaterThan(0)
+    expect(run.memoryMb).toBeGreaterThan(10)
+    if (countsInstructions) expect(run.instructions).toBeGreaterThan(2e7)
+    // A virtual Mac has no counter, and then none is reported: not 0.
+    else if (process.platform === 'darwin')
+      expect(run.instructions ?? Infinity).toBeGreaterThan(2e7)
+    await app.close()
+  })
+
+  it('starts over for another build: an empty home, and the project as it was', async () => {
+    const app = await LabApp.prepare({ preset: 'current' })
+    const cli = program(`
+      const fs = require('node:fs')
+      const cached = process.env.HOME + '/cached'
+      console.log(fs.existsSync(cached), fs.readFileSync('package.json', 'utf8').length)
+      fs.writeFileSync(cached, '')
+      fs.writeFileSync('package.json', '{}')`)
+    app.fresh(cli)
+    const first = (await app.headless([])).stdout
+    expect(first).toMatch(/^false /)
+    expect((await app.headless([])).stdout).toBe('true 2\n')
+    app.fresh(cli)
+    expect((await app.headless([])).stdout).toBe(first)
+    await app.close()
+  })
+
+  it('writes the build output of a preset, and commits the rest to git', async () => {
+    const project = {
+      files: { 'package.json': '{}\n', '.gitignore': 'target/\n' },
+      output: ['target/a/x.o', 'target/b/x.o'],
+      git: true,
+      packages: [],
+      rows: [],
+    }
+    const app = await LabApp.prepare({ preset: 'mine' }, project)
+    expect(existsSync(join(app.directory, 'target/b/x.o'))).toBe(true)
+    const git = (...args: string[]) =>
+      spawnSync('git', args, { cwd: app.directory, encoding: 'utf8' }).stdout
+    expect(git('status', '--porcelain')).toBe('')
+    expect(git('ls-files')).toContain('package.json')
+    expect(git('ls-files')).not.toContain('target')
+    await app.close()
   })
 
   it('closes everything that is open at once, and starts nothing after that', async () => {

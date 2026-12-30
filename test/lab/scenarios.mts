@@ -203,24 +203,37 @@ function checkBudget(metrics: Metrics, budget: Partial<Metrics>): Finding[] {
   })
 }
 
-export const SPEED_RUNS: Record<string, LaunchOptions> = {
-  single: { preset: 'single', network: 'home' },
-  monorepo: { preset: 'monorepo', network: 'home' },
-  huge: { preset: 'huge', network: 'home' },
+const timed = (preset: string): LaunchOptions => ({ preset, network: 'home' })
+
+/** What `pnpm lab speed` times. */
+export const SPEED_RUNS = {
+  single: timed('single'),
+  monorepo: timed('monorepo'),
+  huge: timed('huge'),
+  history: timed('history'),
+  pnpm11: timed('pnpm11'),
+  'release-age': timed('release-age'),
+  folders: timed('folders'),
+  star: timed('star'),
+  patch: timed('patch'),
 }
 
-/** Loads a preset, moves around in the list and searches, as fast as someone types. */
+/** Waits for the list, moves around in it and searches, as fast as someone types, and quits. */
+export async function browse(app: LabApp, watch = new Watch(app)): Promise<Metrics> {
+  await app.loaded()
+  const keys = 'j j j j j j j j j j pagedown pagedown end home m u / c o r e esc'
+  for (const key of keys.split(' ')) {
+    const reaction = await app.terminal.press(key)
+    if (reaction !== null) watch.keys.push(reaction)
+  }
+  return watch.quit()
+}
+
 export const speedRun =
   (options: LaunchOptions, budget: Partial<Metrics> = {}) =>
   (cli?: string) =>
     play({ ...options, cli }, async (app, watch) => {
-      await app.loaded()
-      const keys = 'j j j j j j j j j j pagedown pagedown end home m u / c o r e esc'
-      for (const key of keys.split(' ')) {
-        const reaction = await app.terminal.press(key)
-        if (reaction !== null) watch.keys.push(reaction)
-      }
-      const metrics = await watch.quit()
+      const metrics = await browse(app, watch)
       watch.add(checkBudget(metrics, budget))
       return metrics
     })

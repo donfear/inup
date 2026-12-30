@@ -20,7 +20,7 @@ pnpm lab keys boxes       # some of them
 pnpm lab list             # scenarios, presets and networks
 pnpm lab fuzz             # random projects, windows and keys, checked after every key
 pnpm lab upgrades         # random repositories, upgraded and compared, a few minutes
-pnpm lab speed --against ../other/dist/cli.js
+pnpm lab speed --against ../other/dist/cli.js   # see "Speed"
 pnpm lab hunt             # all but speed, with new seeds, and an issue for every new bug
 pnpm lab --help
 ```
@@ -81,6 +81,36 @@ bug is told to delete its entry.
 
 `examples.mts` lists repositories that seeds rarely make and that inup gets right, such as a catalog
 for each major of react or a `latest` tag on a placeholder. Every run upgrades them as well.
+
+## Speed
+
+```bash
+pnpm lab speed --against ../other/dist/cli.js                    # everything, half an hour
+pnpm lab speed history folders --runs 3 --against ../other/dist/cli.js
+```
+
+It runs the picker, `--json`, `--check` and `--agent`, each with nothing cached and then `again`, and
+shows the medians of this build, those of the other one and the difference. Keep the build from
+before with `cp -R dist ../before` next to a link to `node_modules`.
+
+Read `work` first: the instructions the processor ran, in millions. Times and processor time say as
+much about the computer as about inup, `work` stays within a few percent on a busy one. It needs
+macOS (`/usr/bin/time -l`) or Linux with `perf`, where the picker has none. Without them, and on a
+virtual Mac, which has no counter, there is `cpu`, the processor time.
+
+Besides `single`, `monorepo` and `huge`, each preset has something that made a real project slow:
+
+| Preset        | What it has                                                     |
+| ------------- | --------------------------------------------------------------- |
+| `history`     | Packages with up to 1,500 versions, as widely used ones have    |
+| `pnpm11`      | pnpm 11 with its cooldown by default, and young versions        |
+| `release-age` | The same with the cooldown written down, so publish times count |
+| `folders`     | 40,000 folders of build output that git ignores                 |
+| `star`        | The same, in a workspace that lists `**`                        |
+| `patch`       | The same, with a pinned patch                                   |
+
+`history`, `pnpm11` and `release-age` name no registry, so inup asks `registry.npmjs.org`, which
+the lab stands in for. The ones with 40,000 folders take a minute to set up and remove.
 
 ## Using it yourself
 
@@ -148,7 +178,8 @@ For upgrades:
 
 ## What it does not notice
 
-- That every update got a little slower: `pnpm lab speed --against` a build from before shows it.
+- That every update got a little slower, or that a run is more work than it was: `pnpm lab speed
+  --against` a build from before shows it. No scenario compares two builds.
 - What the boxes say. They have to be drawn right, scroll and close; nobody compares their text.
 - A color that is wrong but readable.
 - What a real package manager makes of the result, and anything on Windows. The package managers are
