@@ -15,6 +15,10 @@ jobs:
     uses: ./.github/workflows/native-build.yml
     permissions:
       contents: read
+    # What is built here gets published, so nothing comes from the Actions cache, also not what an
+    # action keeps there unasked, as setup-zig does with the compiler. This caps every job of the
+    # called workflow.
+    cache-mode: none
 
   publish:
     name: Publish to npm
@@ -23,6 +27,8 @@ jobs:
     permissions:
       contents: read      # checkout
       id-token: write     # npm trusted publishing + provenance (OIDC)
+    # Nothing from the Actions cache into a job that publishes: it is neither signed nor checked.
+    cache-mode: none
     outputs:
       version: ${{ steps.version.outputs.version }}
 
@@ -37,7 +43,6 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

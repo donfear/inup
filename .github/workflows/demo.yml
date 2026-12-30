@@ -14,6 +14,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    # Nothing from the Actions cache into a job that can push: it is neither signed nor checked.
+    cache-mode: none
 
     steps:
       - name: Checkout repository
@@ -30,7 +32,6 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: 'pnpm'
 
       - name: Install VHS dependencies
         run: |
