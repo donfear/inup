@@ -6,6 +6,9 @@ name: Speed
 # before it asks about its packages. All builds are built or installed here and take turns on this one
 # machine, against the lab's registry (test/lab/speed-check.mts). A slowdown that is meant to be there
 # goes into test/lab/accepted-slowdowns.json, with its reason.
+#
+# The Release workflow calls it too (`for_release`), before it releases anything. Then the commit is
+# compared with the release alone, and a run that could not be measured fails.
 
 on:
   pull_request:
@@ -37,9 +40,16 @@ on:
         description: Version on npm to compare with (the latest when left empty)
       head:
         description: Version on npm to measure instead of this commit
+  workflow_call:
+    inputs:
+      for_release:
+        description: Compare with the release alone, and fail when this cannot be measured
+        type: boolean
+        required: true
 
 concurrency:
-  group: speed-${{ github.ref }}
+  # A release measures by itself: a run on main neither stops it nor is stopped by it.
+  group: speed-${{ inputs.for_release && github.run_id || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -49,11 +59,12 @@ jobs:
   speed:
     name: Speed
     runs-on: ubuntu-latest
-    # About five minutes as a rule. Longer only when a changed native core is built for the first time.
+    # About three minutes as a rule. Longer only when a changed native core is built for the first time.
     timeout-minutes: 20
     env:
       RELEASE: ${{ inputs.release }}
       HEAD_VERSION: ${{ inputs.head }}
+      FOR_RELEASE: ${{ inputs.for_release }}
 
     steps:
       - name: Checkout repository
@@ -79,12 +90,14 @@ jobs:
 
       # As somebody who installs it gets it, with the native core that the first run downloads. When
       # npm can't be reached, the job ends here without failing, and says that nothing was checked.
+      # For a release it fails instead: a release can wait.
       - name: Get the release from npm
         run: node test/lab/speed-release.mts "$RUNNER_TEMP"
 
-      # On a pull request HEAD is it merged into main, so HEAD^1 is main without it.
+      # On a pull request HEAD is it merged into main, so HEAD^1 is main without it. A release is
+      # compared with the release alone.
       - name: Build the commit before
-        if: env.SPEED_SKIPPED != 'true' && env.HEAD_VERSION == ''
+        if: env.SPEED_SKIPPED != 'true' && env.HEAD_VERSION == '' && env.FOR_RELEASE != 'true'
         run: |
           git worktree add "$RUNNER_TEMP/base" HEAD^1
           cd "$RUNNER_TEMP/base"
@@ -97,16 +110,22 @@ jobs:
         id: core
         if: env.SPEED_SKIPPED != 'true' && env.HEAD_VERSION == ''
         run: |
-          if git diff --quiet "v$RELEASE" HEAD^1 -- native &&
+          before=HEAD^1
+          trees=(. "$RUNNER_TEMP/base")
+          if [ "$FOR_RELEASE" = true ]; then
+            before=HEAD
+            trees=(.)
+          fi
+          if git diff --quiet "v$RELEASE" "$before" -- native &&
              git diff --quiet "v$RELEASE" HEAD -- native; then
-            for tree in . "$RUNNER_TEMP/base"; do
+            for tree in "${trees[@]}"; do
               mkdir -p "$tree/native/out"
               cp "$RUNNER_TEMP/release/node_modules/inup/native/out/"*.node "$tree/native/out/"
             done
           else
             {
               echo "build=true"
-              echo "base=$(git rev-parse HEAD^1:native)"
+              echo "base=$(git rev-parse "$before:native")"
               echo "head=$(git rev-parse HEAD:native)"
             } >> "$GITHUB_OUTPUT"
           fi
@@ -141,15 +160,28 @@ jobs:
       # Builds what the cache didn't bring, each tree in a target folder of its own.
       - name: Build the native cores
         if: env.SPEED_SKIPPED != 'true' && steps.core.outputs.build == 'true'
-        run: node test/lab/speed-cores.mts "$RUNNER_TEMP/cores" "$RUNNER_TEMP/base" .
+        run: |
+          # A release has no commit before: this tree twice, which builds it once.
+          before="$RUNNER_TEMP/base"
+          if [ "$FOR_RELEASE" = true ]; then before=.; fi
+          node test/lab/speed-cores.mts "$RUNNER_TEMP/cores" "$before" .
 
       - name: Measure
         if: env.SPEED_SKIPPED != 'true'
         run: |
           if [ -n "$HEAD_VERSION" ]; then
             builds=(--head "$RUNNER_TEMP/head/node_modules/inup/dist/cli.js")
+          elif [ "$FOR_RELEASE" = true ]; then
+            builds=(--head dist/cli.js)
           else
             builds=(--head dist/cli.js --base "$RUNNER_TEMP/base/dist/cli.js")
           fi
           node test/lab/speed-check.mts --native \
             --release "$RUNNER_TEMP/release/node_modules/inup/dist/cli.js" "${builds[@]}"
+
+      - name: Say what a stopped release can do
+        if: (failure() || cancelled()) && env.FOR_RELEASE == 'true'
+        run: |
+          message='This commit did not pass the speed check for a release, so it is not released unless "ignore_speed_check" was ticked. What is slower and by how much, or why it could not be measured, is in the summary and the log of this run. Make it faster, or accept it with its reason in test/lab/accepted-slowdowns.json through a pull request, then start Release again. If npm or GitHub was the trouble, just start it again. To release all the same, on purpose, start Release with "ignore_speed_check" ticked.'
+          echo "::error title=Release: the speed check did not pass::$message"
+          printf '\n## What to do\n\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"

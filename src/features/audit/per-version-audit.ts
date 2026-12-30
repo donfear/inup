@@ -33,7 +33,15 @@ export function auditKey(name: string, version: string): string {
  */
 export async function fetchVulnerabilitiesPerVersion(
   packages: AuditPackageInput[],
-  { onFailure, signal }: { onFailure?: (failure: AuditFailure) => void; signal?: AbortSignal } = {}
+  {
+    onFailure,
+    signal,
+    askAgain,
+  }: {
+    onFailure?: (failure: AuditFailure) => void
+    signal?: AbortSignal
+    askAgain?: boolean
+  } = {}
 ): Promise<Map<string, PackageVulnerabilities>> {
   const rounds: Array<Map<string, string>> = []
   for (const { name, version } of packages) {
@@ -48,6 +56,7 @@ export async function fetchVulnerabilitiesPerVersion(
     rounds.map((round, index) =>
       fetchVulnerabilities(round, {
         signal,
+        askAgain,
         onFailure: (failure) => failedInRound[index].push(failure),
       })
     )

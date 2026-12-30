@@ -320,7 +320,7 @@ async function hunt(): Promise<number> {
   console.log('Using the picker')
   const played = [...(await playSeeds(seedsFrom(first, 8))), ...(await runScenarios([]))]
   for (const { name, findings, again } of played) {
-    if (findings.length > 0) caught.addPicker(name, findings[0], again)
+    if (findings.length > 0) caught.addPicker(name, findings[0], again, cli)
   }
   const { added, known } = caught
   console.log(`\n${added.size} new, ${known.size} known ones seen again\n\n${store.list()}`)
@@ -455,7 +455,7 @@ async function main(): Promise<number> {
     case 'replay':
       return replay(rest)
     case 'speed':
-      await speed(rest, flags.against ? [cli, resolve(flags.against)] : [cli], count('runs'))
+      await speed(rest, { cli, against: flags.against, runs: count('runs') })
       return 0
     case 'watch':
       await watch(Number(flags.pace))

@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- One lost connection no longer ends a run with "vulnerabilities could not be checked". When the security check gets no answer because the connection failed, or the registry answers with a server error (500 or higher), inup now asks once more, after half a second or as long as a `503` asks with `Retry-After`. A registry that stays silent for 10 seconds, refuses the request or sends an unreadable answer is not asked again, and the security check still gives up after 10 seconds without an answer.
+- A registry that refused the security check with a compressed answer was reported as `terminated`. It is now reported with its HTTP status.
 - Arrow keys that arrive together, as after a connection stuttered or while the terminal was still busy with the last screen, are now drawn once instead of one screen for each. In a window of 120 × 40, 60 of them sent 680 kB to the terminal and now send 23 kB, so the list stops sooner after you let go of the key. A single key is drawn as fast as before.
 - A project that you check often no longer has a slow run every two weeks. inup threw out a cached package 14 days after downloading it, even when the registry had just confirmed it, so many were downloaded again at once. Now a package stays cached as long as you check it at least once a week. What no run has used for 14 days still goes.
 
