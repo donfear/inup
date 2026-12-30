@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { hash } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -7,6 +7,7 @@ import {
   rmSync,
   statSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
@@ -22,6 +23,9 @@ import type { PackageVersionData } from '../registry/npm-registry'
  * `If-None-Match` on the next run. When the packument is unchanged the registry
  * replies `304 Not Modified` with no body (~37ms vs downloading multiple MB), and
  * we reuse the stored data.
+ *
+ * AGE: a file's mtime says when the entry was written, or used a week or more after that
+ * (renewEtag).
  *
  * FRESHNESS: this never serves stale data. Every run still issues a request; a
  * 304 is the registry *validating* that nothing changed. We skip the re-download,
@@ -40,13 +44,26 @@ interface EtagEntry {
 /** Bump when the on-disk entry shape changes; old generations are ignored. */
 const SCHEMA = 'v3' // v3: PackageVersionData gained latestTag, and notes on every version
 
-/** Entries untouched for longer than this are swept on first access. */
-const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000 // 14 days
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Entries whose file is older than this are swept on first access. */
+const MAX_AGE_MS = 14 * DAY_MS
+
+/**
+ * An entry that is used gets a new time once its own is older than this, so that one used at least
+ * once a week is never swept. Not on every use: that would be a write per package and run.
+ */
+const RENEW_AFTER_MS = 7 * DAY_MS
 
 let enabled = true
 let sweptThisProcess = false
 let cacheRootOverride: string | null = null
 let resolvedSchemaDir: string | null = null
+/**
+ * Names of the entries that are older than RENEW_AFTER_MS. The sweep looks at every entry anyway,
+ * so knowing which to renew costs a run nothing more.
+ */
+const dueForRenewal = new Set<string>()
 
 /** Allow tests/callers to toggle the store without touching call sites. */
 export function setEtagCacheEnabled(value: boolean): void {
@@ -62,6 +79,7 @@ export function setEtagCacheRoot(root: string | null): void {
   cacheRootOverride = root
   resolvedSchemaDir = null
   sweptThisProcess = false
+  dueForRenewal.clear()
 }
 
 /** The root holding one subdirectory per schema generation. */
@@ -93,14 +111,16 @@ function cacheDir(): string {
   return dir
 }
 
-/** Delete entries not modified within MAX_AGE_MS. Best-effort, runs once. */
+/** Delete entries older than MAX_AGE_MS and note which to renew. Best-effort, runs once. */
 function sweepStale(dir: string): void {
   try {
-    const cutoff = Date.now() - MAX_AGE_MS
+    const now = Date.now()
     for (const name of readdirSync(dir)) {
       const file = join(dir, name)
       try {
-        if (statSync(file).mtimeMs < cutoff) unlinkSync(file)
+        const age = now - statSync(file).mtimeMs
+        if (age > MAX_AGE_MS) unlinkSync(file)
+        else if (age > RENEW_AFTER_MS) dueForRenewal.add(name)
       } catch {
         /* skip files we can't stat/remove */
       }
@@ -131,9 +151,13 @@ function sweepOldGenerations(root: string): void {
 }
 
 /** Stable, filesystem-safe filename for a cache key (the registry path). */
+function nameFor(key: string): string {
+  // One call and no Hash object: a run with 304s names every entry twice.
+  return `${hash('sha1', key)}.json`
+}
+
 function fileFor(key: string): string {
-  const hash = createHash('sha1').update(key).digest('hex')
-  return join(cacheDir(), `${hash}.json`)
+  return join(cacheDir(), nameFor(key))
 }
 
 /** Read a stored entry, or null if absent/unreadable/disabled. */
@@ -171,6 +195,23 @@ export function writeEtag(key: string, etag: string, data: object): void {
     writeFileSync(fileFor(key), JSON.stringify({ etag, data }))
   } catch {
     /* best-effort */
+  }
+}
+
+/**
+ * The entry for `key` was used and still holds: the registry answered 304, or its publish times
+ * were read. That keeps it from being swept, with at most one write a week. Best-effort.
+ */
+export function renewEtag(key: string): void {
+  if (!enabled) return
+  const name = nameFor(key)
+  // Only the sweep, which has made the folder by then, puts a name in.
+  if (!dueForRenewal.delete(name)) return
+  try {
+    const now = new Date()
+    utimesSync(join(resolvedSchemaDir as string, name), now, now)
+  } catch {
+    /* swept by another run in the meantime, or not ours to write */
   }
 }
 

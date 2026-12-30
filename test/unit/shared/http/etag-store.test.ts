@@ -1,4 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8,6 +19,7 @@ import {
   etagFileFor,
   readEtag,
   readKept,
+  renewEtag,
   setEtagCacheEnabled,
   setEtagCacheRoot,
   writeEtag,
@@ -145,6 +157,137 @@ describe('etag-store', () => {
     expect(existsSync(oldGeneration)).toBe(false)
     expect(existsSync(etagCacheDir())).toBe(true)
   })
+})
+
+const DAY = 24 * 60 * 60 * 1000
+
+/** Makes the file look as if nothing had touched it for that long. */
+const age = (file: string, ms: number) => {
+  const then = new Date(Date.now() - ms)
+  utimesSync(file, then, then)
+}
+const ageOf = (file: string) => Date.now() - statSync(file).mtimeMs
+
+/** What the next process does first: it looks something up, which tidies the cache. */
+const nextRun = (key = '/anything') => {
+  setEtagCacheRoot(testRoot)
+  readEtag(key)
+}
+
+describe('an etag-store entry that is in use', () => {
+  const stored = (key: string) => {
+    writeEtag(key, 'W/"1"', data)
+    return etagFileFor(key) as string
+  }
+
+  it('is renewed, and so outlives 14 days after it was written', () => {
+    const file = stored('/pkg')
+    age(file, 13 * DAY)
+    nextRun('/pkg')
+
+    renewEtag('/pkg')
+
+    expect(ageOf(file)).toBeLessThan(60_000)
+    // Two days later, 15 after it was written.
+    age(file, 2 * DAY)
+    nextRun()
+    expect(readEtag('/pkg')).toEqual({ etag: 'W/"1"', data })
+  })
+
+  it('is not written to again within a week', () => {
+    const file = stored('/pkg')
+    age(file, 7 * DAY - 60_000)
+    const before = statSync(file).mtimeMs
+    nextRun('/pkg')
+
+    renewEtag('/pkg')
+
+    expect(statSync(file).mtimeMs).toBe(before)
+  })
+
+  it('is written to once in a run, however often it is used', () => {
+    const file = stored('/pkg')
+    age(file, 8 * DAY)
+    nextRun('/pkg')
+    renewEtag('/pkg')
+
+    age(file, 8 * DAY)
+    renewEtag('/pkg')
+
+    expect(ageOf(file)).toBeGreaterThan(7 * DAY)
+  })
+
+  it('that nobody renews is swept 14 days after it was written', () => {
+    const file = stored('/pkg')
+    age(file, 13 * DAY)
+    nextRun('/pkg')
+    age(file, 15 * DAY)
+    nextRun()
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('that another run has swept in the meantime is not made again', () => {
+    const file = stored('/pkg')
+    age(file, 8 * DAY)
+    nextRun('/pkg')
+    rmSync(file)
+
+    expect(() => renewEtag('/pkg')).not.toThrow()
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('is left as it is when the cache is off', () => {
+    const file = stored('/pkg')
+    age(file, 8 * DAY)
+    nextRun('/pkg')
+    setEtagCacheEnabled(false)
+
+    renewEtag('/pkg')
+
+    expect(ageOf(file)).toBeGreaterThan(7 * DAY)
+  })
+})
+
+describe('tidying up the etag-store', () => {
+  /** A folder of somebody else's, with an old file in it. */
+  const outside = () => {
+    const folder = `${testRoot}-outside`
+    mkdirSync(folder, { recursive: true })
+    const file = join(folder, 'theirs.json')
+    writeFileSync(file, 'theirs')
+    age(file, 30 * DAY)
+    return { folder, file }
+  }
+
+  afterEach(() => rmSync(`${testRoot}-outside`, { recursive: true, force: true }))
+
+  // A junction on Windows, which needs no rights that a user may not have.
+  it('takes away a link to a folder and leaves what is in it', () => {
+    const { folder, file } = outside()
+    const generations = join(testRoot, 'etag-cache')
+    mkdirSync(generations)
+    symlinkSync(folder, join(generations, 'v2'), 'junction')
+    setEtagCacheRoot(generations)
+
+    readEtag('/anything')
+
+    expect(existsSync(join(generations, 'v2'))).toBe(false)
+    expect(readFileSync(file, 'utf8')).toBe('theirs')
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'takes away an old link to a file and leaves the file',
+    () => {
+      const { file } = outside()
+      const link = etagFileFor('/pkg') as string
+      symlinkSync(file, link)
+      nextRun()
+
+      expect(existsSync(link)).toBe(false)
+      expect(readFileSync(file, 'utf8')).toBe('theirs')
+      expect(ageOf(file)).toBeGreaterThan(29 * DAY)
+    }
+  )
 })
 
 describe('etag-store entries of an older inup', () => {

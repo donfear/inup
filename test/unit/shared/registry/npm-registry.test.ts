@@ -40,7 +40,7 @@ vi.mock('../../../../src/shared/registry/rust-core', async (importOriginal) => (
   nativeTransport: nativeTransportMock,
 }))
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
@@ -1413,6 +1413,22 @@ describe('npm-registry', () => {
         expect(request.authorization).toBe('Bearer secret')
         expect(request.cacheFile.startsWith(etagTestRoot)).toBe(true)
         expect(requestMock).not.toHaveBeenCalled()
+      })
+
+      it('renews the cache entry that the Rust core revalidated', async () => {
+        const { fetch } = useTransport(outcome({}), outcome({ revalidated: true, status: 304 }))
+        await fetchPackageVersions(['demo-pkg'])
+        const { cacheFile } = fetch.mock.calls[0][0] as { cacheFile: string }
+        // What the core does on a 200, and then nothing for eight days.
+        writeFileSync(cacheFile, JSON.stringify({ etag: 'W/"1"', data }))
+        const then = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+        utimesSync(cacheFile, then, then)
+        setEtagCacheRoot(etagTestRoot)
+        clearPackageCache()
+
+        await fetchPackageVersions(['demo-pkg'])
+
+        expect(statSync(cacheFile).mtimeMs).toBeGreaterThan(Date.now() - 60_000)
       })
 
       it('strips terminal escape sequences from text the Rust core decoded', async () => {

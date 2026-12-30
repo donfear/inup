@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A project that you check often no longer downloads everything again every two weeks. inup deleted a cache entry 14 days after it was downloaded, also when the registry had confirmed it the same day. Most entries of a project are from its first run, so they all went at once, and that run was about as slow as the first one. Now what a project uses stays in the cache as long as you check it at least once a week, and what no run has used for 14 days still goes.
+
 ## [1.9.3] - 2026-12-30
 
 1.9.2 made inup slower than 1.9.1. This release wins nearly all of that back.
