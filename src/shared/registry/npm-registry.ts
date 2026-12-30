@@ -21,7 +21,7 @@ import { stripControlCharacters } from '../terminal/text'
 import type { FetchPackageVersionsOptions, OnPackageReadyCallback } from '../types'
 import { type ParsedVersions, parseVersions } from '../versions'
 import { decodeOffThread } from './decode-pool'
-import { type RegistryTarget, registryTargetFor } from './registry-config'
+import { namesOnlyNpmRegistry, type RegistryTarget, registryTargetFor } from './registry-config'
 import {
   type NativeTransport,
   nativeTransport,
@@ -93,12 +93,6 @@ const TIME_MARK = ',"time":{'
 const MAX_TIME_MARKS = 8
 // A connection that fails this often with ranges gets no more of them.
 const MAX_RANGE_FAILURES = 3
-
-/** A lookup for a registry that is not npm's own, which may limit how often it is asked. */
-function goesElsewhere(packageName: string): boolean {
-  const target = registryTargetFor(packageName)
-  return target !== null && target.origin !== NPM_REGISTRY_URL
-}
 
 /** How often asking a registry for a range failed, in one run. */
 type RangeFailures = Map<string, number>
@@ -841,8 +835,8 @@ export type PackageVersionFetchOptions = {
    */
   releaseAge?: ReleaseAgePolicy
   /**
-   * Nothing is shown before the last answer is in. A run that only asks npm's public registry then
-   * sends many lookups at once from the start.
+   * Nothing is shown before the last answer is in. Where the npm config names no registry but npm's
+   * public one, the run then sends many lookups at once from the start.
    */
   quickStart?: boolean
 } & FetchPackageVersionsOptions
@@ -933,7 +927,8 @@ export function startPackageVersionFetch(
         ? new HillClimbController(total, {
             profile: networkProfile,
             onTick: options.onControlTick,
-            quickStart: options.quickStart === true && !backlog.some(goesElsewhere),
+            // Another registry may limit how often it is asked.
+            quickStart: options.quickStart === true && namesOnlyNpmRegistry(),
           })
         : null
     const initialLimit =

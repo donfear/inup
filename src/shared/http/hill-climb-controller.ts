@@ -179,8 +179,8 @@ export interface HillClimbOptions {
   /** Timestamp the run started; anchors the first goodput window. */
   startedAt?: number
   /**
-   * Nothing is shown before the last answer is in, and every lookup known so far goes to npm's
-   * public registry, which takes many at once.
+   * Nothing is shown before the last answer is in, and every lookup goes to npm's public registry,
+   * which takes many at once.
    */
   quickStart?: boolean
 }

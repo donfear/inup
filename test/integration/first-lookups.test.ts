@@ -177,8 +177,15 @@ describe('the lookups of a first run', () => {
     expect(new Set(asked)).toEqual(new Set([PUBLIC, PRIVATE]))
   })
 
-  it('are 8 at once when the registry of a scope has no package here', async () => {
+  it('are 4 at once when the npm config names another registry that no package here has', async () => {
+    // A package that is found later could be its first: what the config names decides.
     await run(named(40), `@acme:registry=${PRIVATE}/`)
+
+    expect(atStart).toBe(4)
+  })
+
+  it('are 8 at once when the npm config names npm’s own registry', async () => {
+    await run(named(40), `registry=${PUBLIC}/`)
 
     expect(atStart).toBe(8)
   })

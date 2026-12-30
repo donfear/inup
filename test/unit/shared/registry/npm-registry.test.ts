@@ -9,7 +9,8 @@ vi.mock('../../../../src/shared/http/retry', async (importOriginal) => ({
 
 // Pin registry resolution to the public registry so this suite never depends on
 // the machine's real npm configuration. Individual tests override per call.
-const { registryTargetMock } = vi.hoisted(() => ({
+const { registryTargetMock, npmOnlyMock } = vi.hoisted(() => ({
+  npmOnlyMock: vi.fn(() => true),
   registryTargetMock: vi.fn((): { origin: string; pathPrefix: string; authHeader?: string } => ({
     origin: 'https://registry.npmjs.org',
     pathPrefix: '',
@@ -18,6 +19,7 @@ const { registryTargetMock } = vi.hoisted(() => ({
 vi.mock('../../../../src/shared/registry/registry-config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../src/shared/registry/registry-config')>()),
   registryTargetFor: registryTargetMock,
+  namesOnlyNpmRegistry: npmOnlyMock,
 }))
 
 // Every JS-transport request goes through this mock (see requestSpy below).
@@ -805,18 +807,6 @@ describe('npm-registry', () => {
             held.push({ path, answer: () => resolve(makeOkBody({ versions: { '1.0.0': {} } })) })
           })
       )
-      registryTargetMock.mockImplementation((...args: unknown[]) => ({
-        origin: String(args[0]).startsWith('@acme/')
-          ? 'https://npm.example.test'
-          : 'https://registry.npmjs.org',
-        pathPrefix: '',
-      }))
-    })
-    afterEach(() => {
-      registryTargetMock.mockImplementation(() => ({
-        origin: 'https://registry.npmjs.org',
-        pathPrefix: '',
-      }))
     })
 
     const settled = () => new Promise((resolve) => setImmediate(resolve))
@@ -827,32 +817,17 @@ describe('npm-registry', () => {
       }
     }
 
-    it('starts at the slow start when a name of another registry is known at the start', async () => {
-      const fetch = startPackageVersionFetch({ quickStart: true })
-      // Last, so that the others have their turn before anything looks at this one.
-      fetch.add([...names(39), '@acme/one'])
+    it.each([
+      ['names only npm’s registry', true, 8],
+      ['names another registry', false, 4],
+    ])('has so many out when the npm config %s', async (_, npmOnly, out) => {
+      npmOnlyMock.mockReturnValueOnce(npmOnly)
+      const done = fetchPackageVersions(names(40), { quickStart: true })
       await settled()
 
-      expect(held).toHaveLength(4)
-      const done = fetch.finish()
+      expect(held).toHaveLength(out)
       await answerAll()
       expect((await done).size).toBe(40)
-    })
-
-    it('goes on as it was for a name of another registry found after the start', async () => {
-      const fetch = startPackageVersionFetch({ quickStart: true })
-      fetch.add(names(40))
-      await settled()
-      fetch.add(['@acme/late'])
-      const done = fetch.finish()
-
-      held.shift()?.answer()
-      await settled()
-
-      // The slot that came free is taken at once: the limit is still 8.
-      expect(held).toHaveLength(8)
-      await answerAll()
-      expect((await done).size).toBe(41)
     })
 
     it('leaves a remembered limit as it is', async () => {
