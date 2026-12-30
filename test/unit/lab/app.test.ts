@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { countsInstructions } from '../../helpers/counters'
 import { closeAll, LabApp } from '../../lab/app.mts'
 import { checkOutside } from '../../lab/checks.mts'
 import { play } from '../../lab/scenarios.mts'
@@ -108,7 +109,10 @@ describe.skipIf(why)(`the lab${why && `, skipped: ${why}`}`, () => {
     expect(run.exitCode).toBe(0)
     expect(run.cpuMs).toBeGreaterThan(0)
     expect(run.memoryMb).toBeGreaterThan(10)
-    if (process.platform === 'darwin') expect(run.instructions).toBeGreaterThan(2e7)
+    if (countsInstructions) expect(run.instructions).toBeGreaterThan(2e7)
+    // A virtual Mac has no counter, and then none is reported: not 0.
+    else if (process.platform === 'darwin')
+      expect(run.instructions ?? Infinity).toBeGreaterThan(2e7)
     await app.close()
   })
 

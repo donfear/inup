@@ -41,7 +41,9 @@ def set_size(fd, size):
 
 
 def instructions(pid):
-    """How many instructions the processor ran for `pid`, once it has ended. None but on macOS."""
+    """How many instructions the processor ran for `pid`, once it has ended. None but on macOS, and
+    on a Mac with no counter to ask, as a virtual one.
+    """
     if sys.platform != "darwin":
         return None
     libc = ctypes.CDLL(None)
@@ -51,7 +53,8 @@ def instructions(pid):
         return None
     usage = (ctypes.c_uint64 * 64)()
     # RUSAGE_INFO_V4, where ri_instructions is the 32nd number of 8 bytes.
-    return None if libc.proc_pid_rusage(pid, 4, usage) else usage[31]
+    # It answers 0 where nothing counts: no program that ran did so without an instruction.
+    return None if libc.proc_pid_rusage(pid, 4, usage) else usage[31] or None
 
 
 def shell(fd, report):
