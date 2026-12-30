@@ -89,6 +89,8 @@ export interface HillClimbTuning {
   ceil: number
   /** Slow-start seed when there is no (valid) persisted profile. */
   coldStart: number
+  /** The seed of a quick start, see `HillClimbOptions.quickStart`. */
+  quickStartLimit: number
   /** Completions per goodput window; also the control-tick cadence. */
   windowCompletions: number
   /** Window-over-window gain that justifies another doubling. */
@@ -131,6 +133,8 @@ export const HILL_CLIMB_TUNING: HillClimbTuning = {
   floor: 3,
   ceil: POOL_CONNECTIONS,
   coldStart: 4,
+  // 16 and 24 lose packages against a limit on requests, and cost 3% of a small run at 1 Mbit/s.
+  quickStartLimit: 8,
   // 12 completions average out npm CDN jitter within one window.
   windowCompletions: 12,
   strongGainFactor: 1.25,
@@ -174,6 +178,11 @@ export interface HillClimbOptions {
   onTick?: (tick: ControlTick) => void
   /** Timestamp the run started; anchors the first goodput window. */
   startedAt?: number
+  /**
+   * Nothing is shown before the last answer is in, and every lookup known so far goes to npm's
+   * public registry, which takes many at once.
+   */
+  quickStart?: boolean
 }
 
 export class HillClimbController {
@@ -183,6 +192,8 @@ export class HillClimbController {
   private limit: number
   private phase: ConcurrencyControllerState
   private frozen = false
+  /** Started at `quickStartLimit`, and no lookup has gone elsewhere since. */
+  private quickStarted = false
 
   // Latency EWMA over ALL successes: instrumentation only (perf modal / logs).
   private readonly latencyEwma: Ewma
@@ -247,7 +258,8 @@ export class HillClimbController {
       this.profileBaselineMs = profile.baselineLatencyMs
       this.validationRemaining = t.validateAfterCompletions
     } else {
-      this.limit = clamp(t.coldStart, t.floor, t.ceil)
+      this.quickStarted = options.quickStart === true
+      this.limit = clamp(this.quickStarted ? t.quickStartLimit : t.coldStart, t.floor, t.ceil)
       this.phase = 'slow-start'
       this.blindDoubleArmed = true
     }
@@ -282,6 +294,24 @@ export class HillClimbController {
    * without a decision. */
   noteStarved(): void {
     this.windowStarved = true
+  }
+
+  /**
+   * A lookup goes to another registry after all, which may limit how often it is asked: go on from
+   * the slow start. Returns the limit to apply, or null when there was no quick start.
+   */
+  leaveQuickStart(): number | null {
+    if (!this.quickStarted) return null
+    this.quickStarted = false
+    this.limit = Math.min(this.limit, this.tuning.coldStart)
+    this.phase = 'slow-start'
+    this.blindDoubleArmed = true
+    this.prevGoodput = null
+    this.prevRatio = null
+    this.prevMetric = null
+    this.fastLink = false
+    this.limitBeforeIncrease = null
+    return this.limit
   }
 
   /**

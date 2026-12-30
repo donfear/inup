@@ -188,7 +188,11 @@ export class PackageDetector {
   /** Latest control decision of the current run, for the slow-network hint. */
   private lastControlTick: ControlTick | null = null
 
-  constructor(options?: UpgradeOptions) {
+  /** `quickStart` is for a run that shows nothing before it has every answer. */
+  constructor(
+    options?: UpgradeOptions,
+    private readonly run: { quickStart?: boolean } = {}
+  ) {
     this.cwd = options?.cwd || process.cwd()
     // Registry lookups for this run (fetches, the audit, changelogs, the native core download)
     // read the npm config of the scanned project, as its package manager would when run from there.
@@ -267,6 +271,7 @@ export class PackageDetector {
             }
           : undefined,
       concurrency: this.concurrency,
+      quickStart: this.run.quickStart,
       networkProfile: this.networkProfile,
       onNetworkProfile: (profile) => configManager.setNetworkProfile(profile),
       onControlTick: (tick) => {

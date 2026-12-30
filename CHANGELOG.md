@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The first scripted run in a project (`--json`, `--agent`, `--check`, `--apply`) finishes sooner: when every package comes from npm's public registry, it starts with 8 lookups at once instead of 4. On a home connection a first `--json` run took 1.3 s instead of 1.7 s on vuejs/core, and 5.8 s instead of 6.2 s on backstage/backstage. The picker starts as before, and so does a project with a package from another registry.
+
 ### Fixed
 
 - A project that you check often no longer has a slow run every two weeks. inup threw out a cached package 14 days after downloading it, even when the registry had just confirmed it, so many were downloaded again at once. Now a package stays cached as long as you check it at least once a week. What no run has used for 14 days still goes.

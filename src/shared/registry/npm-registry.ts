@@ -94,6 +94,12 @@ const MAX_TIME_MARKS = 8
 // A connection that fails this often with ranges gets no more of them.
 const MAX_RANGE_FAILURES = 3
 
+/** A lookup for a registry that is not npm's own, which may limit how often it is asked. */
+function goesElsewhere(packageName: string): boolean {
+  const target = registryTargetFor(packageName)
+  return target !== null && `${target.origin}${target.pathPrefix}` !== NPM_REGISTRY_URL
+}
+
 /** How often asking a registry for a range failed, in one run. */
 type RangeFailures = Map<string, number>
 
@@ -834,6 +840,11 @@ export type PackageVersionFetchOptions = {
    * their publish times, which only the FULL packument has.
    */
   releaseAge?: ReleaseAgePolicy
+  /**
+   * Nothing is shown before the last answer is in. A run that only asks npm's public registry then
+   * sends many lookups at once from the start.
+   */
+  quickStart?: boolean
 } & FetchPackageVersionsOptions
 
 /** A registry fetch whose package list can still grow while it runs. */
@@ -853,7 +864,8 @@ export interface PackageVersionFetch {
  *   rather than pre-sliced into fixed batches. The queue is kept in list order
  *   (scoped first, then by name), so results arrive roughly in the order the
  *   picker shows them.
- * - A hill-climb controller moves the limit at run time: it slow-starts and
+ * - A hill-climb controller moves the limit at run time: it slow-starts — with a
+ *   higher limit for a `quickStart` that only asks npm's public registry — and
  *   climbs to the goodput knee — adapting DOWN on slow-but-healthy links — and
  *   backs off on congestion (429/503) or errors. `concurrency` pins the limit
  *   outright and disables the controller.
@@ -921,6 +933,7 @@ export function startPackageVersionFetch(
         ? new HillClimbController(total, {
             profile: networkProfile,
             onTick: options.onControlTick,
+            quickStart: options.quickStart === true && !backlog.some(goesElsewhere),
           })
         : null
     const initialLimit =
@@ -1031,6 +1044,10 @@ export function startPackageVersionFetch(
     // A worker can fail (cancellation) before finish() awaits it; it is marked
     // handled here and still fails the run there.
     const dispatch = (packageName: string) => {
+      if (controller && goesElsewhere(packageName)) {
+        const next = controller.leaveQuickStart()
+        if (next !== null) semaphore.setLimit(next)
+      }
       insertInListOrder(waiting, packageName)
       const worker = runOne()
       worker.catch(() => undefined)

@@ -792,6 +792,82 @@ describe('npm-registry', () => {
     })
   })
 
+  describe('the start of a first run', () => {
+    const names = (n: number) => Array.from({ length: n }, (_, i) => `pkg-${i + 1}`)
+    /** Requests that are out: nothing is answered before `answerAll`. */
+    let held: { path: string; answer: () => void }[]
+
+    beforeEach(() => {
+      held = []
+      requestMock.mockImplementation(
+        ({ path }) =>
+          new Promise((resolve) => {
+            held.push({ path, answer: () => resolve(makeOkBody({ versions: { '1.0.0': {} } })) })
+          })
+      )
+      registryTargetMock.mockImplementation((...args: unknown[]) => ({
+        origin: String(args[0]).startsWith('@acme/')
+          ? 'https://npm.example.test'
+          : 'https://registry.npmjs.org',
+        pathPrefix: '',
+      }))
+    })
+    afterEach(() => {
+      registryTargetMock.mockImplementation(() => ({
+        origin: 'https://registry.npmjs.org',
+        pathPrefix: '',
+      }))
+    })
+
+    const settled = () => new Promise((resolve) => setImmediate(resolve))
+    async function answerAll() {
+      for (let one = held.shift(); one; one = held.shift()) {
+        one.answer()
+        await settled()
+      }
+    }
+
+    it('goes back to the slow start for a name of another registry found after the start', async () => {
+      const fetch = startPackageVersionFetch({ quickStart: true })
+      fetch.add(names(40))
+      await settled()
+      expect(held).toHaveLength(8)
+
+      fetch.add(Array.from({ length: 10 }, (_, i) => `@acme/late-${i}`))
+      const done = fetch.finish()
+      /** How many were out when the first of the other registry was sent. */
+      let withFirst: number | undefined
+      for (let one = held.shift(); one; one = held.shift()) {
+        one.answer()
+        await settled()
+        if (held.some(({ path }) => path.includes('acme'))) withFirst ??= held.length
+      }
+
+      expect((await done).size).toBe(50)
+      // The slow start, which may have doubled once over the answers of the others.
+      expect(withFirst).toBeLessThanOrEqual(8)
+    })
+
+    it('leaves a remembered limit as it is', async () => {
+      const done = fetchPackageVersions(names(40), {
+        quickStart: true,
+        networkProfile: {
+          schemaVersion: 1,
+          learnedLimit: 9,
+          baselineLatencyMs: 100,
+          baselineGoodputRps: 10,
+          sampleCount: 40,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      await settled()
+
+      expect(held).toHaveLength(9)
+      await answerAll()
+      expect((await done).size).toBe(40)
+    })
+  })
+
   describe('hill-climb wiring', () => {
     const names = (n: number) => Array.from({ length: n }, (_, i) => `pkg-${i + 1}`)
 
