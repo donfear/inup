@@ -97,7 +97,7 @@ const MAX_RANGE_FAILURES = 3
 /** A lookup for a registry that is not npm's own, which may limit how often it is asked. */
 function goesElsewhere(packageName: string): boolean {
   const target = registryTargetFor(packageName)
-  return target !== null && `${target.origin}${target.pathPrefix}` !== NPM_REGISTRY_URL
+  return target !== null && target.origin !== NPM_REGISTRY_URL
 }
 
 /** How often asking a registry for a range failed, in one run. */

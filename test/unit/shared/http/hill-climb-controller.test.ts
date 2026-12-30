@@ -342,12 +342,77 @@ describe('HillClimbController', () => {
       expect(feed(c, T.validateAfterCompletions, 900)).toBe(T.coldStart)
     })
 
-    it('goes back to the slow start for a lookup that goes elsewhere, once', () => {
-      const c = publicRun(null)
+    /** A quick start with its windows closed by a clock of the test's own. */
+    const quick = () => {
+      const h: Harness = {
+        c: new HillClimbController(300, { quickStart: true, startedAt: START_AT }),
+        ticks: [],
+        clock: makeClock(),
+      }
+      return h
+    }
 
-      expect(c.leaveQuickStart()).toBe(T.coldStart)
-      expect(c.leaveQuickStart()).toBeNull()
-      expect(c.getState()).toBe('slow-start')
+    it('lowers the limit to coldStart for a lookup that goes elsewhere', () => {
+      const h = quick()
+
+      expect(h.c.leaveQuickStart()).toBe(T.coldStart)
+      expect(h.c.getLimit()).toBe(T.coldStart)
+      // The doubling the slow start had left is still the only one.
+      closeWindow(h, 1_000)
+      expect(h.c.getLimit()).toBe(2 * T.coldStart)
+    })
+
+    it('lowers it once: what the other lookups earn afterwards is theirs', () => {
+      const h = quick()
+      h.c.leaveQuickStart()
+      closeWindow(h, 1_000)
+
+      expect(h.c.leaveQuickStart()).toBeNull()
+      expect(h.c.getLimit()).toBe(2 * T.coldStart)
+    })
+
+    it('does not take what was measured at the higher limit for a baseline', () => {
+      const h = quick()
+      closeWindow(h, 2_000)
+      expect(h.c.leaveQuickStart()).toBe(T.coldStart)
+
+      closeWindow(h, 100)
+
+      expect(h.c.getLimit()).toBe(T.coldStart)
+    })
+
+    it('leaves a limit that a 429 lowered to coldStart, and opens no way up', () => {
+      const h = quick()
+      expect(h.c.record('congested')).toBe(T.coldStart)
+
+      expect(h.c.leaveQuickStart()).toBeNull()
+      expect(h.c.getState()).toBe('hold')
+      closeWindow(h, 1_000)
+      closeWindow(h, 500)
+      expect(h.c.getLimit()).toBe(T.coldStart)
+    })
+
+    it('never raises a limit that is below coldStart', () => {
+      const h = quick()
+      for (let window = 0; window < 3; window++) {
+        h.c.record('retryable')
+        closeWindow(h, 1_000)
+      }
+      const low = h.c.getLimit()
+      expect(low).toBeLessThan(T.coldStart)
+
+      expect(h.c.leaveQuickStart()).toBeNull()
+      expect(h.c.getLimit()).toBe(low)
+    })
+
+    it('keeps the limit of a run that is past its slow start', () => {
+      const h = quick()
+      closeWindow(h, 1_000)
+      expect(h.c.record('congested')).toBe(T.quickStartLimit)
+
+      expect(h.c.leaveQuickStart()).toBeNull()
+      expect(h.c.getLimit()).toBe(T.quickStartLimit)
+      expect(h.c.getState()).toBe('hold')
     })
 
     it('has nothing to go back from with a remembered limit or another registry', () => {

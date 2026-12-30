@@ -827,7 +827,19 @@ describe('npm-registry', () => {
       }
     }
 
-    it('goes back to the slow start for a name of another registry found after the start', async () => {
+    it('starts at the slow start when a name of another registry is known at the start', async () => {
+      const fetch = startPackageVersionFetch({ quickStart: true })
+      // Last, so that the others have their turn before anything looks at this one.
+      fetch.add([...names(39), '@acme/one'])
+      await settled()
+
+      expect(held).toHaveLength(4)
+      const done = fetch.finish()
+      await answerAll()
+      expect((await done).size).toBe(40)
+    })
+
+    it('lowers the limit for a name of another registry found after the start', async () => {
       const fetch = startPackageVersionFetch({ quickStart: true })
       fetch.add(names(40))
       await settled()
@@ -835,7 +847,7 @@ describe('npm-registry', () => {
 
       fetch.add(Array.from({ length: 10 }, (_, i) => `@acme/late-${i}`))
       const done = fetch.finish()
-      /** How many were out when the first of the other registry was sent. */
+      /** How many were out when the first of the other registry was among them. */
       let withFirst: number | undefined
       for (let one = held.shift(); one; one = held.shift()) {
         one.answer()
@@ -844,8 +856,7 @@ describe('npm-registry', () => {
       }
 
       expect((await done).size).toBe(50)
-      // The slow start, which may have doubled once over the answers of the others.
-      expect(withFirst).toBeLessThanOrEqual(8)
+      expect(withFirst).toBe(4)
     })
 
     it('leaves a remembered limit as it is', async () => {

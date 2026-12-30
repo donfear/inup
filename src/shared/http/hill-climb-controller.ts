@@ -297,20 +297,17 @@ export class HillClimbController {
   }
 
   /**
-   * A lookup goes to another registry after all, which may limit how often it is asked: go on from
-   * the slow start. Returns the limit to apply, or null when there was no quick start.
+   * A lookup goes to another registry after all, which may limit how often it is asked: a run that
+   * is still in its quick start goes on from no more than a cold start. It opens no way up: a limit
+   * that was lowered, or found, stays. Returns the limit to apply, or null when nothing changes.
    */
   leaveQuickStart(): number | null {
     if (!this.quickStarted) return null
     this.quickStarted = false
-    this.limit = Math.min(this.limit, this.tuning.coldStart)
-    this.phase = 'slow-start'
-    this.blindDoubleArmed = true
+    if (this.phase !== 'slow-start' || this.limit <= this.tuning.coldStart) return null
+    this.limit = this.tuning.coldStart
+    // Measured with more lookups out: nothing to compare the next window with.
     this.prevGoodput = null
-    this.prevRatio = null
-    this.prevMetric = null
-    this.fastLink = false
-    this.limitBeforeIncrease = null
     return this.limit
   }
 
