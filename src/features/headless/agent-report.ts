@@ -10,6 +10,7 @@ import { longestBacktickRun, writeOutLongRuns } from '../../shared/untrusted-tex
 import { isBreakingUpgrade, toComparableVersion } from '../../shared/versions'
 import { isAffected, unofferedFixInRange, type VersionAdvisory, worstFirst } from '../audit'
 import type { ReleaseHistory } from '../changelog'
+import { dependenciesWere, isWorthSaying, worthSaying } from '../upgrade'
 import { quoted } from './quoted-report'
 import type {
   HeadlessNotInstalled,
@@ -93,7 +94,12 @@ export function renderAgentReport(
   { only, ...unquotedContext }: AgentReportContext
 ): string {
   // From here on, nothing in the report can be more than a word or a quotation.
-  const report = quoted(unquoted, unquotedContext.root)
+  const said = { ...unquoted, skipped: worthSaying(unquoted.skipped) }
+  const report = quoted(said, unquotedContext.root)
+  const peerRanges = quoted(
+    unquoted.skipped.filter((one) => !isWorthSaying(one)),
+    unquotedContext.root
+  )
   const context = quoted({ ...unquotedContext, only }, unquotedContext.root)
   const entries = [...unquoted.outdated, ...unquoted.vulnerableWithoutUpdate]
   const args = commandArguments(entries, only, context.only)
@@ -125,7 +131,7 @@ export function renderAgentReport(
     section('Peer ranges, which inup never writes', rowLines(rows.filter((row) => row.peer))),
     section(...cooldownLines(report)),
     section('Newer versions that inup does not offer', notOfferedLines(report)),
-    section('Not checked', uncheckedLines(report, rows, context.refused)),
+    section('Not checked', uncheckedLines(report, rows, peerRanges, context.refused)),
     ...(report.changelogs ?? []).map(renderHistory),
   ]
   return sections.filter(Boolean).join('\n\n')
@@ -500,15 +506,12 @@ function headline(
     nothingKnown && !onlyOne
       ? `none of the ${summary.failed} packages could be checked`
       : `${onlyOne ? 'the package' : packages(summary.failed)} could not be checked`
-  const { unreadable, unreadableFolders, skipped } = summary
+  const { unreadable, unreadableFolders } = summary
+  const skipped = report.skipped.length
   const file = isOnlyManifests(report) ? 'package.json file' : 'file'
   const gaps = inWords([
     ...(summary.failed > 0 ? [`${unchecked}${own.length > 0 ? ' for updates' : ''}`] : []),
-    ...(skipped > 0
-      ? [
-          `${skipped} declared ${skipped === 1 ? 'dependency was' : 'dependencies were'} not checked`,
-        ]
-      : []),
+    ...(skipped > 0 ? [`${dependenciesWere(skipped)} not checked`] : []),
     ...(unreadable > 0
       ? [`${unreadable} ${file}${unreadable === 1 ? '' : 's'} could not be read`]
       : []),
@@ -783,6 +786,7 @@ function notOfferedLines({ notOffered }: HeadlessReport): string[] {
 function uncheckedLines(
   { failed, unaudited, unreadable, unreadableFolders, skipped, ignored }: HeadlessReport,
   rows: Row[],
+  peerRanges: HeadlessReport['skipped'],
   refused: RegistryRefusal[] = []
 ): string[] {
   const line = (what: string, all: string[]) =>
@@ -815,6 +819,10 @@ function uncheckedLines(
         `Updates unknown, ${why}`,
         skipped.flatMap(({ name, current, reason }) => (reason === why ? `${name} ${current}` : []))
       )
+    ),
+    ...line(
+      'Peer ranges, which say what the package works with and are left as written',
+      peerRanges.map(({ name, current }) => `${name} ${current}`)
     ),
     ...unreadable.map(
       ({ packageJsonPath, reason }) => `- ${packageJsonPath} could not be read: ${reason}`

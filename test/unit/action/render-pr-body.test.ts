@@ -1255,6 +1255,28 @@ describe('render-pr-body with what inup did not check', () => {
     expect(body).not.toContain('Everything is up to date')
   })
 
+  it('says nothing about a range under peerDependencies', async () => {
+    const peer = { type: 'peerDependencies', packageJsonPath: at('package.json'), reason: 'r' }
+
+    const body = await renderPrBody(
+      report({ skipped: [{ ...peer, name: 'react', current: '^17 || ^18' }] })
+    )
+
+    expect(body).not.toContain('Not checked')
+    expect(body).toContain('Everything is up to date')
+  })
+
+  it('names a peer whose catalog reference leads nowhere', async () => {
+    const skipped = [
+      { name: 'react', current: 'catalog:', type: 'peerDependencies', reason: 'r' },
+      { name: 'vue', current: '3.x', type: 'peerDependencies', reason: 'r' },
+    ]
+
+    const body = await renderPrBody(report({ skipped }))
+
+    expect(body).toContain('Not checked for updates, **1** package(s): `react`.')
+  })
+
   it('warns about folders that could not be opened', async () => {
     const unreadableFolders = [{ path: at('data'), reason: 'EACCES' }]
 

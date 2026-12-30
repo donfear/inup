@@ -580,8 +580,11 @@ function uncheckedWarnings(report, root) {
   const isCatalogFile = (file) => file.endsWith('pnpm-workspace.yaml')
   const kind = files.some(isCatalogFile) ? NOTHING : md`package.json `
   const folders = (report.unreadableFolders ?? []).map(({ path }) => shown(path))
-  // No alarm: a range is mostly there on purpose.
-  const skipped = unique((report.skipped ?? []).map(({ name }) => name))
+  // No alarm: a range is mostly there on purpose. Under peerDependencies it says what a library
+  // works with, so only a `catalog:` reference that leads nowhere is named there.
+  const isWorthSaying = ({ type, current }) =>
+    type !== 'peerDependencies' || String(current).startsWith('catalog:')
+  const skipped = unique((report.skipped ?? []).filter(isWorthSaying).map(({ name }) => name))
   const note =
     skipped.length > 0
       ? [

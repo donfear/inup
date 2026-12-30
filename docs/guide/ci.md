@@ -116,6 +116,6 @@ A package inup could not look up — registry down, token expired, or not publis
 
 The same goes for a `package.json` that can't be read, because of a stray comma for example: it is in the report's [`unreadable`](json-schema.md#unreadablemanifest) array and in a warning on stderr, and `--check` exits `2`. If a file is broken on purpose, such as a test fixture, add its folder to [`exclude`](configuration.md#exclude) in the config file. When it is the `package.json` of the directory inup runs in, every run stops with exit code `2`.
 
-Two things are named without failing `--check`, because both are often there on purpose: a range that is not a single version, such as `1.x`, and a `catalog:` reference without an entry ([`skipped`](json-schema.md#skipped)), and a folder that can't be opened ([`unreadableFolders`](json-schema.md#unreadablefolder)). inup never calls a run with any of them up to date.
+Two things are named without failing `--check`, because both are often there on purpose: a range that is not a single version, such as `1.x`, and a `catalog:` reference without an entry ([`skipped`](json-schema.md#skipped)), and a folder that can't be opened ([`unreadableFolders`](json-schema.md#unreadablefolder)). inup doesn't call a run with any of them up to date, a range under `peerDependencies` aside.
 
 For scheduled upgrades with a rolling pull request, use the [GitHub Action](github-action.md).

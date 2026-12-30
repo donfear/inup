@@ -520,7 +520,7 @@ itself: it is free of them when `clears` equals the `count` of the vulnerability
       "current": "18.x",
       "type": "dependencies",
       "packageJsonPath": "/home/me/project/package.json",
-      "reason": "it is not a single version, so inup leaves it as written"
+      "reason": "not a single version, so inup leaves it as written"
     }
   ],
   "ignored": [],

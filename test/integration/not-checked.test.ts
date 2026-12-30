@@ -35,7 +35,7 @@ vi.mock('child_process', async (importOriginal) => {
 import { runCli } from '../../src/cli'
 
 const NEWER = { latestVersion: '1.5.0', allVersions: ['1.5.0', '1.0.0'] }
-const RANGE = 'it is not a single version, so inup leaves it as written'
+const RANGE = 'not a single version, so inup leaves it as written'
 const BROKEN_YAML = 'packages:\n  - packages/*\ncatalog:\n  a-dep: ^1.0.0\n b-dep: ^1.0.0\n'
 
 let root: string
@@ -134,11 +134,11 @@ describe('a pnpm-workspace.yaml that cannot be used', () => {
     const agent = await inup({ agent: true })
 
     expect(plain.stdout).toBe(
-      'No updates found, but 2 declared dependency(ies) were not checked and 1 file(s) could not be read.'
+      'No updates found, but 2 dependencies were not checked and 1 file(s) could not be read.'
     )
     expect(plain.exitCode).toBe(2)
     expect(agent.stdout).toContain(
-      'updates unknown, 2 declared dependencies were not checked and 1 file could not be read.'
+      'updates unknown, 2 dependencies were not checked and 1 file could not be read.'
     )
     expect(agent.stdout).toContain(
       '- pnpm-workspace.yaml could not be read: `line 5 is not valid YAML`'
@@ -225,8 +225,8 @@ describe('a catalog reference that leads nowhere', () => {
     write('pnpm-workspace.yaml', 'catalog:\n  other: ^1.0.0\n')
 
     expect(await skipped()).toEqual([
-      ['a-dep', 'catalog:', 'pnpm-workspace.yaml has no entry for it in the catalog "default"'],
-      ['b-dep', 'catalog:old', 'pnpm-workspace.yaml has no entry for it in the catalog "old"'],
+      ['a-dep', 'catalog:', 'no entry in the catalog "default" of pnpm-workspace.yaml'],
+      ['b-dep', 'catalog:old', 'no entry in the catalog "old" of pnpm-workspace.yaml'],
     ])
   })
 
@@ -236,9 +236,9 @@ describe('a catalog reference that leads nowhere', () => {
 
     const run = await inup()
 
-    expect(run.stdout).toBe('No updates found, but 1 declared dependency(ies) were not checked.')
+    expect(run.stdout).toBe('No updates found, but 1 dependency was not checked.')
     expect(run.stderr).toContain(
-      '1 declared dependency(ies) were not checked for updates:\n   - `a-dep` catalog: in package.json: pnpm-workspace.yaml has no entry for it in the catalog "default"'
+      '1 dependency was not checked for updates:\n   - no entry in the catalog "default" of pnpm-workspace.yaml: a-dep catalog:'
     )
   })
 })
@@ -298,9 +298,9 @@ describe('a range that is not a single version', () => {
     const agent = await inup({ agent: true })
 
     expect(run.stdout).toContain('stale  ^1.0.0 → 1.5.0')
-    expect(run.stderr).toContain('`x` 1.x in package.json: ')
+    expect(run.stderr).toContain(`- ${RANGE}: x 1.x`)
     expect(run.exitCode).toBe(1)
-    expect(agent.stdout).toContain('1 declared dependency was not checked')
+    expect(agent.stdout).toContain('1 dependency was not checked')
     expect(agent.stdout).toContain(`## Not checked\n\n- Updates unknown, \`${RANGE}\`: x`)
   })
 
@@ -372,6 +372,122 @@ describe('a range that is not a single version', () => {
     const run = await report()
 
     expect(run.report.skipped).toEqual([])
+  })
+})
+
+describe('what the terminal says about them', () => {
+  it('is one line for each reason, with at most five names, each once', async () => {
+    const ranges = Object.fromEntries(
+      ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((name) => [name, '1.x'])
+    )
+    write('package.json', { name: 'r', private: true, workspaces: ['packages/*'] })
+    write('packages/m/package.json', { name: 'm', dependencies: { ...ranges, h: 'catalog:' } })
+    write('packages/n/package.json', { name: 'n', dependencies: { a: '1.x', h: 'catalog:' } })
+
+    const run = await inup({ check: true })
+    const agent = await inup({ agent: true })
+
+    expect(run.stderr).toBe(
+      [
+        '⚠️  8 dependencies were not checked for updates:',
+        `   - ${RANGE}: a 1.x, b 1.x, c 1.x, d 1.x, e 1.x and 2 more, --json lists all`,
+        '   - there is no pnpm-workspace.yaml, the only place inup reads catalogs from: h catalog:',
+      ].join('\n')
+    )
+    expect(run.stdout).toBe('No updates found, but 8 dependencies were not checked.')
+    expect(agent.stdout).toContain('updates unknown, 8 dependencies were not checked.')
+    expect((await report()).report.summary.skipped).toBe(10)
+  })
+})
+
+describe('a range under peerDependencies', () => {
+  const peers = { react: '^17 || ^18', vue: '3.x' }
+  const listed = [
+    ['react', '^17 || ^18', 'peerDependencies'],
+    ['vue', '3.x', 'peerDependencies'],
+  ]
+
+  it('is no warning, and everything else is up to date', async () => {
+    write('package.json', { name: 'lib', peerDependencies: peers })
+
+    const run = await inup({ check: true })
+
+    expect(run.stdout).toBe('All dependencies are up to date — no upgrades needed.')
+    expect(run.stderr).toBe('')
+    expect(run.exitCode).toBe(0)
+  })
+
+  it('is listed in --json', async () => {
+    write('package.json', { name: 'lib', peerDependencies: peers })
+
+    const run = await report()
+
+    expect(run.stderr).toBe('')
+    expect(run.report.summary.skipped).toBe(2)
+    expect(run.report.skipped.map(({ name, current, type }: any) => [name, current, type])).toEqual(
+      listed
+    )
+  })
+
+  it('is one line under "Not checked" for an agent', async () => {
+    write('package.json', { name: 'lib', peerDependencies: peers })
+
+    const run = await inup({ agent: true })
+
+    expect(run.stdout).toBe(
+      [
+        '# inup report',
+        '',
+        'Scanned 0 declared dependencies: no updates.',
+        '',
+        '## Not checked',
+        '',
+        '- Peer ranges, which say what the package works with and are left as written: react ^17 || ^18, vue 3.x',
+      ].join('\n')
+    )
+  })
+
+  it('stays quiet as an entry of a catalog that only peers refer to', async () => {
+    write('package.json', { name: 'lib', peerDependencies: { react: 'catalog:' } })
+    write('pnpm-workspace.yaml', 'catalog:\n  react: ^17 || ^18\n')
+
+    const run = await inup({ check: true })
+
+    expect(run.stderr).toBe('')
+  })
+
+  it('is a warning as an entry that is also installed', async () => {
+    write('package.json', {
+      name: 'lib',
+      peerDependencies: { react: 'catalog:' },
+      devDependencies: { react: 'catalog:' },
+    })
+    write('pnpm-workspace.yaml', 'catalog:\n  react: ^17 || ^18\n')
+
+    const run = await inup({ check: true })
+
+    expect(run.stderr).toContain('1 dependency was not checked for updates:')
+  })
+
+  it('is a warning as a catalog reference that leads nowhere', async () => {
+    write('package.json', { name: 'lib', peerDependencies: { react: 'catalog:' } })
+
+    const run = await inup({ check: true })
+
+    expect(run.stdout).toBe('No updates found, but 1 dependency was not checked.')
+    expect(run.stderr).toContain('1 dependency was not checked for updates:')
+  })
+})
+
+describe('a range that no workspace package of that name fits', () => {
+  it('is not said to come from the registry, which was not asked', async () => {
+    write('package.json', { name: 'r', private: true, workspaces: ['packages/*'] })
+    write('packages/ui/package.json', { name: 'lib', version: '2.0.0' })
+    write('packages/app/package.json', { name: 'app', dependencies: { lib: '1.x' } })
+
+    const run = await inup({ check: true })
+
+    expect(run.stderr).toBe(`⚠️  1 dependency was not checked for updates:\n   - ${RANGE}: lib 1.x`)
   })
 })
 

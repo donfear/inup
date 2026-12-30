@@ -864,6 +864,27 @@ describe('UpgradeRunner terminal handoff', () => {
     logSpy.mockRestore()
   })
 
+  it('still says "up to date" beside a peer range that was left as written', async () => {
+    mocks.streamOutdatedPackages.mockImplementation(async (onEvent: any) => {
+      onEvent({
+        type: 'complete',
+        payload: {
+          packages: [],
+          progress: { resolved: 0, total: 0, failed: 0, isLoading: false },
+        },
+      })
+    })
+    mocks.getOutdatedPackagesOnly.mockReturnValue([])
+    mocks.getSkippedDependencies.mockReturnValueOnce([
+      { name: 'react', current: '^17 || ^18', type: 'peerDependencies', reason: 'r' },
+    ] as any)
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    await new UpgradeRunner({ cwd: '/repo' }).run()
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('up to date'))
+    logSpy.mockRestore()
+  })
+
   it('says how many packages could not be checked instead of "up to date"', async () => {
     // A failed registry lookup is not an up-to-date package: nothing is known about it.
     mocks.streamOutdatedPackages.mockImplementation(async (onEvent: any) => {

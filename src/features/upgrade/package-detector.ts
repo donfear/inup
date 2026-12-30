@@ -63,10 +63,12 @@ import {
 import { WorkspaceMembers } from '../../shared/workspace-members'
 import { getPerformanceTracker } from '../debug'
 import {
+  dependenciesWere,
   type SkippedDependency,
   type UnreadableFolder,
   type UnreadableManifest,
   unreadableFiles,
+  worthSaying,
 } from './unchecked'
 
 // Slow-connection heuristic: the hill-climb controller (HILL_CLIMB_TUNING:
@@ -75,14 +77,14 @@ import {
 const SLOW_NETWORK_LIMIT_MAX = 6
 const SLOW_NETWORK_EWMA_MS = 1000
 
-const NOT_ONE_VERSION = 'it is not a single version, so inup leaves it as written'
+const NOT_ONE_VERSION = 'not a single version, so inup leaves it as written'
 
 /** Why a `catalog:` reference has no range. */
 function whyUnresolved(catalogs: PnpmCatalogs | null, specifier: string): string {
   if (!catalogs) return 'there is no pnpm-workspace.yaml, the only place inup reads catalogs from'
   if (catalogs.unusable) return 'pnpm-workspace.yaml could not be read'
   const name = specifier.slice('catalog:'.length).trim() || DEFAULT_CATALOG
-  return `pnpm-workspace.yaml has no entry for it in the catalog "${name}"`
+  return `no entry in the catalog "${name}" of pnpm-workspace.yaml`
 }
 
 interface PreparedDependencies {
@@ -1127,16 +1129,24 @@ export class PackageDetector {
     return relative(this.cwd, path).replaceAll('\\', '/') || '.'
   }
 
-  /** Names each declaration that was left out, or it would look like one that is up to date. */
+  /**
+   * Says what was left out, or it would look like something that is up to date. One line for each
+   * reason: there can be hundreds of declarations.
+   */
   private warnSkippedDependencies(onEvent: StreamOutdatedPackagesCallback): void {
-    if (this.skipped.length === 0) return
-    const list = this.skipped.map(({ name, current, packageJsonPath, reason }) =>
-      singleLine(`\`${name}\` ${current} in ${this.shown(packageJsonPath)}: ${reason}`)
-    )
+    const said = worthSaying(this.skipped)
+    if (said.length === 0) return
+    const lines = [...new Set(said.map(({ reason }) => reason))].map((why) => {
+      const named = said.flatMap(({ name, current, reason }) =>
+        reason === why ? `${name} ${current}` : []
+      )
+      const all = named.length > MAX_LISTED ? ', --json lists all' : ''
+      return singleLine(`${why}: ${listNames(named)}${all}`)
+    })
     onEvent({
       type: 'warning',
       payload: {
-        message: `⚠️  ${list.length} declared dependency(ies) were not checked for updates:\n${listSome(list)}`,
+        message: `⚠️  ${dependenciesWere(said.length)} not checked for updates:\n${listSome(lines)}`,
       },
     })
   }

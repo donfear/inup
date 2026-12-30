@@ -163,7 +163,7 @@ export const fullReport = (): HeadlessReport =>
         type: 'dependencies',
         packageJsonPath: '/repo/pnpm-workspace.yaml',
         catalog: 'old',
-        reason: 'it is not a single version, so inup leaves it as written',
+        reason: 'not a single version, so inup leaves it as written',
       },
     ],
     notInstalled: [

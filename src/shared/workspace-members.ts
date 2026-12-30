@@ -9,6 +9,7 @@ import { isWithin } from './fs/paths'
 import type { InstallPlaces } from './install-places'
 import { PNPM_WORKSPACE_FILE } from './pnpm-catalogs'
 import type { DependencyType } from './types'
+import { isSimpleVersionSpecifier } from './versions'
 import { findMembers, findWorkspaces, findWorkspacesAround } from './workspace'
 import { linksByVersion } from './workspace-linking'
 
@@ -239,8 +240,9 @@ export class WorkspaceMembers {
       this.withheld.add(`${where}: ${described(secret)} and private, and is not linked here`)
       return 'withheld'
     }
-    // A peer range installs nothing, so no other code comes in with it.
-    if (own.length > 0 && type !== 'peerDependencies') {
+    // A peer range installs nothing, so no other code comes in with it. Of a range that isn't a
+    // single version nothing is asked, so there is nothing to say where it comes from.
+    if (own.length > 0 && type !== 'peerDependencies' && isSimpleVersionSpecifier(spec)) {
       this.fetched.add(`${where} (${described(own[0].member)})`)
     }
     return 'registry'

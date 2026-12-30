@@ -97,7 +97,7 @@ takes every breaking update in the repo at once: only do that when asked to.
 - **Not checked** is not up to date: while anything is listed there, don't say that everything is
   current. Say which packages inup could not check, and why. A range such as `1.x`, a `catalog:`
   reference without an entry and a folder that can't be opened are listed there too, and `--check`
-  passes with them.
+  passes with them. The line of peer ranges there is only information.
 
 ## What to tell the user
 

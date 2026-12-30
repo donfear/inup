@@ -1,5 +1,5 @@
 import { inWords } from '../../shared/list-names'
-import { PNPM_WORKSPACE_FILE } from '../../shared/pnpm-catalogs'
+import { isCatalogReference, PNPM_WORKSPACE_FILE } from '../../shared/pnpm-catalogs'
 import type { DependencyType } from '../../shared/types'
 
 /*
@@ -36,6 +36,28 @@ export function unreadableFiles(unreadable: UnreadableManifest[]): string {
   return unreadable.some(isCatalogFile) ? 'file(s)' : 'package.json file(s)'
 }
 
+/**
+ * Whether a person is told about a declaration that was left out. Not about a range under
+ * peerDependencies: it says what a library works with, nothing that is out of date, and --apply
+ * never writes it. A `catalog:` reference that leads nowhere is a mistake anywhere.
+ */
+export function isWorthSaying({ type, current }: SkippedDependency): boolean {
+  return type !== 'peerDependencies' || isCatalogReference(current)
+}
+
+/** What a person is told about: each name with a specifier once, however often it is declared. */
+export function worthSaying(skipped: SkippedDependency[]): SkippedDependency[] {
+  const each = skipped
+    .filter(isWorthSaying)
+    .map((one) => [`${one.name} ${one.current}`, one] as const)
+  return [...new Map(each).values()]
+}
+
+/** `1 dependency was`, `5 dependencies were` */
+export function dependenciesWere(count: number): string {
+  return `${count} ${count === 1 ? 'dependency was' : 'dependencies were'}`
+}
+
 /** The sentence for a run that found no update although it did not check everything, if it did not. */
 export function uncheckedSummary({
   failed = 0,
@@ -49,9 +71,10 @@ export function uncheckedSummary({
   unreadable?: UnreadableManifest[]
   unreadableFolders?: UnreadableFolder[]
 }): string | undefined {
+  const said = worthSaying(skipped)
   const parts = [
     ...(failed > 0 ? [`${failed} package(s) could not be checked`] : []),
-    ...(skipped.length > 0 ? [`${skipped.length} declared dependency(ies) were not checked`] : []),
+    ...(said.length > 0 ? [`${dependenciesWere(said.length)} not checked`] : []),
     ...(unreadable.length > 0
       ? [`${unreadable.length} ${unreadableFiles(unreadable)} could not be read`]
       : []),
