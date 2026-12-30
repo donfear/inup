@@ -2,7 +2,10 @@
  * How long things take and how much work they are, in this build and in another. Each preset is set
  * up once, and the builds take turns on it, so that a busy moment hits both.
  */
-import { LabApp } from './app.mts'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { BUILT_CLI, checkTwoBuilds, LabApp } from './app.mts'
 import { METRIC_UNITS, type Metrics, median } from './metrics.mts'
 import { browse, SPEED_RUNS } from './scenarios.mts'
 
@@ -60,11 +63,50 @@ export function table(samples: Sample[], builds: number): string {
   return lines.join('\n')
 }
 
+/** A build's file, with the version and the commit of the folder it lies in, where they are known. */
+function nameOfBuild(cli: string): string {
+  // A cli.js lies in dist/, in the folder of its package.
+  const root = dirname(dirname(realpathSync(cli)))
+  const known: string[] = []
+  const manifest = join(root, 'package.json')
+  if (existsSync(manifest)) {
+    const { name, version } = JSON.parse(readFileSync(manifest, 'utf8'))
+    if (name === 'inup') known.push(version)
+  }
+  // Only a checkout of its own: one further up says nothing about a copy inside it.
+  if (existsSync(join(root, '.git'))) {
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+    const changes = git('status', '--porcelain', '--untracked-files=no') ? ' with changes' : ''
+    known.push(`checkout at ${git('rev-parse', '--short', 'HEAD')}${changes}`)
+  }
+  // From here, not in full: the output ends up in pull requests.
+  const file = relative(process.cwd(), cli)
+  return known.length > 0 ? `${file} (${known.join(', ')})` : file
+}
+
+export interface Comparison {
+  /** The build of "this build". Left out, the one of this checkout. */
+  cli?: string
+  /** The build of "the other". Left out, nothing is compared. */
+  against?: string
+  runs: number
+}
+
 /** `presets` are names from SPEED_RUNS, all of them when there are none. */
-export async function speed(presets: string[], builds: (string | undefined)[], runs: number) {
+export async function speed(
+  presets: string[],
+  { cli = BUILT_CLI, against, runs }: Comparison,
+  take = measure
+) {
+  const builds = [resolve(cli), ...(against ? [resolve(against)] : [])]
   const all = Object.keys(SPEED_RUNS)
   const unknown = presets.find((name) => !all.includes(name))
   if (unknown) throw new Error(`no speed run "${unknown}": use ${all.join(', ')}`)
+  if (builds.length > 1) checkTwoBuilds(builds[0], builds[1])
+  for (const [index, build] of builds.entries()) {
+    console.log(`${index === 0 ? 'this build:' : 'the other: '} ${nameOfBuild(build)}`)
+  }
   for (const name of presets.length > 0 ? presets : all) {
     const app = await LabApp.prepare(SPEED_RUNS[name as keyof typeof SPEED_RUNS])
     const samples: Sample[] = []
@@ -76,8 +118,8 @@ export async function speed(presets: string[], builds: (string | undefined)[], r
         for (const mode of MODES) {
           for (const build of order) {
             app.fresh(builds[build])
-            samples.push({ mode, build, metrics: await measure(app, mode) })
-            samples.push({ mode: `${mode} again`, build, metrics: await measure(app, mode) })
+            samples.push({ mode, build, metrics: await take(app, mode) })
+            samples.push({ mode: `${mode} again`, build, metrics: await take(app, mode) })
           }
         }
       }
