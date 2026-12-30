@@ -6,7 +6,9 @@
 //
 // Writes README.md and docs/guide/benchmarks.md between their BENCHMARK
 // markers, docs/benchmark/speed-{light,dark}.svg, and bench-results/summary.md
-// (the tables, for the workflow's job summary and pull request).
+// (the tables, for the workflow's job summary and pull request). Results that
+// were timed with --against also get bench-results/releases.md, for the job
+// summary only.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -385,6 +387,123 @@ export function replaceBlock(text, name, content) {
   return `${text.slice(0, from + start.length)}\n${content}\n${text.slice(to)}`
 }
 
+/** How much longer the build takes than a release, in whole per cent. */
+function difference(build, release) {
+  const percent = Math.round((build / release - 1) * 100)
+  if (percent === 0) return '±0 %'
+  return `${percent > 0 ? '+' : '−'}${Math.abs(percent)} %`
+}
+
+/**
+ * The build against earlier releases of inup, for results that have them, else
+ * null. For the job summary: none of it is part of what gets published.
+ */
+export function renderReleases(results) {
+  const compared = results.filter((result) => result.releases)
+  if (compared.length === 0) return null
+  const header = compared.map(({ fixture }) => `[${fixture.repo}](${repoUrl(fixture)})`)
+  // Every job compares on its own: one can lack what another has.
+  const named = compared.flatMap(({ releases }) => [...releases.tools, ...releases.skipped])
+  const build = { id: 'inup', name: 'inup' }
+  const rows = [...new Map([build, ...named].map((one) => [one.id, one])).values()].sort((a, b) =>
+    a.id.localeCompare(b.id, 'en', { numeric: true })
+  )
+  const table = (title, cell) =>
+    [
+      `| ${title} | ${header.join(' | ')} |`,
+      `| :-- | ${compared.map(() => '--:').join(' | ')} |`,
+      ...rows.map((row) => {
+        const cells = compared.map(({ releases }) => cell(releases, row.id) ?? '–')
+        return `| ${row.id === 'inup' ? 'this build' : row.name} | ${cells.join(' | ')} |`
+      }),
+    ].join('\n')
+  const seconds =
+    (timings, { spread = false } = {}) =>
+    (releases, id) => {
+      const measured = timings(releases)
+      const own = measured?.[id]
+      if (own?.median === undefined) return null
+      const range = spread ? ` [${own.min.toFixed(2)}–${own.max.toFixed(2)}]` : ''
+      const text = `${formatSeconds(own.median)}${range}`
+      const build = measured.inup?.median
+      if (id === 'inup' || build === undefined) return text
+      return `${text} (build ${difference(build, own.median)})`
+    }
+  const gaps = compared.flatMap(({ fixture, releases }) => [
+    ...rows
+      .filter((row) => row.id !== 'inup' && !releases.tools.some((tool) => tool.id === row.id))
+      .map((row) => {
+        const reason = releases.skipped.find((one) => one.id === row.id)?.reason ?? 'not compared'
+        return `- ${row.name} on ${fixture.repo}: ${asCode(reason)}`
+      }),
+    ...(releases.reason ? [`- the rest on ${fixture.repo}: ${asCode(releases.reason)}`] : []),
+  ])
+  return [
+    '### This build against earlier releases',
+    `Median of ${compared[0].runs} runs on the same machine, taken in turns, each release with its own native core. "build +20 %" says that this build takes 20 % longer than that release. Not published.`,
+    table(
+      'Listing, first run',
+      seconds(({ results }) => results.cold)
+    ),
+    table(
+      'Listing, repeat run',
+      seconds(({ results }) => results.warm)
+    ),
+    table(
+      'Picker, first run',
+      seconds(({ picker }) => picker.cold)
+    ),
+    table(
+      'Picker, repeat run',
+      seconds(({ picker }) => picker.warm)
+    ),
+    table('Updates found', (releases, id) => releases.tools.find((tool) => tool.id === id)?.updates),
+    ...(gaps.length > 0 ? ['Not timed:', gaps.join('\n')] : []),
+    ...renderAudit(compared, { rows, table, seconds }),
+  ].join('\n\n')
+}
+
+/** A reason as inline code: it quotes what a program said. */
+const asCode = (text) => `\`${text.replaceAll('`', "'")}\``
+
+const AUDIT_TIMINGS = [
+  ['listing, first run', (audit) => audit?.results?.cold],
+  ['listing, repeat run', (audit) => audit?.results?.warm],
+  ['picker, first run', (audit) => audit?.picker?.cold],
+  ['picker, repeat run', (audit) => audit?.picker?.warm],
+]
+
+/** The part of renderReleases about the runs with the audit on: inup's builds only. */
+function renderAudit(compared, { rows, table, seconds }) {
+  if (!compared.some(({ releases }) => releases.audit)) return []
+  const notes = compared.flatMap(({ fixture, releases }) => {
+    const { reason } = releases.audit ?? {}
+    const leftOut = AUDIT_TIMINGS.flatMap(([title, of]) =>
+      rows.flatMap((row) => {
+        const failed = of(releases.audit)?.[row.id]?.failed
+        if (!failed) return []
+        const name = row.id === 'inup' ? 'this build' : row.name
+        const runs = plural(failed, 'run', 'runs')
+        const why = 'the advisory request failed or did not finish'
+        return [`- ${name} on ${fixture.repo}, ${title}: ${runs} left out, ${why}`]
+      })
+    )
+    const stopped = reason ? [`- with the audit on, ${fixture.repo}: ${asCode(reason)}`] : []
+    return [...stopped, ...leftOut]
+  })
+  return [
+    '### With the security audit on, inup against inup',
+    "inup as it runs by default, this build and the releases only: no other tool has an audit, so none of this compares with the tables of the tools. These runs wait for npm's advisory service, whose speed varies. Each cell is the median, with the fastest and the slowest run in brackets.",
+    ...AUDIT_TIMINGS.map(([title, of]) =>
+      table(
+        `Audit on: ${title}`,
+        seconds(({ audit }) => of(audit), { spread: true })
+      )
+    ),
+    ...(notes.length > 0 ? [notes.join('\n')] : []),
+  ]
+}
+
 function main(files) {
   if (files.length === 0) {
     console.error('Usage: node scripts/bench-report.mjs <results.json...>')
@@ -403,6 +522,8 @@ function main(files) {
   }
   const summary = join(dirname(resolve(files[0])), 'summary.md')
   writeFileSync(summary, `${renderTables(results)}\n`)
+  const releases = renderReleases(results)
+  if (releases) writeFileSync(join(dirname(summary), 'releases.md'), `${releases}\n`)
   console.log(`Updated README.md, docs/guide/benchmarks.md and the charts; tables in ${summary}`)
 }
 

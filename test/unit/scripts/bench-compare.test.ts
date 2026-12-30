@@ -1,21 +1,30 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  auditFailed,
+  benchmark,
+  compareReleases,
   countManifests,
   FIXTURES,
   inspectFixture,
+  installRelease,
   inupCore,
+  parseAgainst,
   pickerEnv,
   quote,
+  readArgs,
   resetBoxCommand,
   sandboxEnv,
   shellCommand,
   summarize,
   TOOLS,
+  timeInTurns,
   timePicker,
+  timePickers,
 } from '../../../scripts/bench-compare.mjs'
 
 const tool = (id: string) => {
@@ -442,5 +451,496 @@ describe('countManifests', () => {
     write('node_modules/react', { dependencies: { 'loose-envify': '^1.0.0' } })
     write('.cache/thing', { dependencies: { hidden: '^1.0.0' } })
     expect(countManifests(dir)).toEqual({ manifests: 3, dependencies: 4 })
+  })
+})
+
+describe('parseAgainst', () => {
+  it('reads the releases to time the build against', () => {
+    expect(parseAgainst(undefined)).toEqual([])
+    expect(parseAgainst('')).toEqual([])
+    expect(parseAgainst('1.9.1,1.9.2')).toEqual(['1.9.1', '1.9.2'])
+    expect(parseAgainst('1.10.0-rc.1')).toEqual(['1.10.0-rc.1'])
+  })
+
+  it('refuses anything but versions, which become package specs', () => {
+    for (const bad of ['latest', '^1.9.0', '1.9', '1.9.1 ', 'file:../x', '1.9.1,,1.9.2']) {
+      expect(() => parseAgainst(bad)).toThrow('--against')
+    }
+    expect(() => parseAgainst('1.9.1,1.9.1')).toThrow('twice')
+  })
+})
+
+describe('installRelease', () => {
+  let workdir = ''
+  afterEach(() => rmSync(workdir, { recursive: true, force: true }))
+
+  const addon = 'the released addon'
+  const pin = `sha512-${createHash('sha512').update(addon).digest('base64')}`
+
+  /** Writes what `npm install inup@v inup-host@v` leaves, as far as it is read. */
+  const fakeInstall =
+    ({ pinned = pin } = {}) =>
+    (prefix: string, specs: string[]) => {
+      const put = (path: string, content: string) => {
+        mkdirSync(join(prefix, 'node_modules', path, '..'), { recursive: true })
+        writeFileSync(join(prefix, 'node_modules', path), content)
+      }
+      put('inup/package.json', JSON.stringify({ version: '1.9.1', bin: { inup: 'dist/cli.js' } }))
+      put(
+        'inup/dist/shared/registry/rust-core.js',
+        "exports.detectHost = () => 'host'; exports.nativeAbi = () => 'test-abi'"
+      )
+      put(
+        'inup/dist/shared/registry/native-download.js',
+        'exports.nativePackageName = (abi) => "inup-".concat(abi)'
+      )
+      put(
+        'inup/dist/shared/registry/native-integrity.js',
+        `exports.NATIVE_INTEGRITY = { 'test-abi': '${pinned}' }`
+      )
+      if (specs.includes('inup-test-abi@1.9.1')) put('inup-test-abi/inup.test-abi.node', addon)
+      return prefix
+    }
+
+  const install = (options: { pinned?: string; core?: string } = {}) => {
+    workdir = mkdtempSync(join(tmpdir(), 'inup-bench-release-'))
+    return installRelease('1.9.1', workdir, {
+      install: fakeInstall(options),
+      core: () => options.core ?? 'native',
+    })
+  }
+
+  it('installs the release with its own native core where it loads it', () => {
+    const release = install()
+    const root = join(workdir, 'releases', '1.9.1', 'node_modules', 'inup')
+    expect(release).toEqual({
+      argv: [process.execPath, join(root, 'dist', 'cli.js')],
+      version: '1.9.1',
+    })
+    expect(readFileSync(join(root, 'native', 'out', 'inup.test-abi.node'), 'utf8')).toBe(addon)
+  })
+
+  it('refuses an addon that is not the one the release pins', () => {
+    expect(() => install({ pinned: 'sha512-other' })).toThrow('not the one inup 1.9.1 pins')
+  })
+
+  it('refuses a release that does not load its native core', () => {
+    expect(() => install({ core: 'js' })).toThrow('inup 1.9.1 runs on js, not its native core')
+  })
+})
+
+describe('timeInTurns', () => {
+  it('runs every command once a round, in an order that turns around', () => {
+    const rounds: { ids: string[]; runs: number; warmup: number; mode: string }[] = []
+    let clock = 0
+    const measure = ({ tools, runs, warmup, mode }: any) => {
+      rounds.push({ ids: tools.map((one: any) => one.id), runs, warmup, mode })
+      return tools.map(() => ({ times: [++clock] }))
+    }
+    const tools = [{ id: 'inup' }, { id: 'inup@1.9.1' }]
+    const results = timeInTurns(tools, { cwd: '/', runs: 3, mode: 'warm', out: '/x', measure })
+    expect(rounds).toEqual([
+      { ids: ['inup', 'inup@1.9.1'], runs: 1, warmup: 1, mode: 'warm' },
+      { ids: ['inup@1.9.1', 'inup'], runs: 1, warmup: 0, mode: 'warm' },
+      { ids: ['inup', 'inup@1.9.1'], runs: 1, warmup: 0, mode: 'warm' },
+    ])
+    expect(results.inup.times).toEqual([1, 4, 5])
+    expect(results['inup@1.9.1']).toMatchObject({ times: [2, 3, 6], median: 3 })
+  })
+})
+
+describe('timePickers', () => {
+  let workdir = ''
+  afterEach(() => rmSync(workdir, { recursive: true, force: true }))
+
+  it('runs every picker once a round, in an order that turns around', async () => {
+    workdir = mkdtempSync(join(tmpdir(), 'inup-bench-rounds-'))
+    const tools = ['inup', 'inup@1.9.1'].map((id) => ({ id, name: id, argv: [id] }))
+    const opened: string[] = []
+    const measure = async ([id]: string[]) => opened.push(id)
+    const results = await timePickers(tools, { cwd: '/', runs: 3, mode: 'cold', workdir, measure })
+    // The first two prove that each one opens, and are not counted.
+    expect(opened.slice(2)).toEqual([
+      ...['inup', 'inup@1.9.1'],
+      ...['inup@1.9.1', 'inup'],
+      ...['inup', 'inup@1.9.1'],
+    ])
+    expect(results.inup.times).toEqual([3, 6, 7])
+    expect(results['inup@1.9.1'].times).toEqual([4, 5, 8])
+  })
+})
+
+describe('auditFailed', () => {
+  const answered = JSON.stringify({ unaudited: [] })
+
+  it.each([
+    'Warning: vulnerabilities could not be checked — the advisory request failed: timeout.',
+    'Warning: vulnerabilities could not be checked — timeout. 2 package(s) not audited: a, b',
+    'Warning: the installed and the newer versions could not be checked for vulnerabilities — x',
+  ])('sees it in what inup warns: %s', (stderr) => {
+    expect(auditFailed({ stdout: '{}', stderr })).toBe(true)
+  })
+
+  it('sees it in the report, and nothing in a run that was answered', () => {
+    const unaudited = JSON.stringify({ unaudited: [{ packages: ['a'] }] })
+    expect(auditFailed({ stdout: unaudited, stderr: '' })).toBe(true)
+    expect(auditFailed({ stdout: answered, stderr: 'Release-age cooldown: 1d' })).toBe(false)
+    // 1.9.1 has no `unaudited`.
+    expect(auditFailed({ stdout: '{}', stderr: '' })).toBe(false)
+  })
+})
+
+describe('runs that do not count', () => {
+  let workdir = ''
+  afterEach(() => rmSync(workdir, { recursive: true, force: true }))
+  const tools = ['inup', 'inup@1.9.1'].map((id) => ({ id, name: id, argv: [id] }))
+
+  it('are left out of the figures, and counted', () => {
+    let clock = 0
+    const measure = ({ tools }: any) => tools.map(() => ({ times: [++clock] }))
+    let asked = 0
+    const counts = ({ id }: { id: string }) => id === 'inup' && ++asked !== 2
+    const results = timeInTurns(tools, {
+      ...{ cwd: '/', runs: 3, mode: 'warm', out: '/x' },
+      ...{ measure, counts },
+    })
+    expect(results.inup).toMatchObject({ times: [1, 5], median: 3, failed: 1 })
+    expect(results['inup@1.9.1']).toEqual({ failed: 3 })
+  })
+
+  it('are left out of the picker figures too', async () => {
+    workdir = mkdtempSync(join(tmpdir(), 'inup-bench-rounds-'))
+    let clock = 0
+    const measure = async (argv: string[], { audit }: { audit?: boolean }) => {
+      clock++
+      return audit && argv[0] === 'inup@1.9.1' ? null : clock
+    }
+    const results = await timePickers(tools, {
+      ...{ cwd: '/', runs: 2, mode: 'cold', workdir },
+      ...{ measure, audit: true },
+    })
+    expect(results.inup.times).toEqual([3, 6])
+    expect(results.inup).not.toHaveProperty('failed')
+    expect(results['inup@1.9.1']).toEqual({ failed: 2 })
+  })
+
+  /** A picker whose status line says these, one after the other. */
+  const drawing = (...texts: string[]) => {
+    workdir = mkdtempSync(join(tmpdir(), 'inup-bench-picker-'))
+    // Each in a write of its own, as they come, so that one can be cut in two.
+    const script = texts.map((text) => `printf '${text}'; sleep 0.05`)
+    return timePicker(['sh', '-c', `${script.join('; ')}; sleep 30`], {
+      ...{ cwd: workdir, box: workdir, idleMs: 300 },
+      audit: true,
+    })
+  }
+
+  // The advisory service is given longer than a picker has to go quiet.
+  it.skipIf(process.platform === 'win32').each([
+    ['failed', ['Audit failed']],
+    ['failed for some', ['Audit 0/40', '\\033[33mAudit failed for 2 of 40\\033[0m']],
+    ['did not finish', ['Audit 0/40']],
+    ['did not finish for the rows that came last', ['Audit 12/12', 'Audit 12/40']],
+    ['is cut in two on the way', ['Audit 4/4', '0']],
+  ])('are picker runs whose audit %s', async (_, texts) => {
+    expect(await drawing(...texts)).toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    ['finished', ['Audit 0/40', 'Audit 12/40', '\\033[33mAudit 40/40\\033[0m']],
+    ['finished, among what else is said of it', ['Auditing packages... (0/40 checked)']],
+  ])('are not picker runs whose audit %s', async (_, texts) => {
+    expect(await drawing(...texts)).toEqual(expect.any(Number))
+  })
+})
+
+describe('compareReleases, with the audit on', () => {
+  let workdir = ''
+  afterEach(() => rmSync(workdir, { recursive: true, force: true }))
+  const described = { id: 'express', repo: 'expressjs/express', pm: 'npm', workspaces: false }
+
+  /** Runs the real rounds, with stand-ins that write what a run of inup would. */
+  function compare(broken: { listing?: boolean; picker?: string } = {}) {
+    workdir = mkdtempSync(join(tmpdir(), 'inup-bench-audit-'))
+    const listed: string[][] = []
+    const opened: string[] = []
+    let clock = 0
+    const measure = ({ tools, out }: any) => {
+      const audited = basename(out).startsWith('hyperfine-express-audit-')
+      if (audited && broken.listing) throw new Error('Command failed: hyperfine')
+      listed.push(tools.map((tool: any) => tool.command))
+      return tools.map((tool: any) => {
+        const failed = audited && tool.id === 'inup@1.9.1'
+        writeFileSync(join(tool.box, 'stdout'), '{}')
+        writeFileSync(
+          join(tool.box, 'stderr'),
+          failed ? 'Warning: vulnerabilities could not be checked — x' : ''
+        )
+        return { times: [++clock] }
+      })
+    }
+    const result = compareReleases(
+      ['1.9.1'],
+      {
+        described,
+        dir: workdir,
+        bins: { inup: { argv: ['node', 'build.js'], version: 'now' } },
+        runs: 2,
+        workdir,
+      },
+      {
+        install: (version: string) => ({ argv: ['node', `${version}.js`], version }),
+        trial: () => 3,
+        tryPicker: async () => 1,
+        inTurns: (tools: any, options: any) => timeInTurns(tools, { ...options, measure }),
+        pickers: (tools: any, options: any) => {
+          if (`${basename(options.workdir)} ${options.mode}` === broken.picker) {
+            return Promise.reject(new Error('x was still busy after 180 s'))
+          }
+          return timePickers(tools, {
+            ...options,
+            measure: async (argv: string[]) => {
+              opened.push(argv.join(' '))
+              return 1
+            },
+          })
+        },
+      }
+    )
+    return { result, listed, opened }
+  }
+
+  it('times inup as it runs by default too, the builds taking turns', async () => {
+    const { result, listed, opened } = compare()
+    const { audit, results, picker } = await result
+    const commands = listed.map((round) =>
+      round.map((command) => [command.includes('--no-audit'), /(\w[\w.]*)\.js/.exec(command)?.[1]])
+    )
+    // First run and repeat run, two rounds each: without the audit, then with it.
+    expect(commands).toEqual([
+      ...Array(2)
+        .fill([
+          [
+            [true, 'build'],
+            [true, '1.9.1'],
+          ],
+          [
+            [true, '1.9.1'],
+            [true, 'build'],
+          ],
+        ])
+        .flat(),
+      ...Array(2)
+        .fill([
+          [
+            [false, 'build'],
+            [false, '1.9.1'],
+          ],
+          [
+            [false, '1.9.1'],
+            [false, 'build'],
+          ],
+        ])
+        .flat(),
+    ])
+    expect(opened.slice(opened.length / 2)).toContain('node build.js')
+    expect(opened.slice(opened.length / 2).join()).not.toContain('--no-audit')
+    expect(opened.slice(0, opened.length / 2).every((one) => one.endsWith('--no-audit'))).toBe(true)
+    for (const timings of [audit.results.cold, audit.results.warm]) {
+      expect(timings.inup.times).toHaveLength(2)
+      expect(timings['inup@1.9.1']).toEqual({ failed: 2 })
+    }
+    expect(Object.keys(audit.picker.warm)).toEqual(['inup', 'inup@1.9.1'])
+    // Without the audit, what a run warns about does not matter.
+    expect(results.cold['inup@1.9.1'].times).toHaveLength(2)
+    expect(picker.cold['inup@1.9.1'].times).toHaveLength(2)
+  })
+
+  it('keeps the rows without the audit when those with it fail, and says why', async () => {
+    const { audit, results } = await compare({ listing: true }).result
+    expect(audit).toEqual({ reason: 'Command failed: hyperfine', results: {}, picker: {} })
+    expect(Object.keys(results.cold)).toEqual(['inup', 'inup@1.9.1'])
+  })
+
+  it('keeps what was measured with the audit on when a picker then fails', async () => {
+    const { audit } = await compare({ picker: 'audit warm' }).result
+    expect(Object.keys(audit.results)).toEqual(['cold', 'warm'])
+    expect(Object.keys(audit.picker)).toEqual(['cold'])
+    expect(audit.reason).toBe('x was still busy after 180 s')
+  })
+
+  it('keeps what was measured without it too, and goes on to the audit', async () => {
+    const { results, picker, reason, audit } = await compare({ picker: 'against cold' }).result
+    expect(Object.keys(results)).toEqual(['cold', 'warm'])
+    expect(picker).toEqual({})
+    expect(reason).toBe('x was still busy after 180 s')
+    expect(Object.keys(audit.picker)).toEqual(['cold', 'warm'])
+  })
+})
+
+describe('compareReleases', () => {
+  let workdir = ''
+  afterEach(() => rmSync(workdir, { recursive: true, force: true }))
+
+  const described = { id: 'express', repo: 'expressjs/express', pm: 'npm', workspaces: false }
+  const timed = async (tools: { id: string }[]) =>
+    Object.fromEntries(tools.map(({ id }) => [id, summarize([1])]))
+
+  /** Stand-ins for what needs npm, hyperfine and a terminal; `fail` breaks one release. */
+  function compare(
+    fail: { install?: string; listing?: string; picker?: string } = {},
+    said = "node x.js --json exited with 1\n\u001b[31merror: unknown option '--json'\u001b[0m\n"
+  ) {
+    workdir = mkdtempSync(join(tmpdir(), 'inup-bench-compare-'))
+    const tried: string[] = []
+    const breaks = (argv: string[], version?: string) => argv.includes(`${version}.js`)
+    const result = compareReleases(
+      ['1.9.1', '1.9.2'],
+      {
+        described,
+        dir: workdir,
+        bins: { inup: { argv: ['node', 'build.js'], version: 'now' } },
+        runs: 2,
+        workdir,
+      },
+      {
+        install: (version: string) => {
+          if (version === fail.install) throw new Error(`Command failed: npm install ${version}`)
+          return { argv: ['node', `${version}.js`], version }
+        },
+        trial: (_: unknown, __: unknown, argv: string[]) => {
+          tried.push(`listing ${argv[1]}`)
+          if (breaks(argv, fail.listing)) throw new Error(said)
+          return 3
+        },
+        tryPicker: async (argv: string[]) => {
+          tried.push(`picker ${argv[1]}`)
+          if (breaks(argv, fail.picker)) throw new Error('x exited (1) instead of waiting')
+          return 1
+        },
+        inTurns: (tools: { id: string }[]) =>
+          Object.fromEntries(tools.map(({ id }) => [id, summarize([1])])),
+        pickers: timed,
+      }
+    )
+    return { result, tried }
+  }
+
+  it('tries each release, listing and picker, before it is timed', async () => {
+    const { result, tried } = compare()
+    const { tools, skipped, results, picker } = await result
+    expect(tried).toEqual([
+      'listing build.js',
+      'listing 1.9.1.js',
+      'picker 1.9.1.js',
+      'listing 1.9.2.js',
+      'picker 1.9.2.js',
+    ])
+    expect(tools.map((one: { id: string }) => one.id)).toEqual(['inup', 'inup@1.9.1', 'inup@1.9.2'])
+    expect(skipped).toEqual([])
+    expect(Object.keys(results.cold)).toEqual(['inup', 'inup@1.9.1', 'inup@1.9.2'])
+    expect(Object.keys(picker.warm)).toEqual(['inup', 'inup@1.9.1', 'inup@1.9.2'])
+  })
+
+  it('says why a release crashed, not which Node it crashed in', async () => {
+    const crash = [
+      'node x.js --json exited with 1',
+      'node:internal/modules/cjs/loader:1228',
+      '  throw err;',
+      '  ^',
+      '',
+      "Error: Cannot find module '/x/decode.js'",
+      '    at Module._resolveFilename (node:internal/modules/cjs/loader:1225:15) {',
+      "  code: 'MODULE_NOT_FOUND',",
+      '  requireStack: []',
+      '}',
+      '',
+      'Node.js v24.11.0',
+      '',
+    ].join('\n')
+    const { skipped } = await compare({ listing: '1.9.1' }, crash).result
+    expect(skipped[0].reason).toBe(
+      "node x.js --json exited with 1: Error: Cannot find module '/x/decode.js'"
+    )
+  })
+
+  it.each([
+    ['install', 'Command failed: npm install 1.9.1'],
+    ['listing', "node x.js --json exited with 1: error: unknown option '--json'"],
+    ['picker', 'x exited (1) instead of waiting'],
+  ])('leaves out a release whose %s fails, says why and times the rest', async (step, reason) => {
+    const { result } = compare({ [step]: '1.9.1' })
+    const { tools, skipped, results, picker } = await result
+    expect(skipped).toEqual([{ id: 'inup@1.9.1', name: 'inup 1.9.1', reason }])
+    expect(tools.map((one: { id: string }) => one.id)).toEqual(['inup', 'inup@1.9.2'])
+    for (const timings of [results.cold, results.warm, picker.cold, picker.warm]) {
+      expect(Object.keys(timings)).toEqual(['inup', 'inup@1.9.2'])
+    }
+  })
+})
+
+describe('benchmark', () => {
+  let dir = ''
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  const context = { described: { id: 'express' } }
+  const measure = async () => ({ report: { schema: 1 }, context })
+  const releases = { tools: [], skipped: [], results: {}, picker: {} }
+
+  async function written(against: string[], compare: (...args: unknown[]) => Promise<unknown>) {
+    dir = mkdtempSync(join(tmpdir(), 'inup-bench-report-'))
+    const out = join(dir, 'express.json')
+    await benchmark(
+      { fixtureId: 'express', runs: 2, out, workdir: dir, against },
+      { measure, compare }
+    )
+    return JSON.parse(readFileSync(out, 'utf8'))
+  }
+
+  it('times the build against the releases, and puts that in the report', async () => {
+    const calls: unknown[][] = []
+    const report = await written(['1.9.1'], async (...args) => {
+      calls.push(args)
+      return releases
+    })
+    expect(calls).toEqual([[['1.9.1'], context]])
+    expect(report).toEqual({ schema: 1, releases })
+  })
+
+  it('compares nothing without releases', async () => {
+    const report = await written([], () => Promise.reject(new Error('not asked for')))
+    expect(report).toEqual({ schema: 1 })
+  })
+
+  it('keeps the other timings when the comparison fails, and says why', async () => {
+    const report = await written(['1.9.1', '1.9.2'], () =>
+      Promise.reject(new Error('Command failed: hyperfine'))
+    )
+    const reason = 'Command failed: hyperfine'
+    expect(report.schema).toBe(1)
+    expect(report.releases.skipped).toEqual([
+      { id: 'inup@1.9.1', name: 'inup 1.9.1', reason },
+      { id: 'inup@1.9.2', name: 'inup 1.9.2', reason },
+    ])
+    expect(report.releases.tools).toEqual([])
+  })
+})
+
+describe('readArgs', () => {
+  it('hands on what the command line says', () => {
+    const args = ['--fixture', 'express', '--runs', '5', '--against', '1.9.1,1.9.2']
+    expect(readArgs([...args, '--out', 'x.json', '--workdir', '/w'])).toEqual({
+      fixtureId: 'express',
+      runs: 5,
+      out: resolve('x.json'),
+      workdir: resolve('/w'),
+      against: ['1.9.1', '1.9.2'],
+    })
+  })
+
+  it('compares with nothing and runs ten times when not told', () => {
+    const options = readArgs(['--fixture', 'vue-core'])
+    expect(options).toMatchObject({ runs: 10, against: [] })
+    expect(options.out).toBe(resolve('bench-results', 'vue-core.json'))
   })
 })
