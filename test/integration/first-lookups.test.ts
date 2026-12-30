@@ -9,15 +9,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  * registry may limit how often it is asked, and in the picker the first rows would come later.
  */
 
-const mocks = vi.hoisted(() => ({ home: '', request: vi.fn() }))
+const mocks = await vi.hoisted(async () => {
+  const { mkdtempSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const settings = mkdtempSync(join(tmpdir(), 'inup-first-settings-'))
+  return { home: '', settings, request: vi.fn() }
+})
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()
   return { ...actual, homedir: () => mocks.home }
 })
 vi.mock('env-paths', () => ({
-  // Nothing is remembered from one run to the next: every one of them is a first run.
-  default: () => ({ config: '/nowhere/config', cache: '/nowhere/cache' }),
+  default: () => ({ config: join(mocks.settings, 'config'), cache: join(mocks.settings, 'cache') }),
 }))
 vi.mock('../../src/shared/registry/version-checker', () => ({
   checkForUpdateAsync: async () => null,
@@ -55,6 +60,8 @@ describe('the lookups of a first run', () => {
   let report: string
 
   beforeEach(() => {
+    // Nothing is remembered from one run to the next: every one of them is a first run.
+    rmSync(mocks.settings, { recursive: true, force: true })
     root = mkdtempSync(join(tmpdir(), 'inup-first-lookups-'))
     mocks.home = join(root, 'home')
     mkdirSync(mocks.home)
@@ -116,6 +123,7 @@ describe('the lookups of a first run', () => {
     restoreNpmConfig()
     setEtagCacheRoot(null)
     rmSync(root, { recursive: true, force: true })
+    rmSync(mocks.settings, { recursive: true, force: true })
     process.exitCode = originalExitCode
   })
 
