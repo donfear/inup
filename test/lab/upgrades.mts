@@ -405,13 +405,14 @@ function compare(
 }
 
 /** Declared ranges inup does not handle that newer versions are outside of. */
-function outdatedButSkipped(one: UpgradeCase): string[] {
+export function outdatedButSkipped(one: UpgradeCase): string[] {
   return one.manifests.flatMap((manifest) =>
     manifest.declares
       .filter((declaration) => {
         const { name, spec, type } = declaration
         if (manifest.linked || type === 'peerDependencies') return false
         if (isLocal(one, manifest, declaration)) return false
+        if (matches(name, one.ignore) || (one.only && !matches(name, one.only))) return false
         const known = Object.keys(one.packages[name] ?? {})
         if (spec.startsWith('catalog:')) {
           return !one.catalogs.some(

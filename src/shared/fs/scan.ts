@@ -46,6 +46,11 @@ export interface PackageJsonScanOptions {
    */
   onLinkOutside?: (relativePath: string) => void
   /**
+   * Called with each folder that can't be listed, and the error code: whatever it holds is not
+   * found. Not with one that is gone, or that turns out to be a file.
+   */
+  onUnreadableDir?: (path: string, reason: string) => void
+  /**
    * Called with every link in the folders that are read, wherever it leads and whether or not it is
    * excluded. Not with one named node_modules or .git.
    */
@@ -291,20 +296,36 @@ export async function findAllPackageJsonFilesAsync(
     }
   }
 
+  /** Asks again what keeps a folder from being listed: only a folder that failed gets here. */
+  async function reportUnreadable(dir: string): Promise<void> {
+    const code = await fsPromises.readdir(dir).then(
+      () => undefined,
+      (error: NodeJS.ErrnoException) => error.code
+    )
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      options.onUnreadableDir?.(dir, code ?? 'the listing failed')
+    }
+  }
+
   async function processDirectory({ path: dir, realPath: known, depth }: Folder): Promise<void> {
     if (depth > maxDepth) {
       return
     }
     const realPath = await (known ?? realPathOf(dir))
-    if (realPath === null || visitedPaths.has(realPath)) {
+    if (realPath === null) {
+      await reportUnreadable(dir)
+      return
+    }
+    if (visitedPaths.has(realPath)) {
       return
     }
     visitedPaths.add(realPath)
 
     const entries = await listFolder(dir)
     // A folder that can't be listed still counts. One that has no real path doesn't.
-    if (!entries && (await realPathOf(dir)) === null) {
-      return
+    if (!entries) {
+      await reportUnreadable(dir)
+      if ((await realPathOf(dir)) === null) return
     }
 
     directoriesScanned++

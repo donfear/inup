@@ -1235,3 +1235,72 @@ describe('render-pr-body with vulnerabilities that no upgrade on offer fixes', (
     expect(body).toContain('No upgrades were found.')
   })
 })
+
+describe('render-pr-body with what inup did not check', () => {
+  const report = (more: object) => ({ summary: { outdated: 0 }, outdated: [], ...more }) as any
+
+  // The script runs where it was checked out to, so paths are shown from there.
+  const at = (path: string) => join(process.cwd(), path)
+
+  it('names the declarations that were not checked, and claims nothing', async () => {
+    const skipped = [
+      { name: 'x', current: '1.x', packageJsonPath: at('package.json'), reason: 'r' },
+      { name: 'x', current: '1.x', packageJsonPath: at('a/package.json'), reason: 'r' },
+      { name: 'y', current: 'catalog:', packageJsonPath: at('package.json'), reason: 'r' },
+    ]
+
+    const body = await renderPrBody(report({ skipped }))
+
+    expect(body).toContain('Not checked for updates, **2** package(s): `x`, `y`.')
+    expect(body).not.toContain('Everything is up to date')
+  })
+
+  it('says nothing about a range under peerDependencies', async () => {
+    const peer = { type: 'peerDependencies', packageJsonPath: at('package.json'), reason: 'r' }
+
+    const body = await renderPrBody(
+      report({ skipped: [{ ...peer, name: 'react', current: '^17 || ^18' }] })
+    )
+
+    expect(body).not.toContain('Not checked')
+    expect(body).toContain('Everything is up to date')
+  })
+
+  it('names a peer whose catalog reference leads nowhere', async () => {
+    const skipped = [
+      { name: 'react', current: 'catalog:', type: 'peerDependencies', reason: 'r' },
+      { name: 'vue', current: '3.x', type: 'peerDependencies', reason: 'r' },
+    ]
+
+    const body = await renderPrBody(report({ skipped }))
+
+    expect(body).toContain('Not checked for updates, **1** package(s): `react`.')
+  })
+
+  it('warns about folders that could not be opened', async () => {
+    const unreadableFolders = [{ path: at('data'), reason: 'EACCES' }]
+
+    const body = await renderPrBody(report({ unreadableFolders }))
+
+    expect(body).toContain('**1** folder(s) could not be opened')
+    expect(body).toContain('data')
+    expect(body).not.toContain('Everything is up to date')
+  })
+
+  it('names the folder of the run by a dot', async () => {
+    const unreadableFolders = [{ path: process.cwd(), reason: 'EACCES' }]
+
+    const body = await renderPrBody(report({ unreadableFolders }))
+
+    expect(body).toContain('could not be opened, so packages in them were not checked: `.`.')
+  })
+
+  it('calls the files by what they are', async () => {
+    const unreadable = [{ packageJsonPath: at('pnpm-workspace.yaml'), reason: 'r' }]
+
+    const body = await renderPrBody(report({ unreadable }))
+
+    expect(body).toContain('**1** file(s) could not be read')
+    expect(body).toContain('pnpm-workspace.yaml')
+  })
+})

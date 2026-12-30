@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({
   scanResult: vi.fn(),
   getCooldownDiagnostics: vi.fn(() => null),
   getUnreadableManifests: vi.fn(() => []),
+  getUnreadableFolders: vi.fn(() => []),
+  getSkippedDependencies: vi.fn(() => []),
   getIgnoredPackages: vi.fn(() => ['left-out']),
   streamOutdatedPackages: vi.fn(),
   getOutdatedPackagesOnly: vi.fn(),
@@ -44,6 +46,8 @@ vi.mock('../../../../src/features/upgrade/package-detector', () => ({
     hasPackageJson = mocks.hasPackageJson
     getCooldownDiagnostics = mocks.getCooldownDiagnostics
     getUnreadableManifests = mocks.getUnreadableManifests
+    getUnreadableFolders = mocks.getUnreadableFolders
+    getSkippedDependencies = mocks.getSkippedDependencies
     getIgnoredPackages = mocks.getIgnoredPackages
     installPlaces = mocks.installPlaces
   },
@@ -221,6 +225,8 @@ describe('HeadlessRunner.run', () => {
       failed: 0,
       auditFailed: 0,
       unreadable: 0,
+      unreadableFolders: 0,
+      skipped: 0,
       applied: 0,
     })
     expect(report.outdated).toHaveLength(1)

@@ -11,6 +11,7 @@ import { type InteractiveSessionHandle, SelectionList, SortedReveal } from '../f
 import {
   PackageDetector,
   PackageUpgrader,
+  uncheckedSummary,
   VerifiedUpgrade,
   type VerifyOptions,
 } from '../features/upgrade'
@@ -221,16 +222,18 @@ export class UpgradeRunner {
         const { unfixed, unaudited } = await this.findUnfixed(latestPackages, selection, notices)
         const notOffered = notOfferedLines(latestPackages)
         ConsoleUtils.clearProgress()
-        const unreadable = this.detector.getUnreadableManifests().length
-        // Neither a failed registry lookup nor a file that can't be read says anything about
-        // whether its packages are current.
-        const unchecked = [
-          ...(progress.failed > 0 ? [`${progress.failed} package(s) could not be checked`] : []),
-          ...(unreadable > 0 ? [`${unreadable} package.json file(s) could not be read`] : []),
-        ].join(' and ')
+        // Nothing that was not checked says anything about whether it is current.
+        const unchecked = uncheckedSummary({
+          failed: progress.failed,
+          skipped: this.detector.getSkippedDependencies(),
+          unreadable: this.detector.getUnreadableManifests(),
+          unreadableFolders: this.detector.getUnreadableFolders(),
+        })
         if (unchecked) {
-          const why = unreadable === 0 ? ' — the registry lookup failed' : ''
-          console.log(chalk.yellow(`⚠️  No updates found, but ${unchecked}${why}.`))
+          // Said only when the lookups are all there is to it.
+          const lookups = `No updates found, but ${progress.failed} package(s) could not be checked`
+          const why = unchecked === lookups ? ' — the registry lookup failed' : ''
+          console.log(chalk.yellow(`⚠️  ${unchecked}${why}.`))
         } else if (unfixed.length > 0 || notOffered.length > 0) {
           console.log(chalk.yellow('No updates found.'))
         } else if (notices.length === 0) {

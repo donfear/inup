@@ -74,6 +74,8 @@ export const fullReport = (): HeadlessReport =>
       heldByCooldown: 1,
       failed: 1,
       unreadable: 1,
+      unreadableFolders: 1,
+      skipped: 1,
       applied: 1,
     },
     outdated: [
@@ -153,6 +155,17 @@ export const fullReport = (): HeadlessReport =>
       },
     ],
     unreadable: [{ packageJsonPath: '/repo/b/package.json', reason: 'Unexpected token' }],
+    unreadableFolders: [{ path: '/repo/data', reason: 'EACCES' }],
+    skipped: [
+      {
+        name: 'loose',
+        current: '1.x',
+        type: 'dependencies',
+        packageJsonPath: '/repo/pnpm-workspace.yaml',
+        catalog: 'old',
+        reason: 'not a single version, so inup leaves it as written',
+      },
+    ],
     notInstalled: [
       { packageJsonPath: '/repo/templates/a/package.json', reason: 'neverInstalled' },
       { packageJsonPath: '/repo/tools/x/package.json', reason: 'refusedByYarn' },

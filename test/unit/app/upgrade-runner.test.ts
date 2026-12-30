@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   hasPackageJson: vi.fn(),
   getCooldownDiagnostics: vi.fn(() => null),
   getUnreadableManifests: vi.fn(() => []),
+  getUnreadableFolders: vi.fn(() => []),
+  getSkippedDependencies: vi.fn(() => []),
   selectPackagesToUpgradeProgressive: vi.fn(),
   confirmUpgrade: vi.fn(),
   upgradePackages: vi.fn(),
@@ -41,6 +43,8 @@ vi.mock('../../../src/features/upgrade/package-detector', () => ({
     getCooldownDiagnostics = mocks.getCooldownDiagnostics
     installPlaces = 'the places of the scan'
     getUnreadableManifests = mocks.getUnreadableManifests
+    getUnreadableFolders = mocks.getUnreadableFolders
+    getSkippedDependencies = mocks.getSkippedDependencies
   },
 }))
 
@@ -857,6 +861,27 @@ describe('UpgradeRunner terminal handoff', () => {
     await new UpgradeRunner({ cwd: '/repo' }).run()
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('up to date'))
     expect(mocks.upgradePackages).not.toHaveBeenCalled()
+    logSpy.mockRestore()
+  })
+
+  it('still says "up to date" beside a peer range that was left as written', async () => {
+    mocks.streamOutdatedPackages.mockImplementation(async (onEvent: any) => {
+      onEvent({
+        type: 'complete',
+        payload: {
+          packages: [],
+          progress: { resolved: 0, total: 0, failed: 0, isLoading: false },
+        },
+      })
+    })
+    mocks.getOutdatedPackagesOnly.mockReturnValue([])
+    mocks.getSkippedDependencies.mockReturnValueOnce([
+      { name: 'react', current: '^17 || ^18', type: 'peerDependencies', reason: 'r' },
+    ] as any)
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    await new UpgradeRunner({ cwd: '/repo' }).run()
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('up to date'))
     logSpy.mockRestore()
   })
 
