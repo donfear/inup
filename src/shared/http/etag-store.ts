@@ -165,7 +165,7 @@ export function etagFileFor(key: string): string | null {
 }
 
 /** Persist an entry. Best-effort; failures are ignored. */
-export function writeEtag(key: string, etag: string, data: PackageVersionData): void {
+export function writeEtag(key: string, etag: string, data: object): void {
   if (!enabled || !etag) return
   try {
     writeFileSync(fileFor(key), JSON.stringify({ etag, data }))
