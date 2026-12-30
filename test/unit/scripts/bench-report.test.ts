@@ -463,6 +463,9 @@ describe('renderReleases', () => {
     const [without, withIt] = summary.split('### With the security audit on')
     expect(without).not.toContain('Audit on')
     expect(withIt).toContain('no other tool has an audit')
+    expect(withIt).toContain(
+      "These runs wait for npm's advisory service, whose speed varies. Each cell is the median, with the fastest and the slowest run in brackets."
+    )
     for (const title of ['listing, first run', 'listing, repeat run', 'picker, first run']) {
       expect(withIt).toContain(`| Audit on: ${title} |`)
     }
@@ -474,7 +477,7 @@ describe('renderReleases', () => {
 
   it('says which runs do not count, where the advisory service did not answer', () => {
     const summary = renderReleases([audited])
-    const why = 'the advisory request failed'
+    const why = 'the advisory request failed or did not finish'
     expect(summary).toContain(
       `- this build on expressjs/express, listing, repeat run: 2 runs left out, ${why}`
     )
@@ -489,6 +492,25 @@ describe('renderReleases', () => {
     expect(summary).toContain('| this build | 1.50 s [1.48–1.53] | – |')
     expect(summary).toContain('- with the audit on, vuejs/core: `Command failed: x`')
     expect(renderReleases([compared])).not.toContain('security audit')
+  })
+
+  it('shows what was measured before a part failed, and says why the rest is not there', () => {
+    const { results } = audited.releases.audit
+    const part = {
+      ...express,
+      releases: {
+        ...releases,
+        picker: {},
+        reason: 'y was still busy',
+        audit: { results, picker: {}, reason: 'x was still busy' },
+      },
+    }
+    const summary = renderReleases([part])
+    expect(summary).toContain('| inup 1.9.1 | 1.00 s (build +20 %) |')
+    expect(summary).toContain('| inup 1.9.1 | 1.00 s [0.98–1.03] (build +50 %) |')
+    expect(summary).toContain('- the rest on expressjs/express: `y was still busy`')
+    expect(summary).toContain('- with the audit on, expressjs/express: `x was still busy`')
+    expect(summary).toContain('listing, repeat run: 2 runs left out')
   })
 
   it('says nothing without releases', () => {

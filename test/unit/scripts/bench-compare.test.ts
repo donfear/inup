@@ -611,28 +611,46 @@ describe('runs that do not count', () => {
   it('are left out of the picker figures too', async () => {
     workdir = mkdtempSync(join(tmpdir(), 'inup-bench-rounds-'))
     let clock = 0
-    const measure = async (argv: string[], { voidIf }: { voidIf?: RegExp }) => {
+    const measure = async (argv: string[], { audit }: { audit?: boolean }) => {
       clock++
-      return voidIf && argv[0] === 'inup@1.9.1' ? null : clock
+      return audit && argv[0] === 'inup@1.9.1' ? null : clock
     }
     const results = await timePickers(tools, {
       ...{ cwd: '/', runs: 2, mode: 'cold', workdir },
-      ...{ measure, voidIf: /Audit failed/ },
+      ...{ measure, audit: true },
     })
     expect(results.inup.times).toEqual([3, 6])
     expect(results.inup).not.toHaveProperty('failed')
     expect(results['inup@1.9.1']).toEqual({ failed: 2 })
   })
 
-  it.skipIf(process.platform === 'win32')('is what a picker that says so is timed as', async () => {
+  /** A picker whose status line says these, one after the other. */
+  const drawing = (...texts: string[]) => {
     workdir = mkdtempSync(join(tmpdir(), 'inup-bench-picker-'))
-    const time = (text: string) =>
-      timePicker(['sh', '-c', `printf '\\033[33m${text}\\033[0m'; sleep 30`], {
-        ...{ cwd: workdir, box: workdir, idleMs: 300 },
-        voidIf: /Audit failed/,
-      })
-    expect(await time('Audit failed for 2 of 40')).toBeNull()
-    expect(await time('Audit 40/40')).toEqual(expect.any(Number))
+    // Each in a write of its own, as they come, so that one can be cut in two.
+    const script = texts.map((text) => `printf '${text}'; sleep 0.05`)
+    return timePicker(['sh', '-c', `${script.join('; ')}; sleep 30`], {
+      ...{ cwd: workdir, box: workdir, idleMs: 300 },
+      audit: true,
+    })
+  }
+
+  // The advisory service is given longer than a picker has to go quiet.
+  it.skipIf(process.platform === 'win32').each([
+    ['failed', ['Audit failed']],
+    ['failed for some', ['Audit 0/40', '\\033[33mAudit failed for 2 of 40\\033[0m']],
+    ['did not finish', ['Audit 0/40']],
+    ['did not finish for the rows that came last', ['Audit 12/12', 'Audit 12/40']],
+    ['is cut in two on the way', ['Audit 4/4', '0']],
+  ])('are picker runs whose audit %s', async (_, texts) => {
+    expect(await drawing(...texts)).toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    ['finished', ['Audit 0/40', 'Audit 12/40', '\\033[33mAudit 40/40\\033[0m']],
+    ['finished, among what else is said of it', ['Auditing packages... (0/40 checked)']],
+  ])('are not picker runs whose audit %s', async (_, texts) => {
+    expect(await drawing(...texts)).toEqual(expect.any(Number))
   })
 })
 
@@ -642,14 +660,14 @@ describe('compareReleases, with the audit on', () => {
   const described = { id: 'express', repo: 'expressjs/express', pm: 'npm', workspaces: false }
 
   /** Runs the real rounds, with stand-ins that write what a run of inup would. */
-  function compare(broken = false) {
+  function compare(broken: { listing?: boolean; picker?: string } = {}) {
     workdir = mkdtempSync(join(tmpdir(), 'inup-bench-audit-'))
     const listed: string[][] = []
     const opened: string[] = []
     let clock = 0
     const measure = ({ tools, out }: any) => {
       const audited = basename(out).startsWith('hyperfine-express-audit-')
-      if (audited && broken) throw new Error('Command failed: hyperfine')
+      if (audited && broken.listing) throw new Error('Command failed: hyperfine')
       listed.push(tools.map((tool: any) => tool.command))
       return tools.map((tool: any) => {
         const failed = audited && tool.id === 'inup@1.9.1'
@@ -675,14 +693,18 @@ describe('compareReleases, with the audit on', () => {
         trial: () => 3,
         tryPicker: async () => 1,
         inTurns: (tools: any, options: any) => timeInTurns(tools, { ...options, measure }),
-        pickers: (tools: any, options: any) =>
-          timePickers(tools, {
+        pickers: (tools: any, options: any) => {
+          if (`${basename(options.workdir)} ${options.mode}` === broken.picker) {
+            return Promise.reject(new Error('x was still busy after 180 s'))
+          }
+          return timePickers(tools, {
             ...options,
             measure: async (argv: string[]) => {
               opened.push(argv.join(' '))
               return 1
             },
-          }),
+          })
+        },
       }
     )
     return { result, listed, opened }
@@ -735,9 +757,24 @@ describe('compareReleases, with the audit on', () => {
   })
 
   it('keeps the rows without the audit when those with it fail, and says why', async () => {
-    const { audit, results } = await compare(true).result
-    expect(audit).toEqual({ reason: 'Command failed: hyperfine' })
+    const { audit, results } = await compare({ listing: true }).result
+    expect(audit).toEqual({ reason: 'Command failed: hyperfine', results: {}, picker: {} })
     expect(Object.keys(results.cold)).toEqual(['inup', 'inup@1.9.1'])
+  })
+
+  it('keeps what was measured with the audit on when a picker then fails', async () => {
+    const { audit } = await compare({ picker: 'audit warm' }).result
+    expect(Object.keys(audit.results)).toEqual(['cold', 'warm'])
+    expect(Object.keys(audit.picker)).toEqual(['cold'])
+    expect(audit.reason).toBe('x was still busy after 180 s')
+  })
+
+  it('keeps what was measured without it too, and goes on to the audit', async () => {
+    const { results, picker, reason, audit } = await compare({ picker: 'against cold' }).result
+    expect(Object.keys(results)).toEqual(['cold', 'warm'])
+    expect(picker).toEqual({})
+    expect(reason).toBe('x was still busy after 180 s')
+    expect(Object.keys(audit.picker)).toEqual(['cold', 'warm'])
   })
 })
 

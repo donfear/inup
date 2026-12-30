@@ -429,14 +429,15 @@ export function renderReleases(results) {
       if (id === 'inup' || build === undefined) return text
       return `${text} (build ${difference(build, own.median)})`
     }
-  const gaps = compared.flatMap(({ fixture, releases }) =>
-    rows
+  const gaps = compared.flatMap(({ fixture, releases }) => [
+    ...rows
       .filter((row) => row.id !== 'inup' && !releases.tools.some((tool) => tool.id === row.id))
       .map((row) => {
         const reason = releases.skipped.find((one) => one.id === row.id)?.reason ?? 'not compared'
-        return `- ${row.name} on ${fixture.repo}: \`${reason.replaceAll('`', "'")}\``
-      })
-  )
+        return `- ${row.name} on ${fixture.repo}: ${asCode(reason)}`
+      }),
+    ...(releases.reason ? [`- the rest on ${fixture.repo}: ${asCode(releases.reason)}`] : []),
+  ])
   return [
     '### This build against earlier releases',
     `Median of ${compared[0].runs} runs on the same machine, taken in turns, each release with its own native core. "build +20 %" says that this build takes 20 % longer than that release. Not published.`,
@@ -462,6 +463,9 @@ export function renderReleases(results) {
   ].join('\n\n')
 }
 
+/** A reason as inline code: it quotes what a program said. */
+const asCode = (text) => `\`${text.replaceAll('`', "'")}\``
+
 const AUDIT_TIMINGS = [
   ['listing, first run', (audit) => audit?.results?.cold],
   ['listing, repeat run', (audit) => audit?.results?.warm],
@@ -474,20 +478,22 @@ function renderAudit(compared, { rows, table, seconds }) {
   if (!compared.some(({ releases }) => releases.audit)) return []
   const notes = compared.flatMap(({ fixture, releases }) => {
     const { reason } = releases.audit ?? {}
-    if (reason) return [`- with the audit on, ${fixture.repo}: \`${reason.replaceAll('`', "'")}\``]
-    return AUDIT_TIMINGS.flatMap(([title, of]) =>
+    const leftOut = AUDIT_TIMINGS.flatMap(([title, of]) =>
       rows.flatMap((row) => {
         const failed = of(releases.audit)?.[row.id]?.failed
         if (!failed) return []
         const name = row.id === 'inup' ? 'this build' : row.name
         const runs = plural(failed, 'run', 'runs')
-        return [`- ${name} on ${fixture.repo}, ${title}: ${runs} left out, the advisory request failed`]
+        const why = 'the advisory request failed or did not finish'
+        return [`- ${name} on ${fixture.repo}, ${title}: ${runs} left out, ${why}`]
       })
     )
+    const stopped = reason ? [`- with the audit on, ${fixture.repo}: ${asCode(reason)}`] : []
+    return [...stopped, ...leftOut]
   })
   return [
     '### With the security audit on, inup against inup',
-    'inup as it runs by default, this build and the releases only: no other tool has an audit, so none of this compares with the tables of the tools. npm\'s advisory service answers in these runs and is not always as quick: the median, and in brackets the fastest and the slowest run, in seconds.',
+    "inup as it runs by default, this build and the releases only: no other tool has an audit, so none of this compares with the tables of the tools. These runs wait for npm's advisory service, whose speed varies. Each cell is the median, with the fastest and the slowest run in brackets.",
     ...AUDIT_TIMINGS.map(([title, of]) =>
       table(
         `Audit on: ${title}`,
