@@ -113,13 +113,13 @@ Then ask: "Fix the vulnerable packages" or "Move us to Vite 8". The agent runs `
 <!-- BENCHMARK:START -->
 ## Speed
 
-On a first run, inup lists outdated dependencies up to 9× faster than npm-check-updates and up to 2× faster than taze on these repositories.
+On a first run, inup lists outdated dependencies up to 9× faster than npm-check-updates and up to 3× faster than taze on these repositories.
 
 How long each tool takes, on public repositories pinned to a commit, to list every outdated dependency and to open its picker with every update loaded. Lower is better.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/speed-dark.svg">
-  <img alt="First-run times in seconds. expressjs/express: inup 0.23 s, npm-check-updates 0.46 s, taze 0.31 s, syncpack 0.32 s, npm-check 0.75 s, npm outdated 0.60 s; vuejs/core: inup 0.48 s, npm-check-updates 1.93 s, taze 0.68 s, syncpack 1.01 s, pnpm outdated 0.83 s; TanStack/query: inup 0.79 s, npm-check-updates 7.45 s, taze 2.18 s, syncpack 2.80 s, pnpm outdated 2.79 s; vendurehq/vendure: inup 0.99 s, npm-check-updates 2.51 s, taze 2.45 s, syncpack 3.20 s, bun outdated 1.05 s; backstage/backstage: inup 1.21 s, npm-check-updates 8.60 s, taze 2.18 s, syncpack 3.26 s" src="docs/benchmark/speed-light.svg">
+  <img alt="First-run times in seconds. expressjs/express: inup 0.22 s, npm-check-updates 0.50 s, taze 0.26 s, syncpack 0.35 s, npm-check 0.84 s, npm outdated 0.71 s; vuejs/core: inup 0.44 s, npm-check-updates 2.24 s, taze 1.05 s, syncpack 1.01 s, pnpm outdated 0.92 s; TanStack/query: inup 0.65 s, npm-check-updates 6.19 s, taze 1.50 s, syncpack 2.01 s, pnpm outdated 2.13 s; vendurehq/vendure: inup 0.94 s, npm-check-updates 2.58 s, taze 3.20 s, syncpack 3.09 s, bun outdated 0.94 s; backstage/backstage: inup 1.03 s, npm-check-updates 6.87 s, taze 2.68 s, syncpack 3.38 s" src="docs/benchmark/speed-light.svg">
 </picture>
 
 <details>
@@ -131,21 +131,21 @@ Each tool prints every outdated dependency and exits.
 
 | First run | [expressjs/express](https://github.com/expressjs/express/tree/0dee2c52c7c873498f8ed7d8ee4ddd0a04d3ada8)<br><sub>1 package.json · 44 dependencies</sub> | [vuejs/core](https://github.com/vuejs/core/tree/65eae178383289b6a9f93505ab85017460f72395)<br><sub>22 package.json files · 69 dependencies</sub> | [TanStack/query](https://github.com/TanStack/query/tree/ce77be5e15c695df9d4d9122caf9256d334433ba)<br><sub>105 package.json files · 190 dependencies</sub> | [vendurehq/vendure](https://github.com/vendurehq/vendure/tree/1dcaf0ee504675f3462d6302c23ff9f16beb2773)<br><sub>54 package.json files · 323 dependencies</sub> | [backstage/backstage](https://github.com/backstage/backstage/tree/76b0c7a48ef737b1a46342c29269827715d70684)<br><sub>269 package.json files · 591 dependencies</sub> |
 | :-- | --: | --: | --: | --: | --: |
-| inup | **0.23 s** | **0.48 s** | **0.79 s** | **0.99 s** | **1.21 s** |
-| npm-check-updates | 0.46 s | 1.93 s | 7.45 s | 2.51 s | 8.60 s |
-| taze | 0.31 s | 0.68 s | 2.18 s | 2.45 s | 2.18 s |
-| syncpack | 0.32 s | 1.01 s | 2.80 s | 3.20 s | 3.26 s |
-| npm-check | 0.75 s | — | — | — | — |
-| npm / pnpm / bun outdated | 0.60 s | 0.83 s | 2.79 s | 1.05 s | — |
+| inup | **0.22 s** | **0.44 s** | **0.65 s** | **0.94 s** | **1.03 s** |
+| npm-check-updates | 0.50 s | 2.24 s | 6.19 s | 2.58 s | 6.87 s |
+| taze | 0.26 s | 1.05 s | 1.50 s | 3.20 s | 2.68 s |
+| syncpack | 0.35 s | 1.01 s | 2.01 s | 3.09 s | 3.38 s |
+| npm-check | 0.84 s | — | — | — | — |
+| npm / pnpm / bun outdated | 0.71 s | 0.92 s | 2.13 s | 0.94 s | — |
 
 | Repeat run | [expressjs/express](https://github.com/expressjs/express/tree/0dee2c52c7c873498f8ed7d8ee4ddd0a04d3ada8) | [vuejs/core](https://github.com/vuejs/core/tree/65eae178383289b6a9f93505ab85017460f72395) | [TanStack/query](https://github.com/TanStack/query/tree/ce77be5e15c695df9d4d9122caf9256d334433ba) | [vendurehq/vendure](https://github.com/vendurehq/vendure/tree/1dcaf0ee504675f3462d6302c23ff9f16beb2773) | [backstage/backstage](https://github.com/backstage/backstage/tree/76b0c7a48ef737b1a46342c29269827715d70684) |
 | :-- | --: | --: | --: | --: | --: |
-| inup | 0.13 s | 0.17 s | 0.37 s | 0.40 s | 0.78 s |
-| npm-check-updates | 0.47 s | 1.89 s | 7.60 s | 2.48 s | 8.75 s |
-| taze | 0.06 s | 0.13 s | **0.36 s** | 0.48 s | 0.71 s |
-| syncpack | **0.03 s** | **0.11 s** | 0.37 s | 0.51 s | **0.44 s** |
-| npm-check | 0.76 s | — | — | — | — |
-| npm / pnpm / bun outdated | 0.46 s | 0.11 s | 3.62 s | **0.07 s** | — |
+| inup | 0.15 s | 0.21 s | 0.27 s | 0.38 s | 0.57 s |
+| npm-check-updates | 0.51 s | 2.18 s | 6.25 s | 2.61 s | 6.76 s |
+| taze | 0.07 s | 0.19 s | **0.27 s** | 0.44 s | 0.70 s |
+| syncpack | **0.04 s** | **0.15 s** | 0.29 s | 0.55 s | **0.45 s** |
+| npm-check | 0.85 s | — | — | — | — |
+| npm / pnpm / bun outdated | 0.55 s | 0.20 s | 2.77 s | **0.07 s** | — |
 
 ### Opening the picker
 
@@ -153,23 +153,23 @@ Each tool's interactive list of updates, timed until every update is loaded.
 
 | First run | [expressjs/express](https://github.com/expressjs/express/tree/0dee2c52c7c873498f8ed7d8ee4ddd0a04d3ada8) | [vuejs/core](https://github.com/vuejs/core/tree/65eae178383289b6a9f93505ab85017460f72395) | [TanStack/query](https://github.com/TanStack/query/tree/ce77be5e15c695df9d4d9122caf9256d334433ba) | [vendurehq/vendure](https://github.com/vendurehq/vendure/tree/1dcaf0ee504675f3462d6302c23ff9f16beb2773) | [backstage/backstage](https://github.com/backstage/backstage/tree/76b0c7a48ef737b1a46342c29269827715d70684) |
 | :-- | --: | --: | --: | --: | --: |
-| inup | **0.29 s** | **0.51 s** | **0.89 s** | 1.04 s | **1.40 s** |
-| npm-check-updates | 0.48 s | — | — | — | — |
-| taze | 0.34 s | 0.72 s | 3.22 s | 2.04 s | 3.28 s |
-| syncpack | 0.34 s | 0.94 s | 2.52 s | 2.97 s | 3.16 s |
-| npm-check | 0.74 s | — | — | — | — |
-| pnpm / bun update -i / yarn upgrade-interactive | — | 0.85 s | 2.79 s | **1.01 s** | 7.64 s |
+| inup | **0.33 s** | **0.57 s** | **0.70 s** | 1.08 s | **1.19 s** |
+| npm-check-updates | 0.51 s | — | — | — | — |
+| taze | 0.37 s | 1.20 s | 1.71 s | 3.26 s | 1.69 s |
+| syncpack | 0.35 s | 1.03 s | 2.01 s | 3.06 s | 3.26 s |
+| npm-check | 0.88 s | — | — | — | — |
+| pnpm / bun update -i / yarn upgrade-interactive | — | 0.95 s | 2.09 s | **0.91 s** | 8.57 s |
 
 | Repeat run | [expressjs/express](https://github.com/expressjs/express/tree/0dee2c52c7c873498f8ed7d8ee4ddd0a04d3ada8) | [vuejs/core](https://github.com/vuejs/core/tree/65eae178383289b6a9f93505ab85017460f72395) | [TanStack/query](https://github.com/TanStack/query/tree/ce77be5e15c695df9d4d9122caf9256d334433ba) | [vendurehq/vendure](https://github.com/vendurehq/vendure/tree/1dcaf0ee504675f3462d6302c23ff9f16beb2773) | [backstage/backstage](https://github.com/backstage/backstage/tree/76b0c7a48ef737b1a46342c29269827715d70684) |
 | :-- | --: | --: | --: | --: | --: |
-| inup | 0.20 s | 0.25 s | 0.53 s | 0.54 s | 0.99 s |
-| npm-check-updates | 0.47 s | — | — | — | — |
-| taze | **0.09 s** | 0.15 s | **0.42 s** | **0.47 s** | **0.81 s** |
-| syncpack | 0.33 s | 0.98 s | 2.56 s | 2.98 s | 3.12 s |
-| npm-check | 0.76 s | — | — | — | — |
-| pnpm / bun update -i / yarn upgrade-interactive | — | **0.13 s** | 3.47 s | 0.93 s | 2.66 s |
+| inup | 0.28 s | 0.33 s | 0.38 s | 0.54 s | **0.82 s** |
+| npm-check-updates | 0.57 s | — | — | — | — |
+| taze | **0.10 s** | 0.23 s | **0.31 s** | **0.45 s** | 0.83 s |
+| syncpack | 0.38 s | 0.98 s | 2.02 s | 3.01 s | 3.32 s |
+| npm-check | 0.89 s | — | — | — | — |
+| pnpm / bun update -i / yarn upgrade-interactive | — | **0.21 s** | 2.64 s | 0.88 s | 3.01 s |
 
-<sub>First run: every cache the tool keeps is emptied before each run. Repeat run: caches kept. Median of 10 runs per tool on GitHub Actions ubuntu24 20261129.29.1, 4 CPUs, Node v24.22.3, 30 Dec 2026; listing timed with [hyperfine](https://github.com/sharkdp/hyperfine) 1.20.0. Pickers run in a 160×50 terminal and count as loaded at the last thing they draw or write to their cache before 5 s of quiet, so rows fetched off screen count too. inup runs with `--no-audit`: the other tools don't check for vulnerabilities, so it skips its check too. inup runs on its native (Rust) core, built from the same commit. Fastest in **bold**.</sub>
+<sub>First run: every cache the tool keeps is emptied before each run. Repeat run: caches kept. Median of 10 runs per tool on GitHub Actions ubuntu24 20261129.29.1, 4 CPUs, Node v24.22.3, 31 Dec 2026; listing timed with [hyperfine](https://github.com/sharkdp/hyperfine) 1.20.0. Pickers run in a 160×50 terminal and count as loaded at the last thing they draw or write to their cache before 5 s of quiet, so rows fetched off screen count too. inup runs with `--no-audit`: the other tools don't check for vulnerabilities, so it skips its check too. inup runs on its native (Rust) core, built from the same commit. Fastest in **bold**.</sub>
 
 </details>
 
