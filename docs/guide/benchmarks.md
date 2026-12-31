@@ -45,7 +45,7 @@ Each repository is installed with its own package manager, with install scripts 
 ## Where tools differ
 
 - inup checks every dependency for known vulnerabilities by default. None of the other tools does, so inup runs here with `--no-audit`. The check asks npm's advisory service about the declared versions, which takes about 0.2 seconds to answer: on a small repository a normal run takes about that much longer, and on a large one the check runs while the registry lookups do. When a declared version is vulnerable, inup asks again about the newer ones once it has looked up the vulnerable packages, which adds a second request to the run. A repeated run of the same project sends that one at the start.
-- inup runs on its native core here. A fresh `npm i inup` doesn't include it: inup downloads it (about 1.5 MB) the first time you open the picker and uses it on every run after that, `--json` included. Until then inup runs on its TypeScript core.
+- inup runs on its native core here, as an installed inup does: the core for your platform is installed together with it.
 - taze looks versions up through its own metadata service (`npm.antfu.dev`) by default. On a repeat run it reuses what it fetched in the last 30 minutes without contacting the registry. inup revalidates each package with the registry on every run, so a version published a minute ago is already in the report.
 - npm-check-updates keeps no cache by default, so its repeat runs take as long as its first runs.
 - syncpack shows how old each version is, so it downloads each package's full registry document, publish dates included, which is several times larger than the version list the other tools ask for. On a repeat run it reuses what it fetched in the last 30 minutes.

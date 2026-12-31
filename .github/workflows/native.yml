@@ -87,4 +87,7 @@ jobs:
       - name: Build with pinned native cores
         run: |
           pnpm build
+          node scripts/publish-native.mjs --declare
           node scripts/publish-native.mjs --check-pins
+      - name: Dry-run publish of inup
+        run: pnpm publish --dry-run --no-git-checks --tag next

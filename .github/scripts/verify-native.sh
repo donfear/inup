@@ -1,38 +1,33 @@
 #!/usr/bin/env bash
 # Install a published inup the way users do and require its native core to work:
-# the first opt-in run downloads and verifies the core, the next one must use it.
+# it is installed with inup, so the very first run must use it. Then install it
+# without optional dependencies: the first run downloads and verifies the core,
+# the next one must use it.
 #
 #   verify-native.sh <version> [npm|pnpm|bun]
 set -euo pipefail
 version="$1"
 pm="${2:-npm}"
 # What to install; a local tarball can stand in for the registry version when testing this script
-# (pack it after scripts/publish-native.mjs has pinned the hashes, or no download happens).
+# (pack it after scripts/publish-native.mjs has pinned the hashes and declared the packages).
 spec="${INUP_INSTALL_SPEC:-inup@$version}"
 
 work="$(mktemp -d)"
-cd "$work"
-printf '{"name":"verify-native","private":true,"dependencies":{"semver":"7.0.0"}}\n' > package.json
+project() {
+  mkdir "$work/$1"
+  cd "$work/$1"
+  printf '{"name":"verify-native","private":true,"dependencies":{"semver":"7.0.0"}}\n' > package.json
+}
 
-case "$pm" in
-  npm) npm install --no-audit --no-fund "$spec" ;;
-  pnpm) npx -y pnpm@latest add "$spec" ;;
-  bun) bun add "$spec" ;;
-  *) echo "unknown package manager: $pm"; exit 2 ;;
-esac
-
-# A cache nobody has used: the download must happen here, not come from a
-# previous run. env-paths reads these per platform.
-cache="$work/cache-home"
-mkdir -p "$cache"
-export HOME="$cache" XDG_CACHE_HOME="$cache/.cache" LOCALAPPDATA="$cache/AppData/Local"
-
-node - <<'JS'
+# verify <installed|downloaded>: which way the core has to come.
+verify() {
+  node - "$1" <<'JS'
 const path = require('node:path')
 const root = path.dirname(require.resolve('inup/package.json', { paths: [process.cwd()] }))
 const core = require(path.join(root, 'dist/shared/registry/rust-core.js'))
 const logger = require(path.join(root, 'dist/shared/debug-logger.js'))
 logger.enableDebugLogging()
+const expected = process.argv[2]
 
 const fail = (message) => {
   console.error(message)
@@ -42,21 +37,52 @@ const fail = (message) => {
 }
 
 ;(async () => {
-  core.configureNativeCore({ enabled: true })
+  // As a scripted run starts: it never downloads.
+  core.configureNativeCore({ enabled: true, download: false })
   const first = core.activeCore()
-  const download = core.nativeCoreDownload()
-  if (!download) fail(`first opt-in run started no download (core: ${first})`)
-  await download
+  if (expected === 'installed') {
+    if (first !== 'native') fail('the first run did not use the native core installed with inup')
+  } else {
+    if (first !== 'js') fail('a native core was there before anything downloaded it')
+    core.configureNativeCore({ enabled: true })
+    core.activeCore()
+    const download = core.nativeCoreDownload()
+    if (!download) fail('the first opt-in run started no download')
+    await download
 
-  // A new process would re-resolve; reset this one to do the same.
-  core.setRustCoreEnvironment(null)
-  core.configureNativeCore({ enabled: true })
-  if (core.activeCore() !== 'native') fail('the downloaded native core did not load')
+    // A new process would re-resolve; reset this one to do the same.
+    core.setRustCoreEnvironment(null)
+    core.configureNativeCore({ enabled: true })
+    if (core.activeCore() !== 'native') fail('the downloaded native core did not load')
+  }
   if (!core.nativeTransport()) fail('the native core loaded without its transport')
-  console.log(`native core ok on ${process.platform}-${process.arch} (first run: ${first})`)
+  console.log(`native core ok on ${process.platform}-${process.arch} (${expected})`)
 })()
 JS
 
-# End to end through the CLI, now on the cached native core.
-npx inup --native --json -d . > report.json
-node -e "const r = require('./report.json'); if (!r.summary || r.summary.total < 1) process.exit(1); console.log('report', JSON.stringify(r.summary))"
+  # End to end through the CLI, now on the native core.
+  npx inup --json -d . > report.json
+  node -e "const r = require('./report.json'); if (!r.summary || r.summary.total < 1) process.exit(1); console.log('report', JSON.stringify(r.summary))"
+}
+
+project installed
+case "$pm" in
+  npm) npm install --no-audit --no-fund "$spec" ;;
+  pnpm) npx -y pnpm@latest add "$spec" ;;
+  bun) bun add "$spec" ;;
+  *) echo "unknown package manager: $pm"; exit 2 ;;
+esac
+
+project downloaded
+npm install --no-audit --no-fund --omit=optional "$spec"
+
+# A cache nobody has used: no core may come from a previous run. env-paths reads
+# these per platform.
+cache="$work/cache-home"
+mkdir -p "$cache"
+export HOME="$cache" XDG_CACHE_HOME="$cache/.cache" LOCALAPPDATA="$cache/AppData/Local"
+
+cd "$work/installed"
+verify installed
+cd "$work/downloaded"
+verify downloaded

@@ -1,8 +1,9 @@
 name: Verify published packages
 
 # Install inup@<version> from the registry the way users do, on every platform the
-# native core ships for, and require `--native` to work: the first opt-in run
-# downloads and verifies the core, the next one must use it.
+# native core ships for, and require the core to come with it: the very first run
+# must use it. Then once more without optional dependencies, where the first run
+# downloads and verifies the core and the next one must use it.
 on:
   workflow_call:
     inputs:
@@ -56,6 +57,7 @@ jobs:
           - { name: npm linux-x64-musl, host: ubuntu-latest, pm: npm, alpine: true }
           - { name: npm linux-arm64-musl, host: ubuntu-24.04-arm, pm: npm, alpine: true }
           - { name: npm darwin-arm64, host: macos-latest, pm: npm }
+          - { name: npm darwin-x64, host: macos-26-intel, pm: npm }
           - { name: npm win32-x64-msvc, host: windows-latest, pm: npm }
           - { name: npm win32-arm64-msvc, host: windows-11-arm, pm: npm }
     defaults:
@@ -74,8 +76,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         if: matrix.pm == 'bun'
 
-      # npm's metadata lags publishes by a minute or two, and the native core download
-      # reads the platform package's metadata: wait until every package lists this version.
+      # npm's metadata lags publishes by a minute or two, and an optional dependency that is not
+      # there yet is left out without an error: wait until every package lists this version.
       - name: Wait for the registry
         run: |
           packages="inup inup-darwin-arm64 inup-darwin-x64 inup-linux-x64-gnu inup-linux-arm64-gnu inup-linux-x64-musl inup-linux-arm64-musl inup-windows-x64 inup-windows-arm64"

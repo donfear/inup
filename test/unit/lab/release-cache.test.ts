@@ -12,6 +12,7 @@ interface Job {
   uses?: string
   permissions?: unknown
   'cache-mode'?: string
+  steps?: { run?: string }[]
 }
 interface Workflow {
   permissions?: unknown
@@ -94,6 +95,21 @@ describe('the native cores that get published', () => {
   it('are built by a workflow that asks for no access of its own', () => {
     expect(called).not.toHaveProperty('cache-mode')
     for (const job of Object.values(called.jobs)) expect(job).not.toHaveProperty('cache-mode')
+  })
+
+  // `pnpm build` refuses a package.json that the lockfile does not match, and without the packages in
+  // it inup would be published without its native cores.
+  it('become dependencies of inup after its last build, and are checked before it is published', () => {
+    const commands = (workflows['publish.yml'].jobs.publish.steps ?? [])
+      .flatMap(({ run }) => run?.split('\n') ?? [])
+      .map((command) => /^(pnpm build|pnpm publish|node .* --\S+)/.exec(command)?.[1])
+      .filter(Boolean)
+    expect(commands.slice(-4)).toEqual([
+      'pnpm build',
+      'node scripts/publish-native.mjs --declare',
+      'node scripts/publish-native.mjs --check-pins',
+      'pnpm publish',
+    ])
   })
 
   // Pull requests and main publish nothing, and would build Rust from nothing every time.

@@ -3,17 +3,23 @@
 // hashes into inup.
 //
 //   node scripts/publish-native.mjs --artifacts <dir> [--out <dir>] [--dry-run]
+//   node scripts/publish-native.mjs --declare
 //   node scripts/publish-native.mjs --check-pins
 //
 // - Refuses to publish anything unless every platform's addon is present.
 // - Skips versions already on the registry, so a failed publish job can simply
 //   be re-run.
 // - Prereleases (1.8.0-rc.0) go to the `next` dist-tag, releases to `latest`.
-// - Writes the sha512 of every platform's addon to PIN_FILE. inup downloads and
-//   loads only the addons pinned there, so build inup after this. For a version
-//   already on the registry it pins the published addon, which is what users
-//   will download, rather than this run's build of it.
-// - --check-pins fails unless the built dist/ pins an addon for every platform.
+// - Writes the sha512 of every platform's addon to PIN_FILE. inup loads only the
+//   addons pinned there, installed or downloaded, so build inup after this. For
+//   a version already on the registry it pins the published addon, which is what
+//   users will get, rather than this run's build of it.
+// - --declare makes the packages optional dependencies of inup, in package.json.
+//   Never commit that: the version is published only by the release itself, so
+//   pnpm-lock.yaml cannot have it. `pnpm build` stops working too, as pnpm
+//   installs what package.json lists first: declare after the last build.
+// - --check-pins fails unless the built dist/ pins an addon for every platform
+//   and package.json installs every one of them.
 // Needs `pnpm build` first: package names come from the built loader.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -73,6 +79,18 @@ export function unpinned(pins, abis = TARGET_ABIS) {
   return abis.filter((abi) => !/^sha512-[A-Za-z0-9+/]{86}==$/.test(pins?.[abi] ?? ''))
 }
 
+/** `source`, a package.json, with `names` as optional dependencies at exactly its own version. */
+export function declareCores(source, names) {
+  const { optionalDependencies: _, ...manifest } = JSON.parse(source)
+  const cores = Object.fromEntries([...names].sort().map((name) => [name, manifest.version]))
+  return `${JSON.stringify({ ...manifest, optionalDependencies: cores }, null, 2)}\n`
+}
+
+/** Those of `names` that `manifest` does not install at exactly its own version. */
+export function undeclared(manifest, names) {
+  return names.filter((name) => manifest.optionalDependencies?.[name] !== manifest.version)
+}
+
 export function distTagFor(version) {
   return version.includes('-') ? 'next' : 'latest'
 }
@@ -91,7 +109,7 @@ export function platformManifest({ abi, version, name, repository }) {
   return {
     name,
     version,
-    description: `inup's native core for ${abi}. Downloaded by \`inup --native\`; do not depend on it directly.`,
+    description: `inup's native core for ${abi}. Installed together with inup; do not depend on it directly.`,
     license: 'MIT',
     repository,
     ...platformOf(abi),
@@ -148,7 +166,19 @@ function publishedAddon(name, version, abi, extractTarEntry) {
   }
 }
 
-/** Fails unless the built inup pins an addon for every platform. */
+/** npm names of all platform packages, from the built loader. */
+async function packageNames() {
+  const { nativePackageName } = await import(resolve('dist/shared/registry/native-download.js'))
+  return TARGET_ABIS.map(nativePackageName)
+}
+
+async function declare() {
+  const names = await packageNames()
+  writeFileSync('package.json', declareCores(readFileSync('package.json', 'utf8'), names))
+  console.log(`package.json installs ${names.length} native cores; do not commit it`)
+}
+
+/** Fails unless the built inup pins an addon for every platform and installs all of them. */
 async function checkPins() {
   const { NATIVE_INTEGRITY } = await import(resolve('dist/shared/registry/native-integrity.js'))
   const missing = unpinned(NATIVE_INTEGRITY)
@@ -156,7 +186,13 @@ async function checkPins() {
     const list = missing.join(', ')
     throw new Error(`dist/ pins no native core for: ${list}; run this script, then pnpm build`)
   }
-  console.log(`dist/ pins the native core for all ${TARGET_ABIS.length} platforms`)
+  const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
+  const absent = undeclared(manifest, await packageNames())
+  if (absent.length > 0) {
+    const list = absent.map((name) => `${name}@${manifest.version}`).join(', ')
+    throw new Error(`package.json does not install: ${list}; run this script with --declare`)
+  }
+  console.log(`inup pins and installs the native core for all ${TARGET_ABIS.length} platforms`)
 }
 
 async function main() {
@@ -165,9 +201,11 @@ async function main() {
       artifacts: { type: 'string' },
       out: { type: 'string', default: 'native/npm' },
       'dry-run': { type: 'boolean', default: false },
+      declare: { type: 'boolean', default: false },
       'check-pins': { type: 'boolean', default: false },
     },
   })
+  if (values.declare) return declare()
   if (values['check-pins']) return checkPins()
   if (!values.artifacts) throw new Error('--artifacts <dir> is required')
 

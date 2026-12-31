@@ -313,8 +313,8 @@ export async function runCli(options: CliOptions): Promise<void> {
   }
 
   // Native core: flag (--native / --no-native) > the config file > on. Headless runs left on the default
-  // only use a core an earlier run cached: a download would hold CI and --json runs open until it
-  // lands. Loaded only when on, so --no-native runs never touch it.
+  // only use a core that was installed with inup or cached by an earlier run: a download would hold
+  // CI and --json runs open until it lands. Loaded only when on, so --no-native runs never touch it.
   const nativeChoice = options.native ?? projectConfig.native
   if (nativeChoice ?? true) {
     const { configureNativeCore } = await import('./shared/registry/rust-core')
