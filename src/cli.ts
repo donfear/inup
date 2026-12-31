@@ -313,8 +313,8 @@ export async function runCli(options: CliOptions): Promise<void> {
   }
 
   // Native core: flag (--native / --no-native) > the config file > on. Headless runs left on the default
-  // only use a core an earlier run cached: a download would hold CI and --json runs open until it
-  // lands. Loaded only when on, so --no-native runs never touch it.
+  // only use a core that was installed with inup or cached by an earlier run: a download would hold
+  // CI and --json runs open until it lands. Loaded only when on, so --no-native runs never touch it.
   const nativeChoice = options.native ?? projectConfig.native
   if (nativeChoice ?? true) {
     const { configureNativeCore } = await import('./shared/registry/rust-core')
@@ -471,7 +471,7 @@ program
   )
   .option(
     '--native',
-    'use the native (Rust) registry core, on by default; downloads it on first use, even in headless runs'
+    'use the native (Rust) registry core, on by default; if it was not installed with inup, downloads it for the next run, even in headless runs'
   )
   .option('--no-native', 'use the TypeScript registry core for this run')
   .option('--no-audit', 'skip the vulnerability check (the picker still runs it when you press s)')

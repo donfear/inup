@@ -22,7 +22,7 @@ To limit every run, set [`only`](configuration.md#only) in the config file. Pack
 | `--init` | Create a commented `inup.config.jsonc` documenting every option, with editor autocomplete (asks before replacing a config) |
 | `--package-manager <name>` | Use this package manager in every project: `npm`, `yarn`, `pnpm` or `bun` |
 | `--concurrency <n>` | Pin registry-fetch parallelism (1–24) and disable adaptive ramping — for slow or metered connections |
-| `--native` | Use the [native core](configuration.md#native) (on by default), downloading it on first use even with `--json`, `--check` or `--apply` |
+| `--native` | Use the [native core](configuration.md#native) (on by default). If it was not installed with inup, download it for the next run, even with `--json`, `--check` or `--apply` |
 | `--no-native` | Use the standard core for this run, even if the config file enables native |
 | `--no-audit` | Skip the vulnerability check. With `--json`, `summary.vulnerable` is `null`; the picker shows "Audit off" and still runs the check when you press `s` |
 | `--json` | Print a machine-readable JSON report and exit (read-only) |

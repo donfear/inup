@@ -2,10 +2,16 @@ import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import envPaths from 'env-paths'
+import { lt } from 'semver'
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../config'
 import { debugLog } from '../debug-logger'
 import type { ParsedVersions, VersionNote } from '../versions'
-import { downloadNativeCore, nativeCoreFile, sha512Integrity } from './native-download'
+import {
+  downloadNativeCore,
+  nativeCoreFile,
+  nativePackageName,
+  sha512Integrity,
+} from './native-download'
 import { NATIVE_INTEGRITY } from './native-integrity'
 
 /**
@@ -17,11 +23,14 @@ import { NATIVE_INTEGRITY } from './native-integrity'
  * `"native": false` in the config file); nothing native loads until then. When on,
  * resolution happens once per process:
  * 1. a local `pnpm native:build` output (source checkouts)
- * 2. the addon cached by an earlier run, if it still matches the hash pinned
- *    in this release (native-integrity.ts); a mismatching file is deleted
- * 3. neither: this run uses TypeScript while the addon for this platform is
- *    downloaded (verified against the registry's sha512 and the pinned hash)
- *    for the next run, unless the caller disallowed downloads for this
+ * 2. the platform package installed together with inup, if its addon matches
+ *    the hash pinned in this release (native-integrity.ts). A released inup
+ *    lists the packages as optional dependencies, so most installs have it
+ * 3. the addon cached by an earlier run, if it still matches the pinned hash;
+ *    a mismatching file is deleted
+ * 4. none of them: this run uses TypeScript while the addon for this platform
+ *    is downloaded (verified against the registry's sha512 and the pinned
+ *    hash) for the next run, unless the caller disallowed downloads for this
  *    process. Builds that pin no addon for the platform never download.
  *
  * Two capabilities, each optional in an addon:
@@ -34,6 +43,9 @@ import { NATIVE_INTEGRITY } from './native-integrity'
 
 /** Must equal inup_core::ABI_VERSION in native/core/src/lib.rs. */
 export const CORE_ABI_VERSION = 3
+
+/** Older ones end the run, with exit code 0, while the addon still works on an answer. */
+const OLDEST_BUN = '1.2.0'
 
 export type CoreName = 'native' | 'js'
 
@@ -52,6 +64,8 @@ export interface HostInfo {
   arch: string
   /** Linux only: true on musl (Alpine), false on glibc. */
   isMusl: boolean
+  /** Bun's version when it is the runtime. */
+  bun?: string
 }
 
 /** The version data the addon hands over as JSON text; what Rust has none of is left out. */
@@ -179,17 +193,19 @@ export function detectHost({
   platform = process.platform,
   arch = process.arch,
   getReport = processReport,
+  bun = process.versions.bun,
 }: {
   platform?: NodeJS.Platform
   arch?: string
   getReport?: () => unknown
+  bun?: string
 } = {}): HostInfo {
   let isMusl = false
   if (platform === 'linux') {
     const report = getReport() as { header?: { glibcVersionRuntime?: string } } | undefined
     isMusl = !report?.header?.glibcVersionRuntime
   }
-  return { platform, arch, isMusl }
+  return { platform, arch, isMusl, bun }
 }
 
 /**
@@ -206,9 +222,24 @@ export function packageRoot(dir: string, exists: (path: string) => boolean = exi
 
 const nodeRequire = createRequire(__filename)
 
+/**
+ * The addon of the platform package installed with inup, or null without one.
+ * Looked up from inup's own folder: the scanned project has no say in it.
+ */
+export function installedAddon(abi: string, inupRoot = packageRoot(__dirname)): string | null {
+  try {
+    return createRequire(join(inupRoot, 'package.json')).resolve(
+      `${nativePackageName(abi)}/inup.${abi}.node`
+    )
+  } catch {
+    return null
+  }
+}
+
 interface Environment {
   host: () => HostInfo
   load: (id: string) => unknown
+  installed: (abi: string) => string | null
   cacheRoot: () => string
   version: string
   download: typeof downloadNativeCore
@@ -219,6 +250,7 @@ interface Environment {
 const defaultEnvironment = (): Environment => ({
   host: () => detectHost(),
   load: nodeRequire,
+  installed: (abi) => installedAddon(abi),
   cacheRoot: () => envPaths(PACKAGE_NAME).cache,
   version: PACKAGE_VERSION,
   download: downloadNativeCore,
@@ -241,7 +273,8 @@ let download: Promise<void> | null = null
 
 /**
  * Turn the native core on (or off) for this process. `download: false` keeps a
- * run on TypeScript instead of fetching an addon that is not cached yet.
+ * run on TypeScript instead of fetching an addon that is neither installed nor
+ * cached.
  */
 export function configureNativeCore(options: { enabled: boolean; download?: boolean }): void {
   enabled = options.enabled
@@ -249,7 +282,7 @@ export function configureNativeCore(options: { enabled: boolean; download?: bool
   resolved = null
 }
 
-/** Test hook: override host, loading, cache location, version, download and pins. */
+/** Test hook: override host, loading, installed addon, cache location, version, download and pins. */
 export function setRustCoreEnvironment(
   env:
     | (Partial<Omit<Environment, 'host' | 'cacheRoot'>> & {
@@ -264,6 +297,7 @@ export function setRustCoreEnvironment(
   environment = {
     host: host ? () => host : defaults.host,
     load: env?.load ?? defaults.load,
+    installed: env?.installed ?? defaults.installed,
     cacheRoot: cacheRoot ? () => cacheRoot : defaults.cacheRoot,
     version: env?.version ?? defaults.version,
     download: env?.download ?? defaults.download,
@@ -306,7 +340,12 @@ function resolve(): Resolved {
 }
 
 function loadNative(): Resolved {
-  const abi = nativeAbi(environment.host())
+  const host = environment.host()
+  if (host.bun && lt(host.bun, OLDEST_BUN)) {
+    debugLog.warn('rust-core', `no native core on Bun ${host.bun}: it needs ${OLDEST_BUN}`)
+    return JS_ONLY
+  }
+  const abi = nativeAbi(host)
   if (!abi) {
     debugLog.warn('rust-core', `no prebuilt native core for ${process.platform}/${process.arch}`)
     return JS_ONLY
@@ -314,13 +353,15 @@ function loadNative(): Resolved {
 
   const pinned = environment.pins[abi]
   const cached = nativeCoreFile(environment.cacheRoot(), environment.version, abi)
+  const installed = environment.installed(abi)
   const failures: string[] = []
   const devBuild = join(packageRoot(__dirname), 'native', 'out', `inup.${abi}.node`)
-  for (const id of [devBuild, cached]) {
+  for (const id of installed ? [devBuild, installed, cached] : [devBuild, cached]) {
     try {
-      // A local build is trusted as it is; a downloaded addon only while it is
+      // A local build is trusted as it is; any other addon only while it is
       // byte for byte the one released with this inup, checked on every load.
-      if (id === cached) verifyCached(cached, pinned)
+      if (id === installed) verifyInstalled(installed, pinned)
+      else if (id === cached) verifyCached(cached, pinned)
       const mod = environment.load(id) as Partial<NativeModule> | null
       if (typeof mod?.abiVersion !== 'function' || mod.abiVersion() !== CORE_ABI_VERSION) {
         failures.push(`${id}: incompatible addon (expected ABI ${CORE_ABI_VERSION})`)
@@ -328,6 +369,7 @@ function loadNative(): Resolved {
         failures.push(`${id}: missing decodePackument`)
       } else {
         const native = mod as NativeModule
+        debugLog.info('rust-core', `native core loaded from ${id}`)
         return {
           core: 'native',
           decoder: nativeDecoder(native),
@@ -345,15 +387,36 @@ function loadNative(): Resolved {
   return JS_ONLY
 }
 
-/**
- * Throws unless the cached addon is the one pinned for this release. A file
- * that does not match is deleted, so the next download replaces it.
- */
-function verifyCached(file: string, pinned: string | undefined): void {
+/** Throws unless the addon in `file` is the one pinned for this release. */
+function verifyPinned(file: string, pinned: string | undefined): void {
   if (!pinned) throw new Error('not loaded: this inup build pins no native core for it')
-  if (sha512Integrity(readFileSync(file)) !== pinned) {
+  if (sha512Integrity(readFileSync(file)) !== pinned) throw new PinMismatch()
+}
+
+class PinMismatch extends Error {
+  constructor() {
+    super('does not match the native core released with this inup')
+  }
+}
+
+/** The file belongs to the package manager: one that does not match stays, and is reported. */
+function verifyInstalled(file: string, pinned: string | undefined): void {
+  try {
+    verifyPinned(file, pinned)
+  } catch (error) {
+    if (error instanceof PinMismatch) debugLog.warn('rust-core', `${file}: ${error.message}`)
+    throw error
+  }
+}
+
+/** A cached file that does not match is deleted, so the next download replaces it. */
+function verifyCached(file: string, pinned: string | undefined): void {
+  try {
+    verifyPinned(file, pinned)
+  } catch (error) {
+    if (!(error instanceof PinMismatch)) throw error
     rmSync(file, { force: true })
-    throw new Error('does not match the native core released with this inup; deleted')
+    throw new Error(`${error.message}; deleted`)
   }
 }
 

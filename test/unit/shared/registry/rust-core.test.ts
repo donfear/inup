@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +19,7 @@ import {
   detectHost,
   followingRequestId,
   type HostInfo,
+  installedAddon,
   nativeAbi,
   nativeCoreDownload,
   nativeTransport,
@@ -369,6 +378,188 @@ describe('core selection', () => {
     expect(['native', 'js']).toContain(activeCore())
     // Source builds pin no native core, so they never download one.
     expect(download).not.toHaveBeenCalled()
+  })
+})
+
+describe('the addon that was installed with inup', () => {
+  let installedFile = ''
+  beforeEach(() => {
+    installedFile = join(cacheRoot, 'node_modules', 'inup-darwin-arm64', 'inup.darwin-arm64.node')
+  })
+
+  const install = (content: Buffer | string = RELEASED) => {
+    mkdirSync(dirname(installedFile), { recursive: true })
+    writeFileSync(installedFile, content)
+  }
+  const useInstalled = (
+    options: { load?: (id: string) => unknown; pins?: Record<string, string> } = {}
+  ) => {
+    const load = vi.fn(options.load ?? cachedOnly())
+    const download = vi.fn(async (_options: unknown) => cachedFile())
+    const installed = vi.fn((_abi: string): string | null => installedFile)
+    configureNativeCore({ enabled: true })
+    setRustCoreEnvironment({
+      host: MAC,
+      load,
+      cacheRoot,
+      version: '9.9.9',
+      download,
+      installed,
+      pins: options.pins ?? PINS,
+    })
+    const loaded = () => load.mock.calls.map(([id]) => id).filter((id) => !DEV_BUILD.test(id))
+    return { load, loaded, download, installed }
+  }
+
+  it('is used by the very first run, a scripted one too, without a download', () => {
+    const info = vi.spyOn(debugLog, 'info').mockImplementation(() => {})
+    install()
+    const { loaded, download, installed } = useInstalled()
+    configureNativeCore({ enabled: true, download: false })
+
+    expect(activeCore()).toBe('native')
+    expect(installed).toHaveBeenCalledWith('darwin-arm64')
+    expect(loaded()).toEqual([installedFile])
+    expect(download).not.toHaveBeenCalled()
+    expect(info).toHaveBeenCalledWith('rust-core', `native core loaded from ${installedFile}`)
+  })
+
+  it('goes before a cached one', () => {
+    install()
+    cacheAddon()
+    const { loaded } = useInstalled()
+
+    expect(activeCore()).toBe('native')
+    expect(loaded()).toEqual([installedFile])
+  })
+
+  it('is neither loaded nor touched when it is not the released one: the cached one is', () => {
+    const warn = vi.spyOn(debugLog, 'warn').mockImplementation(() => {})
+    install('something else')
+    cacheAddon()
+    const { loaded, download } = useInstalled()
+
+    expect(activeCore()).toBe('native')
+    expect(loaded()).toEqual([cachedFile()])
+    expect(download).not.toHaveBeenCalled()
+    // It is the package manager's file.
+    expect(readFileSync(installedFile, 'utf8')).toBe('something else')
+    expect(warn).toHaveBeenCalledWith(
+      'rust-core',
+      `${installedFile}: does not match the native core released with this inup`
+    )
+  })
+
+  it('is not loaded by a build that pins none', () => {
+    install()
+    const { loaded, download } = useInstalled({ pins: {} })
+
+    expect(activeCore()).toBe('js')
+    expect(loaded()).toEqual([])
+    expect(download).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      'cannot be loaded',
+      () => {
+        throw new Error('dlopen: wrong architecture')
+      },
+    ],
+    ['has another ABI', () => fakeAddon({ abiVersion: () => CORE_ABI_VERSION + 1 })],
+  ])('leaves it to the cached one, or to TypeScript, when it %s', (_, broken) => {
+    vi.spyOn(debugLog, 'info').mockImplementation(() => {})
+    install()
+    const { loaded } = useInstalled({
+      load: (id) => (id === cachedFile() ? fakeAddon() : broken()),
+    })
+    configureNativeCore({ enabled: true, download: false })
+    expect(activeCore()).toBe('js')
+    expect(loaded()).toEqual([installedFile])
+
+    cacheAddon()
+    configureNativeCore({ enabled: true, download: false })
+    expect(activeCore()).toBe('native')
+    expect(loaded().at(-1)).toBe(cachedFile())
+  })
+
+  it('is not looked for when the native core is off', () => {
+    install()
+    const { installed, load } = useInstalled()
+    configureNativeCore({ enabled: false })
+
+    expect(activeCore()).toBe('js')
+    expect(installed).not.toHaveBeenCalled()
+    expect(load).not.toHaveBeenCalled()
+  })
+})
+
+describe('installedAddon', () => {
+  let root: string
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'inup-installed-')))
+  })
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  const packageAt = (dir: string, name: string, file?: string) => {
+    mkdirSync(join(root, dir, name), { recursive: true })
+    writeFileSync(join(root, dir, name, 'package.json'), JSON.stringify({ name, main: file }))
+    if (file) writeFileSync(join(root, dir, name, file), '')
+    return join(root, dir, name)
+  }
+
+  it('finds the package beside inup, as npm, Bun and pnpm lay it out', () => {
+    const inup = packageAt('node_modules', 'inup')
+    const core = packageAt('node_modules', 'inup-darwin-arm64', 'inup.darwin-arm64.node')
+
+    expect(installedAddon('darwin-arm64', inup)).toBe(join(core, 'inup.darwin-arm64.node'))
+  })
+
+  it('finds it under the name that Windows packages have', () => {
+    const inup = packageAt('node_modules', 'inup')
+    const core = packageAt('node_modules', 'inup-windows-x64', 'inup.win32-x64-msvc.node')
+
+    expect(installedAddon('win32-x64-msvc', inup)).toBe(join(core, 'inup.win32-x64-msvc.node'))
+  })
+
+  it('finds none that only the scanned project has', () => {
+    const inup = packageAt('npx/node_modules', 'inup')
+    packageAt('project/node_modules', 'inup-darwin-arm64', 'inup.darwin-arm64.node')
+    vi.spyOn(process, 'cwd').mockReturnValue(join(root, 'project'))
+
+    expect(installedAddon('darwin-arm64', inup)).toBeNull()
+  })
+
+  it('finds none in this repository, which declares none', () => {
+    expect(installedAddon('darwin-arm64')).toBeNull()
+  })
+})
+
+describe('Bun as the runtime', () => {
+  // Bun 1.1 ends a run while the core's answers are still on their way, with exit code 0.
+  it.each(['1.1.13', '1.1.45', '1.2.0-canary.3'])('%s gets no native core', (bun) => {
+    const warn = vi.spyOn(debugLog, 'warn').mockImplementation(() => {})
+    const load = vi.fn()
+    const download = vi.fn()
+    configureNativeCore({ enabled: true })
+    setRustCoreEnvironment({ host: { ...MAC, bun }, load, download, pins: PINS })
+
+    expect(activeCore()).toBe('js')
+    expect(load).not.toHaveBeenCalled()
+    expect(download).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith('rust-core', `no native core on Bun ${bun}: it needs 1.2.0`)
+  })
+
+  it.each(['1.2.0', '1.5.0'])('%s gets it', (bun) => {
+    configureNativeCore({ enabled: true })
+    setRustCoreEnvironment({ host: { ...MAC, bun }, load: () => fakeAddon() })
+
+    expect(activeCore()).toBe('native')
+  })
+
+  it('is known from the process', () => {
+    expect(detectHost({ platform: 'darwin' }).bun).toBe(process.versions.bun)
+    expect(detectHost({ platform: 'darwin', bun: '1.1.13' }).bun).toBe('1.1.13')
   })
 })
 

@@ -46,7 +46,7 @@ async function install(version: string, folder: string, waitMs: number): Promise
   const from = join(folder, 'node_modules', native)
   const cores = existsSync(from) ? readdirSync(from).filter((name) => name.endsWith('.node')) : []
   if (cores.length === 0) throw new Error(`${native}@${version} has no native core`)
-  // Where a first run would have downloaded it to.
+  // Where every release loads one from, also those that were installed without.
   const to = join(folder, 'node_modules', 'inup', 'native', 'out')
   mkdirSync(to, { recursive: true })
   for (const core of cores) copyFileSync(join(from, core), join(to, core))

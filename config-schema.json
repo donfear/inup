@@ -70,7 +70,7 @@
     "native": {
       "type": "boolean",
       "default": true,
-      "description": "Use inup's native (Rust) core to fetch and parse registry data. On by default; the first run downloads the prebuilt core for this platform once. Set false to keep native code off this project. --native and --no-native override it."
+      "description": "Use inup's native (Rust) core to fetch and parse registry data. On by default; the prebuilt core for this platform is installed together with inup. Set false to keep native code off this project. --native and --no-native override it."
     },
     "verify": {
       "type": "string",

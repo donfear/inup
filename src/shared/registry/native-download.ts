@@ -7,8 +7,10 @@ import { type HttpResponse, httpRequest } from '../http/http-request'
 import { registryTargetFor } from './registry-config'
 
 /**
- * On-demand install of the prebuilt native core, on the first run that wants
- * it and has none cached. Nothing native is part of inup's own npm install.
+ * Fallback for installs that came without the prebuilt native core: a released
+ * inup lists it as an optional dependency, which `--omit=optional`, or a
+ * lockfile written on another platform, can leave out. The first run that wants
+ * it and finds none, installed or cached, downloads it.
  *
  * The addon comes from this platform's package (see nativePackageName) at
  * inup's own version. It is fetched from the configured npm registry and

@@ -219,7 +219,6 @@ describe('renderTables', () => {
     expect(pickerFirst).toContain('| pnpm update -i | — | 2.41 s |')
     expect(pickerRepeat).toContain('| inup | **0.50 s** | **0.62 s** |')
     expect(tables).toContain('Pickers run in a 160×50 terminal')
-    expect(tables).toContain('downloads its native core')
   })
 
   it('leaves the pickers out when a result has none', () => {
@@ -241,10 +240,11 @@ describe('renderTables', () => {
     )
   })
 
-  it('says when inup ran on its native core, which then downloads nothing', () => {
+  it('says whether inup ran on its native core', () => {
     const native = renderTables(results.map((result) => ({ ...result, inupCore: 'native' })))
     expect(native).toContain('inup runs on its native (Rust) core, built from the same commit.')
-    expect(native).not.toContain('downloads its native core')
+    expect(tables).toContain('inup runs without its native (Rust) core')
+    expect(native).not.toContain('without its native (Rust) core')
   })
 
   it('falls back to the OS name off GitHub Actions', () => {

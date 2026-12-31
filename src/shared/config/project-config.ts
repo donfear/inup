@@ -77,8 +77,8 @@ export interface InupProjectConfig {
 
   /**
    * Use the native (Rust) registry core for this project. On by default (the
-   * first run downloads the prebuilt addon for this platform once); set false to
-   * turn it off. The --native / --no-native flags override this.
+   * prebuilt addon for this platform is installed together with inup); set false
+   * to turn it off. The --native / --no-native flags override this.
    */
   native?: boolean
 

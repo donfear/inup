@@ -99,10 +99,9 @@ export function buildConfigTemplate(): string {
   // ramping — an escape hatch for slow or metered connections.
   // "concurrency": 4,
 
-  // inup fetches and parses registry data with its native (Rust) core. The
-  // first run downloads the prebuilt core for this platform once (about
-  // 1.5 MB, verified against the registry's checksum). Set false to keep
-  // native code off this project.
+  // inup fetches and parses registry data with its native (Rust) core, which
+  // is installed together with inup. Set false to keep native code off this
+  // project.
   // "native": false,
 
   // A command your upgrades must keep passing, usually your tests. After you

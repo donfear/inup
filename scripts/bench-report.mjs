@@ -129,7 +129,7 @@ function where(environment) {
 export function renderTables(results) {
   const [first] = results
   const pickers = results.every((result) => result.picker)
-  // Built with `pnpm build:all`: every run loads the addon, so nothing is downloaded.
+  // Built with `pnpm build:all`: every run loads the addon.
   const native = results.every((result) => result.inupCore === 'native')
   const note = [
     'First run: every cache the tool keeps is emptied before each run. Repeat run: caches kept.',
@@ -140,9 +140,7 @@ export function renderTables(results) {
     "inup runs with `--no-audit`: the other tools don't check for vulnerabilities, so it skips its check too.",
     native
       ? 'inup runs on its native (Rust) core, built from the same commit.'
-      : pickers
-        ? "inup's first picker run also downloads its native core (about 1.5 MB)."
-        : null,
+      : 'inup runs without its native (Rust) core, which an installed inup has.',
     'Fastest in **bold**.',
   ]
     .filter(Boolean)
