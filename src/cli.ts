@@ -471,7 +471,7 @@ program
   )
   .option(
     '--native',
-    'use the native (Rust) registry core, on by default; downloads it on first use, even in headless runs'
+    'use the native (Rust) registry core, on by default; if it was not installed with inup, downloads it for the next run, even in headless runs'
   )
   .option('--no-native', 'use the TypeScript registry core for this run')
   .option('--no-audit', 'skip the vulnerability check (the picker still runs it when you press s)')

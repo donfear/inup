@@ -467,13 +467,20 @@ describe('the addon that was installed with inup', () => {
       },
     ],
     ['has another ABI', () => fakeAddon({ abiVersion: () => CORE_ABI_VERSION + 1 })],
-  ])('leaves the run on TypeScript when it %s', (_, load) => {
+  ])('leaves it to the cached one, or to TypeScript, when it %s', (_, broken) => {
     vi.spyOn(debugLog, 'info').mockImplementation(() => {})
     install()
-    useInstalled({ load })
+    const { loaded } = useInstalled({
+      load: (id) => (id === cachedFile() ? fakeAddon() : broken()),
+    })
     configureNativeCore({ enabled: true, download: false })
-
     expect(activeCore()).toBe('js')
+    expect(loaded()).toEqual([installedFile])
+
+    cacheAddon()
+    configureNativeCore({ enabled: true, download: false })
+    expect(activeCore()).toBe('native')
+    expect(loaded().at(-1)).toBe(cachedFile())
   })
 
   it('is not looked for when the native core is off', () => {

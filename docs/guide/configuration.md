@@ -123,6 +123,8 @@ The core for your platform (about 1.5 MB) is an optional dependency of inup, so 
 
 Some installs come without it: with `--omit=optional`, from a mirror that doesn't have the package, or from a lockfile written on another platform. Then the first interactive run downloads the core from your npm registry, checks it against the checksum the registry publishes and against the same hash, and caches it. That run still uses the standard core, and later runs use the native one. Scripted runs (`--json`, `--check`, `--apply`, CI) use a cached core but don't download one unless you pass `--native` or set `"native": true`, so they never wait on the download.
 
+The core has a package of its own for each platform, named `inup-*`. If your package manager holds back new releases and you exempt `inup` from that, exempt `inup-*` too: otherwise pnpm in strict mode and Yarn stop the install of a new inup.
+
 Available for macOS, Linux (glibc and musl) and Windows, on x64 and arm64. With Bun as the runtime it needs Bun 1.2 or newer. Wherever the native core can't be installed, downloaded or loaded, inup quietly uses the standard core — `--debug` logs which one is active.
 
 ### `verify`

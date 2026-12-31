@@ -60,8 +60,16 @@ const fail = (message) => {
 })()
 JS
 
-  # End to end through the CLI, now on the native core.
-  npx inup --json -d . > report.json
+  # End to end through the CLI, which is a bundle of its own: its log has to say that it loaded
+  # the core. In a temp folder of its own, as all runs of a day share one log.
+  local logs="$work/$1-logs"
+  mkdir "$logs"
+  TMPDIR="$logs" TMP="$logs" TEMP="$logs" npx inup --debug --json -d . > report.json
+  if ! grep 'native core loaded from' "$logs"/inup/*.log; then
+    echo "the CLI did not use the native core ($1)"
+    cat "$logs"/inup/*.log
+    exit 1
+  fi
   node -e "const r = require('./report.json'); if (!r.summary || r.summary.total < 1) process.exit(1); console.log('report', JSON.stringify(r.summary))"
 }
 
