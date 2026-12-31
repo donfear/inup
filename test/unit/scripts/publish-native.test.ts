@@ -141,7 +141,8 @@ describe('pinned native core hashes', () => {
 })
 
 describe('the native cores that inup installs', () => {
-  const manifest = readFileSync(resolve('package.json'), 'utf8')
+  // Git checks it out with CRLF on Windows; releases are made on Linux.
+  const manifest = readFileSync(resolve('package.json'), 'utf8').replaceAll('\r\n', '\n')
   const names = TARGET_ABIS.map(nativePackageName)
   const declaredIn = (text: string) => JSON.parse(text).optionalDependencies
 

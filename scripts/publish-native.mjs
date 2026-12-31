@@ -35,7 +35,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { gunzipSync } from 'node:zlib'
 
@@ -166,9 +166,15 @@ function publishedAddon(name, version, abi, extractTarEntry) {
   }
 }
 
+/** A module of the built inup, by its name in dist/shared/registry. */
+function built(name) {
+  // As a URL: Windows can't import a path such as C:\inup\dist.
+  return import(pathToFileURL(resolve('dist/shared/registry', `${name}.js`)).href)
+}
+
 /** npm names of all platform packages, from the built loader. */
 async function packageNames() {
-  const { nativePackageName } = await import(resolve('dist/shared/registry/native-download.js'))
+  const { nativePackageName } = await built('native-download')
   return TARGET_ABIS.map(nativePackageName)
 }
 
@@ -180,7 +186,7 @@ async function declare() {
 
 /** Fails unless the built inup pins an addon for every platform and installs all of them. */
 async function checkPins() {
-  const { NATIVE_INTEGRITY } = await import(resolve('dist/shared/registry/native-integrity.js'))
+  const { NATIVE_INTEGRITY } = await built('native-integrity')
   const missing = unpinned(NATIVE_INTEGRITY)
   if (missing.length > 0) {
     const list = missing.join(', ')
@@ -210,9 +216,7 @@ async function main() {
   if (!values.artifacts) throw new Error('--artifacts <dir> is required')
 
   const root = JSON.parse(readFileSync('package.json', 'utf8'))
-  const { nativePackageName, extractTarEntry } = await import(
-    resolve('dist/shared/registry/native-download.js')
-  )
+  const { nativePackageName, extractTarEntry } = await built('native-download')
 
   const { found, missing } = findAddons(listFiles(resolve(values.artifacts)))
   if (missing.length > 0) {
