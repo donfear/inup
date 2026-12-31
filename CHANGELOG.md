@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.9.4] - 2026-12-31
+
 ### Changed
 
 - The native core is now installed together with inup, as an optional dependency for your platform (about 1.5 MB to download, 3 MB on disk). So the first run already uses it, also with `npx inup` and in CI. Before, inup downloaded it when you first opened the picker, and scripted runs on a new machine never had it. On a machine with 2 CPUs and a fast connection, a first `--json` run of two large projects took less than half as long; on a home connection there was almost no difference. If the install leaves it out (`--omit=optional`), inup works as before. Yarn stops the install when your registry mirror does not have the package. If you exempt `inup` from a release-age cooldown of your package manager, exempt `inup-*` too. `--no-native` or `"native": false` still turns the core off. ([guide](docs/guide/configuration.md#native))
@@ -726,7 +728,8 @@ inup no longer says that everything is up to date about something it did not che
 
 - Initial release, as `pnpm-upgrade-interactive`: find every `package.json` in a pnpm workspace, ask `pnpm view` for newer versions, pick what to upgrade from an interactive list, and have `pnpm install` run for you afterwards. Built for monorepos, where the alternative is opening a dozen files by hand.
 
-[Unreleased]: https://github.com/donfear/inup/compare/v1.9.3...HEAD
+[Unreleased]: https://github.com/donfear/inup/compare/v1.9.4...HEAD
+[1.9.4]: https://github.com/donfear/inup/compare/v1.9.3...v1.9.4
 [1.9.3]: https://github.com/donfear/inup/compare/v1.9.2...v1.9.3
 [1.9.2]: https://github.com/donfear/inup/compare/v1.9.1...v1.9.2
 [1.9.1]: https://github.com/donfear/inup/compare/v1.9.0...v1.9.1
